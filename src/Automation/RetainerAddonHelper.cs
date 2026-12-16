@@ -12,6 +12,12 @@ namespace StockMate.Automation;
 
 internal readonly record struct RetainerListUiEntry(int ListIndex, string Name, bool IsActive);
 
+internal readonly record struct LiveInventorySlot(
+    InventoryType InventoryType,
+    int Page,
+    int Slot,
+    int Quantity);
+
 /// <summary>
 /// 与传唤铃雇员列表、对话窗、雇员主菜单交互的底层 Addon 工具。
 /// 所有方法必须在游戏主线程（Framework 线程）调用。
@@ -28,6 +34,38 @@ internal static unsafe class RetainerAddonHelper
     public const string InventoryRetainerLargeAddon = "InventoryRetainerLarge";
     public const string InventoryBuddyAddon = "InventoryBuddy";
     public const string InventoryBuddy2Addon = "InventoryBuddy2";
+
+    public static InventoryType[] GetScopeInventoryTypes(InventoryScope scope) => scope switch
+    {
+        InventoryScope.PlayerBag =>
+        [
+            InventoryType.Inventory1,
+            InventoryType.Inventory2,
+            InventoryType.Inventory3,
+            InventoryType.Inventory4,
+        ],
+        InventoryScope.SaddleBag =>
+        [
+            InventoryType.SaddleBag1,
+            InventoryType.SaddleBag2,
+        ],
+        InventoryScope.PremiumSaddleBag =>
+        [
+            InventoryType.PremiumSaddleBag1,
+            InventoryType.PremiumSaddleBag2,
+        ],
+        InventoryScope.Retainer =>
+        [
+            InventoryType.RetainerPage1,
+            InventoryType.RetainerPage2,
+            InventoryType.RetainerPage3,
+            InventoryType.RetainerPage4,
+            InventoryType.RetainerPage5,
+            InventoryType.RetainerPage6,
+            InventoryType.RetainerPage7,
+        ],
+        _ => [],
+    };
 
     public static bool TryMapInventoryType(InventoryScope scope, int page, out InventoryType inventoryType)
     {
@@ -549,9 +587,32 @@ internal static unsafe class RetainerAddonHelper
         out int quantity,
         out bool isContainerLoaded)
     {
+        return TryReadLiveSlotDetailed(
+            inventoryType,
+            slot,
+            out baseItemId,
+            out isHq,
+            out quantity,
+            out _,
+            out isContainerLoaded);
+    }
+
+    /// <summary>
+    /// 读取游戏内存里当前槽位的完整实时状态（含是否收藏品标志），用于安全合并移动前后的严格核验。
+    /// </summary>
+    public static bool TryReadLiveSlotDetailed(
+        InventoryType inventoryType,
+        int slot,
+        out uint baseItemId,
+        out bool isHq,
+        out int quantity,
+        out bool isCollectable,
+        out bool isContainerLoaded)
+    {
         baseItemId = 0;
         isHq = false;
         quantity = 0;
+        isCollectable = false;
         isContainerLoaded = false;
 
         var inventoryManager = InventoryManager.Instance();
@@ -581,6 +642,138 @@ internal static unsafe class RetainerAddonHelper
         baseItemId = item->GetBaseItemId();
         isHq = item->IsHighQuality();
         quantity = item->Quantity;
+        isCollectable = item->IsCollectable();
+        return true;
+    }
+
+    public static int CountEmptySlotsInScope(InventoryScope scope, out bool allLoaded)
+    {
+        allLoaded = false;
+        var inventoryManager = InventoryManager.Instance();
+        var types = GetScopeInventoryTypes(scope);
+        if (inventoryManager is null || types.Length == 0)
+        {
+            return 0;
+        }
+
+        var loaded = true;
+        var emptyCount = 0;
+        for (var i = 0; i < types.Length; i++)
+        {
+            var container = inventoryManager->GetInventoryContainer(types[i]);
+            if (container is null || container->Size <= 0)
+            {
+                loaded = false;
+                continue;
+            }
+
+            if (!container->IsLoaded)
+            {
+                loaded = false;
+            }
+
+            for (var slot = 0; slot < container->Size; slot++)
+            {
+                var item = inventoryManager->GetInventorySlot(types[i], slot);
+                if (item is null || item->IsEmpty())
+                {
+                    emptyCount++;
+                }
+            }
+        }
+
+        allLoaded = loaded;
+        return emptyCount;
+    }
+
+    public static List<LiveInventorySlot> FindLiveItemSlots(InventoryScope scope, uint itemId, bool isHq)
+    {
+        var result = new List<LiveInventorySlot>();
+        var inventoryManager = InventoryManager.Instance();
+        var types = GetScopeInventoryTypes(scope);
+        if (inventoryManager is null || types.Length == 0 || itemId == 0)
+        {
+            return result;
+        }
+
+        for (var pageIndex = 0; pageIndex < types.Length; pageIndex++)
+        {
+            var invType = types[pageIndex];
+            var container = inventoryManager->GetInventoryContainer(invType);
+            if (container is null || container->Size <= 0)
+            {
+                continue;
+            }
+
+            for (var slot = 0; slot < container->Size; slot++)
+            {
+                var item = inventoryManager->GetInventorySlot(invType, slot);
+                if (item is null || item->IsEmpty() || item->IsCollectable())
+                {
+                    continue;
+                }
+
+                if (item->GetBaseItemId() == itemId
+                    && item->IsHighQuality() == isHq
+                    && item->Quantity > 0)
+                {
+                    result.Add(new LiveInventorySlot(invType, pageIndex + 1, slot, item->Quantity));
+                }
+            }
+        }
+
+        return result;
+    }
+
+    public static bool TryFindFirstEmptySlot(InventoryScope scope, out LiveInventorySlot emptySlot)
+    {
+        emptySlot = default;
+        var inventoryManager = InventoryManager.Instance();
+        var types = GetScopeInventoryTypes(scope);
+        if (inventoryManager is null || types.Length == 0)
+        {
+            return false;
+        }
+
+        for (var pageIndex = 0; pageIndex < types.Length; pageIndex++)
+        {
+            var invType = types[pageIndex];
+            var container = inventoryManager->GetInventoryContainer(invType);
+            if (container is null || container->Size <= 0)
+            {
+                continue;
+            }
+
+            for (var slot = 0; slot < container->Size; slot++)
+            {
+                var item = inventoryManager->GetInventorySlot(invType, slot);
+                if (item is null || item->IsEmpty())
+                {
+                    emptySlot = new LiveInventorySlot(invType, pageIndex + 1, slot, 0);
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    public static bool TryMoveLiveSlot(InventoryType srcContainer, int srcSlot, InventoryType dstContainer, int dstSlot)
+    {
+        var inventoryManager = InventoryManager.Instance();
+        if (inventoryManager is null
+            || srcSlot < 0 || srcSlot > ushort.MaxValue
+            || dstSlot < 0 || dstSlot > ushort.MaxValue)
+        {
+            return false;
+        }
+
+        if (srcContainer == dstContainer && srcSlot == dstSlot)
+        {
+            return false;
+        }
+
+        _ = inventoryManager->MoveItemSlot(srcContainer, (ushort)srcSlot, dstContainer, (ushort)dstSlot);
         return true;
     }
 

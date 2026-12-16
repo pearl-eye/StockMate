@@ -37,7 +37,15 @@ public sealed record StackLocationSlice(
     int SortOrder,
     int SlotCount,
     int TotalQuantity,
-    string PageSummary);
+    string PageSummary,
+    int PartialSlotCount = 0,
+    int PartialQuantity = 0)
+{
+    public string? RetainerKey => this.Scope == InventoryScope.Retainer
+        && this.LocationKey.StartsWith("ret:", StringComparison.Ordinal)
+        ? this.LocationKey[4..]
+        : null;
+}
 
 /// <summary>
 /// 单条分散堆叠或 NQ+HQ 双占格体检项。
@@ -72,6 +80,10 @@ public sealed class StackMergeGroup
 
     public required int DistinctLocationCount { get; init; }
 
+    public required string RecommendedTargetKey { get; init; }
+
+    public required InventoryScope RecommendedTargetScope { get; init; }
+
     public required string RecommendedTargetName { get; init; }
 
     public required IReadOnlyList<StackLocationSlice> Locations { get; init; }
@@ -85,6 +97,8 @@ public sealed class StackMergeGroup
     public int HqQuantity { get; init; }
 
     public int HqSlotCount { get; init; }
+
+    public bool IsAutoMergeSupported => this.IssueKind != StackAuditIssueKind.MixedQualitySplit && this.IsHq.HasValue;
 
     public string QualityLabel => this.IsHq switch
     {
@@ -291,7 +305,8 @@ public static class StackFragmentationAnalyzer
                 continue;
             }
 
-            var slices = bucket.BuildSortedSlices();
+            var slices = bucket.BuildSortedSlices(stackSize);
+            var recommended = SelectRecommendedTarget(slices);
             var kind = slices.Count >= 2
                 ? StackAuditIssueKind.CrossLocationFragmented
                 : StackAuditIssueKind.SameLocationFragmented;
@@ -310,7 +325,9 @@ public static class StackFragmentationAnalyzer
                 MinSlotsNeeded = minSlots,
                 SaveableSlots = saveable,
                 DistinctLocationCount = slices.Count,
-                RecommendedTargetName = slices[0].LocationName,
+                RecommendedTargetKey = recommended.LocationKey,
+                RecommendedTargetScope = recommended.Scope,
+                RecommendedTargetName = recommended.LocationName,
                 Locations = slices,
                 InvolvedScopes = slices.Select(static s => s.Scope).ToHashSet(),
             };
@@ -363,7 +380,7 @@ public static class StackFragmentationAnalyzer
                 continue;
             }
 
-            var slices = bucket.BuildSortedSlices();
+            var slices = bucket.BuildSortedSlices(stackSize);
             var displayName = ResolveDisplayName(itemId, meta.Name, bucket.FallbackName);
 
             var group = new StackMergeGroup
@@ -379,6 +396,8 @@ public static class StackFragmentationAnalyzer
                 MinSlotsNeeded = minCombined,
                 SaveableSlots = extraSave,
                 DistinctLocationCount = slices.Count,
+                RecommendedTargetKey = slices[0].LocationKey,
+                RecommendedTargetScope = slices[0].Scope,
                 RecommendedTargetName = slices[0].LocationName,
                 Locations = slices,
                 InvolvedScopes = slices.Select(static s => s.Scope).ToHashSet(),
@@ -421,6 +440,19 @@ public static class StackFragmentationAnalyzer
 
         var cap = Math.Max(1L, stackSize);
         return (int)((totalQuantity + cap - 1L) / cap);
+    }
+
+    private static StackLocationSlice SelectRecommendedTarget(IReadOnlyList<StackLocationSlice> slices)
+    {
+        // 优先选择本身已有未满堆叠（可直接无痛叠加、无需新空格）且涉及雇员的位置；
+        // 在同类位置中优先总持仓最多者，减少需要搬运的物品量。
+        return slices
+            .OrderByDescending(static s => s.Scope == InventoryScope.Retainer)
+            .ThenByDescending(static s => s.PartialSlotCount > 0)
+            .ThenByDescending(static s => s.TotalQuantity)
+            .ThenBy(static s => s.SortOrder)
+            .ThenBy(static s => s.LocationName, StringComparer.CurrentCulture)
+            .First();
     }
 
     private static string ResolveDisplayName(uint itemId, string metaName, string fallbackName)
@@ -468,6 +500,7 @@ public static class StackFragmentationAnalyzer
     private sealed class MutableLocationBucket
     {
         private readonly Dictionary<int, int> qtyByPage = [];
+        private readonly List<int> slotQuantities = [];
 
         public MutableLocationBucket(InventoryScope scope, string key, string name, int sortOrder)
         {
@@ -493,12 +526,24 @@ public static class StackFragmentationAnalyzer
         {
             this.SlotCount++;
             this.TotalQuantity += quantity;
+            this.slotQuantities.Add(quantity);
             this.qtyByPage.TryGetValue(page, out var existing);
             this.qtyByPage[page] = existing + quantity;
         }
 
-        public StackLocationSlice ToSlice()
+        public StackLocationSlice ToSlice(uint stackSize)
         {
+            var partialSlots = 0;
+            var partialQty = 0;
+            foreach (var qty in this.slotQuantities)
+            {
+                if (qty > 0 && qty < stackSize)
+                {
+                    partialSlots++;
+                    partialQty += qty;
+                }
+            }
+
             var summary = string.Join(
                 "/",
                 this.qtyByPage
@@ -511,7 +556,9 @@ public static class StackFragmentationAnalyzer
                 this.SortOrder,
                 this.SlotCount,
                 this.TotalQuantity,
-                summary);
+                summary,
+                partialSlots,
+                partialQty);
         }
     }
 
@@ -550,10 +597,10 @@ public static class StackFragmentationAnalyzer
             loc.Add(page, qty);
         }
 
-        public List<StackLocationSlice> BuildSortedSlices()
+        public List<StackLocationSlice> BuildSortedSlices(uint stackSize)
         {
             return this.locations.Values
-                .Select(static l => l.ToSlice())
+                .Select(l => l.ToSlice(stackSize))
                 .OrderByDescending(static s => s.TotalQuantity)
                 .ThenBy(static s => s.SortOrder)
                 .ThenBy(static s => s.LocationName, StringComparer.CurrentCulture)
@@ -608,10 +655,10 @@ public static class StackFragmentationAnalyzer
             loc.Add(page, qty);
         }
 
-        public List<StackLocationSlice> BuildSortedSlices()
+        public List<StackLocationSlice> BuildSortedSlices(uint stackSize)
         {
             return this.locations.Values
-                .Select(static l => l.ToSlice())
+                .Select(l => l.ToSlice(stackSize))
                 .OrderByDescending(static s => s.TotalQuantity)
                 .ThenBy(static s => s.SortOrder)
                 .ThenBy(static s => s.LocationName, StringComparer.CurrentCulture)

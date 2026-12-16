@@ -198,7 +198,7 @@ public sealed class BatchDisposalService : IDisposable
 
         if (this.isAutoScanRunning())
         {
-            reason = "当前正在执行雇员全量扫描，请先等待扫描完成或停止扫描。";
+            reason = "当前正在执行雇员自动扫描或堆叠合并任务，请先等待完成或停止。";
             return false;
         }
 

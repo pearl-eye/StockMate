@@ -132,7 +132,7 @@ public sealed class RetainerAutoScanService : IDisposable
 
         if (this.IsOtherTaskRunning?.Invoke() == true)
         {
-            reason = "当前正在执行批量卖店或丢弃任务，请先等待完成或停止。";
+            reason = "当前有其他批量处置或堆叠合并任务正在运行，请先等待完成或停止。";
             return false;
         }
 
