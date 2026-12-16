@@ -1,0 +1,2054 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using Dalamud.Plugin.Services;
+using Lumina.Excel;
+using Lumina.Excel.Sheets;
+using StockMate.Rules;
+
+namespace StockMate.Knowledge;
+
+public sealed record KnowledgeIndexStats(
+    int RecipeIngredientCount,
+    int MaterialInScopeCount,
+    int CraftableRecipeItemCount,
+    int GilShopItemCount,
+    int SpecialCurrencyItemCount,
+    int AnyTimeGatheringItemCount,
+    int TimedGatheringItemCount,
+    int MonsterDropItemCount,
+    int SubmarineAirshipItemCount,
+    int RetainerVentureItemCount,
+    int DungeonDropItemCount,
+    int DesynthOrReductionItemCount,
+    int GardeningItemCount,
+    int UnobtainableItemCount,
+    long BuildElapsedMs);
+
+/// <summary>
+/// 基于本地 Lumina 游戏表与内置掉落索引构建制作材料过滤器与五大获取来源证据库。
+/// 全程只读本地数据，不发送网络请求。
+/// </summary>
+public sealed class ItemKnowledgeService
+{
+    private const uint GilItemId = 1u;
+    private const uint CrystalUiCategoryId = 59u;
+    private const uint MedicineUiCategoryId = 44u;
+    private const uint MealUiCategoryId = 46u;
+    private const uint MaxValidGameItemId = 1_999_999u;
+    private const string EmbeddedMobDropResourceName = "StockMate.Data.mob-drops.csv";
+    private const string EmbeddedSubmarineResourceName = "StockMate.Data.submarine-drops.csv";
+    private const string EmbeddedAirshipResourceName = "StockMate.Data.airship-drops.csv";
+    private const string EmbeddedRetainerVentureResourceName = "StockMate.Data.retainer-ventures.csv";
+    private const string EmbeddedDungeonDropResourceName = "StockMate.Data.dungeon-drops.csv";
+    private const string EmbeddedDesynthReductionResourceName = "StockMate.Data.desynth-reduction.csv";
+    private const string EmbeddedGardeningResourceName = "StockMate.Data.gardening.csv";
+    private const string EmbeddedGreyHintsResourceName = "StockMate.Data.grey-hints.csv";
+
+    private readonly IDataManager dataManager;
+    private readonly IPluginLog log;
+    private readonly string configDirectory;
+
+    private readonly HashSet<uint> recipeIngredientIds = [];
+    private readonly HashSet<uint> craftableItemIds = [];
+    private readonly HashSet<uint> unobtainableItemIds = [];
+    private readonly Dictionary<uint, List<CraftingRecipeInfo>> recipesByResultItem = [];
+    private Dictionary<uint, MaterialUsageSummary> usageByItem = [];
+    private readonly Dictionary<uint, List<AcquisitionEvidence>> evidencesByItem = [];
+    private readonly Dictionary<uint, List<string>> supplementalNotesByItem = [];
+    private readonly Dictionary<uint, string> primaryGreyTagByItem = [];
+    private readonly Dictionary<uint, ItemKnowledgeProfile> profileCache = [];
+    private readonly RecursiveRecipeEvaluator recursiveEvaluator;
+
+    private ExcelSheet<Item>? itemSheet;
+
+    public ItemKnowledgeService(IDataManager dataManager, IPluginLog log, string configDirectory)
+    {
+        this.dataManager = dataManager;
+        this.log = log;
+        this.configDirectory = configDirectory;
+        this.recursiveEvaluator = new RecursiveRecipeEvaluator(
+            this.GetDirectSources,
+            this.GetCraftingRecipes,
+            this.GetItemDisplayName);
+
+        this.Stats = this.BuildIndex();
+    }
+
+    public KnowledgeIndexStats Stats { get; }
+
+    /// <summary>
+    /// 结合直接获取来源与半成品子配方递归查询，按当前策略评估物品结论。
+    /// 结果按策略 Revision 缓存，修改规则后自动实时重算。
+    /// </summary>
+    public ItemEvaluationResult EvaluateItem(uint itemId, RulePolicy policy)
+    {
+        return this.recursiveEvaluator.Evaluate(itemId, policy);
+    }
+
+    public IReadOnlyList<CraftingRecipeInfo> GetCraftingRecipes(uint itemId)
+    {
+        return this.recipesByResultItem.TryGetValue(itemId, out var list) ? list : [];
+    }
+
+    private IReadOnlyList<AcquisitionSourceType> GetDirectSources(uint itemId)
+    {
+        return this.GetProfile(itemId).DistinctSources;
+    }
+
+    public ItemKnowledgeProfile GetProfile(uint itemId)
+    {
+        if (this.profileCache.TryGetValue(itemId, out var cached))
+        {
+            return cached;
+        }
+
+        var isIngredient = this.recipeIngredientIds.Contains(itemId);
+        var isCraftable = this.craftableItemIds.Contains(itemId);
+        var isMaterial = this.EvaluateMaterialScope(itemId, isIngredient, out var exclusionReason);
+
+        IReadOnlyList<AcquisitionEvidence> evidences = this.evidencesByItem.TryGetValue(itemId, out var rawList)
+            ? rawList
+            : [];
+        IReadOnlyList<AcquisitionSourceType> distinctSources = evidences.Count == 0
+            ? []
+            : evidences.Select(static e => e.SourceType).Distinct().ToArray();
+
+        var profile = new ItemKnowledgeProfile
+        {
+            ItemId = itemId,
+            IsRecipeIngredient = isIngredient,
+            IsMaterialInScope = isMaterial,
+            IsCraftable = isCraftable,
+            ExclusionReason = exclusionReason,
+            Evidences = evidences,
+            DistinctSources = distinctSources,
+            IsUnobtainable = this.unobtainableItemIds.Contains(itemId),
+            PrimaryGreyHintTag = this.primaryGreyTagByItem.TryGetValue(itemId, out var greyTag) ? greyTag : null,
+            SupplementalNotes = this.supplementalNotesByItem.TryGetValue(itemId, out var notes) ? notes : [],
+            Usage = this.usageByItem.TryGetValue(itemId, out var usage) ? usage : MaterialUsageSummary.Empty,
+        };
+
+        this.profileCache[itemId] = profile;
+        return profile;
+    }
+
+    private bool EvaluateMaterialScope(uint itemId, bool isIngredient, out string? exclusionReason)
+    {
+        if (itemId == 0)
+        {
+            exclusionReason = "无效物品";
+            return false;
+        }
+
+        this.itemSheet ??= this.dataManager.GetExcelSheet<Item>();
+        if (this.itemSheet is not null && this.itemSheet.TryGetRow(itemId, out var item))
+        {
+            var uiCat = item.ItemUICategory.RowId;
+            if (uiCat == CrystalUiCategoryId || itemId is >= 2u and <= 19u)
+            {
+                exclusionReason = "水晶";
+                return false;
+            }
+
+            if (item.EquipSlotCategory.RowId != 0)
+            {
+                exclusionReason = "装备";
+                return false;
+            }
+
+            if (uiCat is MedicineUiCategoryId or MealUiCategoryId || item.ItemAction.RowId != 0)
+            {
+                exclusionReason = "消耗品";
+                return false;
+            }
+        }
+        else if (itemId is >= 2u and <= 19u)
+        {
+            exclusionReason = "水晶";
+            return false;
+        }
+
+        if (!isIngredient)
+        {
+            exclusionReason = "非配方原料";
+            return false;
+        }
+
+        exclusionReason = null;
+        return true;
+    }
+
+    private KnowledgeIndexStats BuildIndex()
+    {
+        var startedAt = Environment.TickCount64;
+        var rawCollectors = new Dictionary<uint, RawItemEvidenceCollector>();
+
+        try
+        {
+            this.itemSheet = this.dataManager.GetExcelSheet<Item>();
+            this.BuildRecipeIndex();
+            var shopGraph = this.BuildActiveShopGraph();
+            this.IndexGilShops(shopGraph, rawCollectors);
+            this.IndexSpecialShops(shopGraph, rawCollectors);
+            this.IndexGcScripShops(rawCollectors);
+            this.IndexGatheringPoints(rawCollectors);
+            this.IndexSpearfishing(rawCollectors);
+            this.IndexRodFishing(rawCollectors);
+            this.IndexMonsterDrops(rawCollectors);
+            this.IndexSubmarineAndAirshipDrops(rawCollectors);
+            this.IndexRetainerVentures(rawCollectors);
+            this.IndexDungeonDrops(rawCollectors);
+            this.IndexDesynthAndReduction(rawCollectors);
+            this.IndexGardening(rawCollectors);
+            this.IndexGreyHints();
+            this.FinalizeEvidences(rawCollectors);
+        }
+        catch (Exception ex)
+        {
+            this.log.Error(ex, "[StockMate] 构建本地材料与获取来源知识索引时发生异常。");
+        }
+
+        var materialCount = 0;
+        foreach (var id in this.recipeIngredientIds)
+        {
+            if (this.EvaluateMaterialScope(id, isIngredient: true, out _))
+            {
+                materialCount++;
+            }
+        }
+
+        var gilCount = 0;
+        var specialCount = 0;
+        var anytimeCount = 0;
+        var timedCount = 0;
+        var mobCount = 0;
+        var submarineCount = 0;
+        var ventureCount = 0;
+        var dungeonCount = 0;
+        var desynthCount = 0;
+        var gardeningCount = 0;
+
+        foreach (var list in this.evidencesByItem.Values)
+        {
+            var seen = new HashSet<AcquisitionSourceType>();
+            foreach (var ev in list)
+            {
+                if (!seen.Add(ev.SourceType))
+                {
+                    continue;
+                }
+
+                switch (ev.SourceType)
+                {
+                    case AcquisitionSourceType.NpcGilPurchase:
+                        gilCount++;
+                        break;
+                    case AcquisitionSourceType.AnyTimeGathering:
+                        anytimeCount++;
+                        break;
+                    case AcquisitionSourceType.TimedGathering:
+                        timedCount++;
+                        break;
+                    case AcquisitionSourceType.SpecialCurrencyExchange:
+                        specialCount++;
+                        break;
+                    case AcquisitionSourceType.MonsterDrop:
+                        mobCount++;
+                        break;
+                    case AcquisitionSourceType.SubmarineAirship:
+                        submarineCount++;
+                        break;
+                    case AcquisitionSourceType.RetainerVenture:
+                        ventureCount++;
+                        break;
+                    case AcquisitionSourceType.DungeonDrop:
+                        dungeonCount++;
+                        break;
+                    case AcquisitionSourceType.DesynthOrReduction:
+                        desynthCount++;
+                        break;
+                    case AcquisitionSourceType.Gardening:
+                        gardeningCount++;
+                        break;
+                }
+            }
+        }
+
+        var elapsedMs = Environment.TickCount64 - startedAt;
+        var stats = new KnowledgeIndexStats(
+            this.recipeIngredientIds.Count,
+            materialCount,
+            this.recipesByResultItem.Count,
+            gilCount,
+            specialCount,
+            anytimeCount,
+            timedCount,
+            mobCount,
+            submarineCount,
+            ventureCount,
+            dungeonCount,
+            desynthCount,
+            gardeningCount,
+            this.unobtainableItemIds.Count,
+            elapsedMs);
+
+        this.log.Information(
+            $"[StockMate] 知识索引加载完成（{elapsedMs} ms）：配方原料 {stats.RecipeIngredientCount}（范围材料 {stats.MaterialInScopeCount}，可递归子配方 {stats.CraftableRecipeItemCount}），"
+            + $"金币直购 {stats.GilShopItemCount}、随时采集 {stats.AnyTimeGatheringItemCount}、限时采集 {stats.TimedGatheringItemCount}、"
+            + $"特殊货币 {stats.SpecialCurrencyItemCount}、怪物掉落 {stats.MonsterDropItemCount}、潜水艇/飞空艇 {stats.SubmarineAirshipItemCount}、"
+            + $"雇员18h探索 {stats.RetainerVentureItemCount}、副本 {stats.DungeonDropItemCount}、分解/精选 {stats.DesynthOrReductionItemCount}、"
+            + $"园艺 {stats.GardeningItemCount}、绝版标记 {stats.UnobtainableItemCount}。");
+
+        return stats;
+    }
+
+    private void BuildRecipeIndex()
+    {
+        var recipeSheet = this.dataManager.GetExcelSheet<Recipe>();
+        if (recipeSheet is null)
+        {
+            return;
+        }
+
+        var rawUsages = new List<RawRecipeUsageRecord>(32768);
+        var craftJobNameCache = new Dictionary<uint, string>();
+        var resultMetaCache = new Dictionary<uint, (string Name, uint IconId)>();
+
+        foreach (var recipe in recipeSheet)
+        {
+            var resultId = recipe.ItemResult.RowId;
+            if (resultId > 0)
+            {
+                this.craftableItemIds.Add(resultId);
+            }
+
+            var ingredientCount = Math.Min(recipe.Ingredient.Count, recipe.AmountIngredient.Count);
+            Dictionary<uint, int>? nonCrystalIngredients = null;
+            var isQuestExclusive = recipe.Quest.RowId != 0;
+
+            for (var i = 0; i < ingredientCount; i++)
+            {
+                var amount = recipe.AmountIngredient[i];
+                if (amount == 0)
+                {
+                    continue;
+                }
+
+                var ingredientId = recipe.Ingredient[i].RowId;
+                if (ingredientId == 0)
+                {
+                    continue;
+                }
+
+                this.recipeIngredientIds.Add(ingredientId);
+
+                if (resultId > 0 && !this.IsCrystalItem(ingredientId))
+                {
+                    nonCrystalIngredients ??= [];
+                    nonCrystalIngredients.TryGetValue(ingredientId, out var existingAmount);
+                    nonCrystalIngredients[ingredientId] = existingAmount + amount;
+                }
+            }
+
+            if (resultId == 0 || nonCrystalIngredients is not { Count: > 0 })
+            {
+                continue;
+            }
+
+            // 反向用途记录：包含秘籍/高难/任务标志与配方等级，用于反查材料用途与版本筛选。
+            var rlt = recipe.RecipeLevelTable.ValueNullable;
+            var recipeLevel = rlt.HasValue ? (int)rlt.Value.ClassJobLevel : 0;
+            var stars = rlt.HasValue ? (int)rlt.Value.Stars : 0;
+            var requiresMasterBook = recipe.SecretRecipeBook.RowId != 0;
+            var isExpert = recipe.IsExpert;
+
+            var craftTypeId = recipe.CraftType.RowId;
+            if (!craftJobNameCache.TryGetValue(craftTypeId, out var craftJobName))
+            {
+                craftJobName = recipe.CraftType.ValueNullable?.Name.ExtractText().Trim() ?? string.Empty;
+                craftJobNameCache[craftTypeId] = craftJobName;
+            }
+
+            if (!resultMetaCache.TryGetValue(resultId, out var resultMeta))
+            {
+                if (this.itemSheet is not null && this.itemSheet.TryGetRow(resultId, out var resultItemRow))
+                {
+                    resultMeta = (resultItemRow.Name.ExtractText().Trim(), resultItemRow.Icon);
+                }
+                else
+                {
+                    resultMeta = (string.Empty, 0u);
+                }
+
+                resultMetaCache[resultId] = resultMeta;
+            }
+
+            foreach (var (ingredientId, totalAmount) in nonCrystalIngredients)
+            {
+                rawUsages.Add(new RawRecipeUsageRecord(
+                    ingredientId,
+                    resultId,
+                    resultMeta.Name,
+                    resultMeta.IconId,
+                    recipeLevel,
+                    stars,
+                    totalAmount,
+                    craftJobName,
+                    requiresMasterBook,
+                    isExpert,
+                    isQuestExclusive));
+            }
+
+            if (!isQuestExclusive)
+            {
+                if (!this.recipesByResultItem.TryGetValue(resultId, out var list))
+                {
+                    list = [];
+                    this.recipesByResultItem[resultId] = list;
+                }
+
+                var entries = nonCrystalIngredients
+                    .Select(static pair => new RecipeIngredientEntry(pair.Key, pair.Value))
+                    .ToArray();
+
+                // 去重完全一致的配方原料组合（例如锻铁匠与铸甲匠同配方的金属锭）。
+                var alreadyExists = list.Any(existing =>
+                    existing.Ingredients.Count == entries.Length
+                    && existing.Ingredients.All(e => nonCrystalIngredients.TryGetValue(e.ItemId, out var amt) && amt == e.Amount));
+                if (!alreadyExists)
+                {
+                    list.Add(new CraftingRecipeInfo(
+                        recipe.RowId,
+                        resultId,
+                        Math.Max(1, (int)recipe.AmountResult),
+                        requiresMasterBook,
+                        entries));
+                }
+            }
+        }
+
+        this.usageByItem = MaterialUsageIndexBuilder.Build(rawUsages);
+    }
+
+    private bool IsCrystalItem(uint itemId)
+    {
+        if (itemId is >= 2u and <= 19u)
+        {
+            return true;
+        }
+
+        return this.itemSheet is not null
+            && this.itemSheet.TryGetRow(itemId, out var row)
+            && row.ItemUICategory.RowId == CrystalUiCategoryId;
+    }
+
+    private ActiveShopGraph BuildActiveShopGraph()
+    {
+        var graph = new ActiveShopGraph();
+
+        var gilShopSheet = this.dataManager.GetExcelSheet<GilShop>();
+        var specialShopSheet = this.dataManager.GetExcelSheet<SpecialShop>();
+        var topicSelectSheet = this.dataManager.GetExcelSheet<TopicSelect>();
+        var preHandlerSheet = this.dataManager.GetExcelSheet<PreHandler>();
+        var customTalkSheet = this.dataManager.GetExcelSheet<CustomTalk>();
+        var customTalkNestSheet = this.dataManager.GetSubrowExcelSheet<CustomTalkNestHandlers>();
+        var inclusionShopSheet = this.dataManager.GetExcelSheet<InclusionShop>();
+        var inclusionSeriesSheet = this.dataManager.GetSubrowExcelSheet<InclusionShopSeries>();
+        var fateShopSheet = this.dataManager.GetExcelSheet<FateShop>();
+        var enpcSheet = this.dataManager.GetExcelSheet<ENpcBase>();
+
+        if (gilShopSheet is not null)
+        {
+            foreach (var row in gilShopSheet)
+            {
+                if (row.RowId != 0)
+                {
+                    graph.AllGilShopIds.Add(row.RowId);
+                }
+            }
+        }
+
+        if (specialShopSheet is not null)
+        {
+            foreach (var row in specialShopSheet)
+            {
+                if (row.RowId != 0)
+                {
+                    graph.AllSpecialShopIds.Add(row.RowId);
+                }
+            }
+        }
+
+        // 双色宝石商店（FateShop -> SpecialShop）
+        if (fateShopSheet is not null)
+        {
+            foreach (var fateShop in fateShopSheet)
+            {
+                foreach (var ssRef in fateShop.SpecialShop)
+                {
+                    if (ssRef.RowId != 0)
+                    {
+                        graph.FateShopSpecialIds.Add(ssRef.RowId);
+                        graph.ReachableSpecialShops.Add(ssRef.RowId);
+                    }
+                }
+            }
+        }
+
+        // InclusionShop -> Category -> InclusionShopSeries -> SpecialShop（工票/神典石/特殊交换）
+        if (inclusionShopSheet is not null && inclusionSeriesSheet is not null)
+        {
+            foreach (var incShop in inclusionShopSheet)
+            {
+                var shopName = incShop.ShopName.ExtractText().Trim();
+                foreach (var catRef in incShop.Category)
+                {
+                    if (catRef.RowId == 0)
+                    {
+                        continue;
+                    }
+
+                    var cat = catRef.ValueNullable;
+                    if (!cat.HasValue)
+                    {
+                        continue;
+                    }
+
+                    var catName = cat.Value.Name.ExtractText().Trim();
+                    var seriesRowId = cat.Value.InclusionShopSeries.RowId;
+                    if (seriesRowId == 0 || !inclusionSeriesSheet.TryGetRow(seriesRowId, out var seriesSubrows))
+                    {
+                        continue;
+                    }
+
+                    var label = !string.IsNullOrEmpty(shopName) && !string.IsNullOrEmpty(catName)
+                        ? $"{shopName}·{catName}"
+                        : !string.IsNullOrEmpty(catName)
+                            ? catName
+                            : shopName;
+
+                    foreach (var series in seriesSubrows)
+                    {
+                        var ssId = series.SpecialShop.RowId;
+                        if (ssId == 0)
+                        {
+                            continue;
+                        }
+
+                        graph.ReachableSpecialShops.Add(ssId);
+                        if (!string.IsNullOrEmpty(label))
+                        {
+                            graph.SpecialShopNameOverrides.TryAdd(ssId, label);
+                        }
+                    }
+                }
+            }
+        }
+
+        if (enpcSheet is not null)
+        {
+            var visitedHandlers = new HashSet<uint>();
+            foreach (var npc in enpcSheet)
+            {
+                foreach (var dataRef in npc.ENpcData)
+                {
+                    var handlerId = dataRef.RowId;
+                    if (handlerId == 0)
+                    {
+                        continue;
+                    }
+
+                    ResolveShopHandler(
+                        handlerId,
+                        depth: 0,
+                        visitedHandlers,
+                        graph,
+                        topicSelectSheet,
+                        preHandlerSheet,
+                        customTalkSheet,
+                        customTalkNestSheet,
+                        fateShopSheet);
+                }
+            }
+        }
+
+        return graph;
+    }
+
+    private static void ResolveShopHandler(
+        uint handlerId,
+        int depth,
+        HashSet<uint> visitedHandlers,
+        ActiveShopGraph graph,
+        ExcelSheet<TopicSelect>? topicSelectSheet,
+        ExcelSheet<PreHandler>? preHandlerSheet,
+        ExcelSheet<CustomTalk>? customTalkSheet,
+        SubrowExcelSheet<CustomTalkNestHandlers>? customTalkNestSheet,
+        ExcelSheet<FateShop>? fateShopSheet)
+    {
+        if (handlerId == 0 || depth > 4)
+        {
+            return;
+        }
+
+        if (graph.AllGilShopIds.Contains(handlerId))
+        {
+            graph.ReachableGilShops.Add(handlerId);
+            return;
+        }
+
+        if (graph.AllSpecialShopIds.Contains(handlerId))
+        {
+            graph.ReachableSpecialShops.Add(handlerId);
+            return;
+        }
+
+        if (!visitedHandlers.Add(handlerId))
+        {
+            return;
+        }
+
+        if (topicSelectSheet is not null && topicSelectSheet.TryGetRow(handlerId, out var topicSelect))
+        {
+            foreach (var shopRef in topicSelect.Shop)
+            {
+                if (shopRef.RowId != 0)
+                {
+                    ResolveShopHandler(
+                        shopRef.RowId,
+                        depth + 1,
+                        visitedHandlers,
+                        graph,
+                        topicSelectSheet,
+                        preHandlerSheet,
+                        customTalkSheet,
+                        customTalkNestSheet,
+                        fateShopSheet);
+                }
+            }
+
+            return;
+        }
+
+        if (preHandlerSheet is not null && preHandlerSheet.TryGetRow(handlerId, out var preHandler))
+        {
+            var targetId = preHandler.Target.RowId;
+            if (targetId != 0)
+            {
+                if (preHandler.UnlockQuest.RowId != 0)
+                {
+                    graph.ShopQuestGates.TryAdd(targetId, true);
+                }
+
+                ResolveShopHandler(
+                    targetId,
+                    depth + 1,
+                    visitedHandlers,
+                    graph,
+                    topicSelectSheet,
+                    preHandlerSheet,
+                    customTalkSheet,
+                    customTalkNestSheet,
+                    fateShopSheet);
+            }
+
+            return;
+        }
+
+        if (fateShopSheet is not null && fateShopSheet.TryGetRow(handlerId, out var fateShop))
+        {
+            foreach (var ssRef in fateShop.SpecialShop)
+            {
+                if (ssRef.RowId != 0)
+                {
+                    graph.FateShopSpecialIds.Add(ssRef.RowId);
+                    graph.ReachableSpecialShops.Add(ssRef.RowId);
+                }
+            }
+
+            return;
+        }
+
+        if (customTalkSheet is not null && customTalkSheet.TryGetRow(handlerId, out var customTalk))
+        {
+            foreach (var script in customTalk.Script)
+            {
+                if (script.ScriptArg != 0)
+                {
+                    ResolveShopHandler(
+                        script.ScriptArg,
+                        depth + 1,
+                        visitedHandlers,
+                        graph,
+                        topicSelectSheet,
+                        preHandlerSheet,
+                        customTalkSheet,
+                        customTalkNestSheet,
+                        fateShopSheet);
+                }
+            }
+
+            var specialLinkId = customTalk.SpecialLinks.RowId;
+            if (specialLinkId != 0 && customTalkNestSheet is not null && customTalkNestSheet.TryGetRow(specialLinkId, out var nestRows))
+            {
+                foreach (var nest in nestRows)
+                {
+                    if (nest.NestHandler.RowId != 0)
+                    {
+                        ResolveShopHandler(
+                            nest.NestHandler.RowId,
+                            depth + 1,
+                            visitedHandlers,
+                            graph,
+                            topicSelectSheet,
+                            preHandlerSheet,
+                            customTalkSheet,
+                            customTalkNestSheet,
+                            fateShopSheet);
+                    }
+                }
+            }
+        }
+    }
+
+    private void IndexGilShops(ActiveShopGraph graph, Dictionary<uint, RawItemEvidenceCollector> collectors)
+    {
+        var gilShopSheet = this.dataManager.GetExcelSheet<GilShop>();
+        var gilShopItemSheet = this.dataManager.GetSubrowExcelSheet<GilShopItem>();
+        if (gilShopSheet is null || gilShopItemSheet is null)
+        {
+            return;
+        }
+
+        var filterByReachable = graph.ReachableGilShops.Count > 0;
+        foreach (var shopSubrows in gilShopItemSheet)
+        {
+            var shopId = shopSubrows.RowId;
+            if (shopId == 0 || !gilShopSheet.TryGetRow(shopId, out var shop))
+            {
+                continue;
+            }
+
+            // 排除季节活动限定商店。
+            if (shop.FestivalId != 0)
+            {
+                continue;
+            }
+
+            if (filterByReachable && !graph.ReachableGilShops.Contains(shopId))
+            {
+                continue;
+            }
+
+            var shopName = shop.Name.ExtractText().Trim();
+            if (shopName.Length == 0)
+            {
+                shopName = "金币商店";
+            }
+
+            var shopHasQuestGate = shop.Quest.RowId != 0 || graph.ShopQuestGates.ContainsKey(shopId);
+
+            foreach (var entry in shopSubrows)
+            {
+                var itemId = entry.Item.RowId;
+                if (itemId == 0 || itemId > MaxValidGameItemId)
+                {
+                    continue;
+                }
+
+                var hasGate = shopHasQuestGate
+                    || entry.AchievementRequired.RowId != 0
+                    || entry.QuestRequired.Any(static q => q.RowId != 0);
+
+                var buyPrice = this.GetItemBuyPrice(itemId);
+                var label = buyPrice > 0
+                    ? $"{shopName}（{buyPrice.ToString("N0", CultureInfo.InvariantCulture)} Gil）"
+                    : shopName;
+
+                GetCollector(collectors, itemId).AddGilShop(label, hasGate);
+            }
+        }
+    }
+
+    private void IndexSpecialShops(ActiveShopGraph graph, Dictionary<uint, RawItemEvidenceCollector> collectors)
+    {
+        var specialShopSheet = this.dataManager.GetExcelSheet<SpecialShop>();
+        if (specialShopSheet is null)
+        {
+            return;
+        }
+
+        var tomestoneSlotMap = this.BuildTomestoneSlotMap();
+        var filterByReachable = graph.ReachableSpecialShops.Count > 0;
+
+        foreach (var shop in specialShopSheet)
+        {
+            if (shop.RowId == 0 || shop.RequiredFestival.RowId != 0)
+            {
+                continue;
+            }
+
+            var isFateShop = graph.FateShopSpecialIds.Contains(shop.RowId);
+            if (filterByReachable && !isFateShop && !graph.ReachableSpecialShops.Contains(shop.RowId))
+            {
+                continue;
+            }
+
+            var rawShopName = shop.Name.ExtractText().Trim();
+            var shopName = isFateShop
+                ? string.IsNullOrEmpty(rawShopName) ? "双色宝石商店" : $"双色宝石商店·{rawShopName}"
+                : graph.SpecialShopNameOverrides.TryGetValue(shop.RowId, out var overrideName)
+                    ? overrideName
+                    : string.IsNullOrEmpty(rawShopName) ? "特殊货币商店" : rawShopName;
+
+            var shopHasGate = shop.Quest.RowId != 0
+                || shop.RequiredContentFinderCondition.RowId != 0
+                || graph.ShopQuestGates.ContainsKey(shop.RowId);
+
+            foreach (var listing in shop.Item)
+            {
+                var validCosts = new List<(uint ResolvedItemId, uint Count, bool IsKnownGil)>();
+                foreach (var cost in listing.ItemCosts)
+                {
+                    if (cost.CurrencyCost == 0 || cost.ItemCost.RowId == 0)
+                    {
+                        continue;
+                    }
+
+                    var rawCostId = cost.ItemCost.RowId;
+                    var isLiteralItemId = shop.UseCurrencyType is 0 or 16;
+                    var resolvedCostId = rawCostId;
+                    if (!isLiteralItemId && rawCostId <= 10 && tomestoneSlotMap.TryGetValue((int)rawCostId, out var mappedTomestone))
+                    {
+                        resolvedCostId = mappedTomestone;
+                    }
+
+                    var isGil = isLiteralItemId && !isFateShop && resolvedCostId == GilItemId;
+                    validCosts.Add((resolvedCostId, cost.CurrencyCost, isGil));
+                }
+
+                if (validCosts.Count == 0)
+                {
+                    continue;
+                }
+
+                var isPureGilListing = validCosts.All(static c => c.IsKnownGil);
+                var hasGate = shopHasGate
+                    || listing.Quest.RowId != 0
+                    || listing.AchievementUnlock.RowId != 0;
+
+                var costText = string.Join(
+                    " + ",
+                    validCosts.Select(c => c.IsKnownGil
+                        ? $"{c.Count.ToString("N0", CultureInfo.InvariantCulture)} Gil"
+                        : c.ResolvedItemId <= 10
+                            ? $"{c.Count.ToString("N0", CultureInfo.InvariantCulture)}×特殊货币"
+                            : $"{c.Count.ToString("N0", CultureInfo.InvariantCulture)}×{this.GetItemDisplayName(c.ResolvedItemId)}"));
+
+                foreach (var recv in listing.ReceiveItems)
+                {
+                    var itemId = recv.Item.RowId;
+                    if (recv.ReceiveCount == 0 || itemId <= GilItemId || itemId > MaxValidGameItemId)
+                    {
+                        continue;
+                    }
+
+                    var collector = GetCollector(collectors, itemId);
+                    if (isPureGilListing)
+                    {
+                        collector.AddGilShop($"{shopName}（{costText}）", hasGate);
+                    }
+                    else
+                    {
+                        collector.AddSpecialCurrency($"{shopName}（{costText}）", hasGate);
+                    }
+                }
+            }
+        }
+    }
+
+    private void IndexGcScripShops(Dictionary<uint, RawItemEvidenceCollector> collectors)
+    {
+        var gcShopSheet = this.dataManager.GetSubrowExcelSheet<GCScripShopItem>();
+        if (gcShopSheet is null)
+        {
+            return;
+        }
+
+        foreach (var categorySubrows in gcShopSheet)
+        {
+            foreach (var entry in categorySubrows)
+            {
+                var itemId = entry.Item.RowId;
+                if (entry.CostGCSeals == 0 || itemId == 0 || itemId > MaxValidGameItemId)
+                {
+                    continue;
+                }
+
+                var hasGate = entry.RequiredGrandCompanyRank.RowId != 0;
+                var label = $"军队补给（{entry.CostGCSeals.ToString("N0", CultureInfo.InvariantCulture)} 军票）";
+                GetCollector(collectors, itemId).AddSpecialCurrency(label, hasGate);
+            }
+        }
+    }
+
+    private void IndexGatheringPoints(Dictionary<uint, RawItemEvidenceCollector> collectors)
+    {
+        var gatherItemSheet = this.dataManager.GetExcelSheet<GatheringItem>();
+        var gatherPointSheet = this.dataManager.GetExcelSheet<GatheringPoint>();
+        var gatherTransientSheet = this.dataManager.GetExcelSheet<GatheringPointTransient>();
+        if (gatherItemSheet is null || gatherPointSheet is null)
+        {
+            return;
+        }
+
+        var gatherItemMap = new Dictionary<uint, (uint ItemId, bool IsHidden)>();
+        foreach (var gi in gatherItemSheet)
+        {
+            var itemId = gi.Item.RowId;
+            if (gi.RowId != 0 && itemId > 0 && itemId <= MaxValidGameItemId)
+            {
+                gatherItemMap[gi.RowId] = (itemId, gi.IsHidden);
+            }
+        }
+
+        // 第一遍扫描：识别所有带限时/精选/未知/传承录标记的 GatheringPointBase。
+        // 同一个 GatheringPointBase 即使关联了多个 GatheringPoint 副本行，只要任一节点限时，整体就视为限时采集点。
+        var timedBaseTags = new Dictionary<uint, string>();
+        foreach (var gp in gatherPointSheet)
+        {
+            if (gp.RowId == 0 || gp.GatheringPointBase.RowId == 0)
+            {
+                continue;
+            }
+
+            if (TryDetectTimedGatheringPoint(gp, gatherTransientSheet, out var tag))
+            {
+                timedBaseTags.TryAdd(gp.GatheringPointBase.RowId, tag);
+            }
+        }
+
+        // 第二遍扫描：仅纳入有效野外地图（TerritoryIntendedUse == 1）及现行苍天街云冠群岛（939），
+        // 严格过滤无效 Territory（<= 1 或无 Map）、已移除的 3.x 旧空岛（IntendedUse == 26）、旧期重建空岛（901/929）及理符/任务副本，
+        // 防止云杉原木、暗铁矿等未知点材料因旧空岛或共享 GatheringPointBase 的冗余节点行被误判为“随时采集”。
+        foreach (var gp in gatherPointSheet)
+        {
+            if (gp.RowId == 0 || gp.TerritoryType.RowId <= 1)
+            {
+                continue;
+            }
+
+            var territory = gp.TerritoryType.ValueNullable;
+            if (!territory.HasValue || territory.Value.Map.RowId == 0)
+            {
+                continue;
+            }
+
+            var intendedUse = territory.Value.TerritoryIntendedUse.RowId;
+            var isOverworldField = intendedUse == 1;
+            var isCurrentFirmamentDiadem = intendedUse == 47 && territory.Value.RowId >= 939;
+            if (!isOverworldField && !isCurrentFirmamentDiadem)
+            {
+                continue;
+            }
+
+            var pointBase = gp.GatheringPointBase.ValueNullable;
+            if (!pointBase.HasValue || pointBase.Value.RowId == 0)
+            {
+                continue;
+            }
+
+            var gatherTypeName = pointBase.Value.GatheringType.ValueNullable?.Name.ExtractText().Trim() ?? string.Empty;
+            if (gatherTypeName.Length == 0)
+            {
+                gatherTypeName = "采集";
+            }
+
+            var isTimed = TryDetectTimedGatheringPoint(gp, gatherTransientSheet, out var timedTag);
+            if (!isTimed && timedBaseTags.TryGetValue(pointBase.Value.RowId, out var inheritedTag))
+            {
+                isTimed = true;
+                timedTag = inheritedTag;
+            }
+
+            var placeName = gp.PlaceName.ValueNullable?.Name.ExtractText().Trim();
+            if (string.IsNullOrEmpty(placeName))
+            {
+                placeName = territory.Value.PlaceName.ValueNullable?.Name.ExtractText().Trim() ?? "未知区域";
+            }
+
+            foreach (var itemRef in pointBase.Value.Item)
+            {
+                if (itemRef.RowId == 0 || !gatherItemMap.TryGetValue(itemRef.RowId, out var info))
+                {
+                    continue;
+                }
+
+                var hiddenSuffix = info.IsHidden ? "·隐藏" : string.Empty;
+                var collector = GetCollector(collectors, info.ItemId);
+                if (isTimed)
+                {
+                    collector.AddTimedGathering($"{gatherTypeName}（{timedTag}{hiddenSuffix}）：{placeName}");
+                }
+                else
+                {
+                    collector.AddAnyTimeGathering($"{gatherTypeName}（随时{hiddenSuffix}）：{placeName}");
+                }
+            }
+        }
+    }
+
+    private static bool TryDetectTimedGatheringPoint(
+        GatheringPoint gp,
+        ExcelSheet<GatheringPointTransient>? gatherTransientSheet,
+        out string timedTag)
+    {
+        if (gatherTransientSheet is not null && gatherTransientSheet.TryGetRow(gp.RowId, out var transient))
+        {
+            var isEphemeral = gp.Type != 4
+                && transient.EphemeralStartTime != 65535
+                && transient.EphemeralEndTime != 65535
+                && transient.EphemeralStartTime != transient.EphemeralEndTime;
+            if (isEphemeral)
+            {
+                timedTag = "限时精选";
+                return true;
+            }
+
+            var rareTable = transient.GatheringRarePopTimeTable.ValueNullable;
+            if (rareTable.HasValue && rareTable.Value.RowId != 0)
+            {
+                timedTag = gp.GatheringSubCategory.RowId != 0 ? "传说/限时" : "限时/未知";
+                return true;
+            }
+        }
+
+        if (gp.Type == 4)
+        {
+            timedTag = gp.GatheringSubCategory.RowId != 0 ? "传说/限时" : "限时/未知";
+            return true;
+        }
+
+        if (gp.GatheringSubCategory.RowId != 0)
+        {
+            timedTag = "传说/限时";
+            return true;
+        }
+
+        timedTag = string.Empty;
+        return false;
+    }
+
+    private void IndexSpearfishing(Dictionary<uint, RawItemEvidenceCollector> collectors)
+    {
+        var notebookSheet = this.dataManager.GetExcelSheet<SpearfishingNotebook>();
+        var spearItemSheet = this.dataManager.GetExcelSheet<SpearfishingItem>();
+        var gatherItemSheet = this.dataManager.GetExcelSheet<GatheringItem>();
+        if (notebookSheet is null || spearItemSheet is null)
+        {
+            return;
+        }
+
+        foreach (var note in notebookSheet)
+        {
+            if (note.RowId == 0 || note.TerritoryType.RowId == 0)
+            {
+                continue;
+            }
+
+            var pointBase = note.GatheringPointBase.ValueNullable;
+            if (!pointBase.HasValue || pointBase.Value.RowId == 0)
+            {
+                continue;
+            }
+
+            var placeName = note.PlaceName.ValueNullable?.Name.ExtractText().Trim();
+            if (string.IsNullOrEmpty(placeName))
+            {
+                placeName = note.TerritoryType.ValueNullable?.PlaceName.ValueNullable?.Name.ExtractText().Trim() ?? "未知水域";
+            }
+
+            foreach (var itemRef in pointBase.Value.Item)
+            {
+                if (itemRef.RowId == 0)
+                {
+                    continue;
+                }
+
+                uint itemId = 0;
+                if (spearItemSheet.TryGetRow(itemRef.RowId, out var spearItem))
+                {
+                    itemId = spearItem.Item.RowId;
+                }
+                else if (gatherItemSheet is not null && gatherItemSheet.TryGetRow(itemRef.RowId, out var gi))
+                {
+                    itemId = gi.Item.RowId;
+                }
+
+                if (itemId == 0 || itemId > MaxValidGameItemId)
+                {
+                    continue;
+                }
+
+                var collector = GetCollector(collectors, itemId);
+                if (note.IsShadowNode)
+                {
+                    collector.AddTimedGathering($"刺鱼（鱼影/限时）：{placeName}");
+                }
+                else
+                {
+                    collector.AddAnyTimeGathering($"刺鱼（随时）：{placeName}");
+                }
+            }
+        }
+    }
+
+    private void IndexRodFishing(Dictionary<uint, RawItemEvidenceCollector> collectors)
+    {
+        var fishParamSheet = this.dataManager.GetExcelSheet<FishParameter>();
+        var fishingSpotSheet = this.dataManager.GetExcelSheet<FishingSpot>();
+        if (fishParamSheet is null)
+        {
+            return;
+        }
+
+        var timedFishOverrides = this.LoadUserTimedFishOverrides();
+        var spotsByItem = new Dictionary<uint, List<(string PlaceName, bool IsRareOrOcean)>>();
+
+        if (fishingSpotSheet is not null)
+        {
+            foreach (var spot in fishingSpotSheet)
+            {
+                if (spot.RowId == 0 || spot.TerritoryType.RowId == 0)
+                {
+                    continue;
+                }
+
+                var placeName = spot.PlaceName.ValueNullable?.Name.ExtractText().Trim();
+                if (string.IsNullOrEmpty(placeName))
+                {
+                    placeName = spot.TerritoryType.ValueNullable?.PlaceName.ValueNullable?.Name.ExtractText().Trim() ?? "未知钓场";
+                }
+
+                var isRareOrOcean = spot.Rare || spot.FishingSpotCategory == 2;
+                foreach (var itemRef in spot.Item)
+                {
+                    if (itemRef.RowId == 0 || itemRef.RowId > MaxValidGameItemId)
+                    {
+                        continue;
+                    }
+
+                    if (!spotsByItem.TryGetValue(itemRef.RowId, out var list))
+                    {
+                        list = [];
+                        spotsByItem[itemRef.RowId] = list;
+                    }
+
+                    list.Add((placeName, isRareOrOcean));
+                }
+            }
+        }
+
+        foreach (var fp in fishParamSheet)
+        {
+            var itemId = fp.Item.RowId;
+            if (itemId == 0 || itemId > MaxValidGameItemId)
+            {
+                continue;
+            }
+
+            var hasDirectSpot = fp.FishingSpot.RowId != 0;
+            var hasMappedSpots = spotsByItem.TryGetValue(itemId, out var mappedSpots) && mappedSpots.Count > 0;
+            if (!hasDirectSpot && !hasMappedSpots && !fp.IsInLog)
+            {
+                continue;
+            }
+
+            var collector = GetCollector(collectors, itemId);
+
+            if (timedFishOverrides.TryGetValue(itemId, out var overrideReason))
+            {
+                collector.AddTimedGathering($"捕鱼（{overrideReason}）", EvidenceOrigin.ImportedPack);
+                continue;
+            }
+
+            if (fp.OceanStars > 0)
+            {
+                collector.AddTimedGathering("海钓（限时航班）");
+                continue;
+            }
+
+            var spotPlace = fp.FishingSpot.ValueNullable?.PlaceName.ValueNullable?.Name.ExtractText().Trim();
+            if (string.IsNullOrEmpty(spotPlace) && hasMappedSpots)
+            {
+                spotPlace = mappedSpots![0].PlaceName;
+            }
+
+            spotPlace = string.IsNullOrEmpty(spotPlace) ? "钓场" : spotPlace;
+
+            var directSpotRare = fp.FishingSpot.ValueNullable is { } directSpot
+                && (directSpot.Rare || directSpot.FishingSpotCategory == 2);
+            var allSpotsRare = hasMappedSpots && mappedSpots!.All(static s => s.IsRareOrOcean);
+
+            if (fp.IsHidden || fp.GatheringSubCategory.RowId != 0 || directSpotRare || allSpotsRare)
+            {
+                collector.AddTimedGathering($"捕鱼（特殊/传承录条件）：{spotPlace}");
+            }
+            else if (hasMappedSpots || hasDirectSpot)
+            {
+                collector.AddAnyTimeGathering($"捕鱼（普通钓场）：{spotPlace}");
+            }
+        }
+    }
+
+    private void IndexMonsterDrops(Dictionary<uint, RawItemEvidenceCollector> collectors)
+    {
+        var bnpcSheet = this.dataManager.GetExcelSheet<BNpcName>();
+        var embeddedDrops = LoadMobDropCsvFromEmbeddedResource();
+        this.AttachMobDropEntries(embeddedDrops, bnpcSheet, EvidenceOrigin.DropIndex, collectors);
+
+        var userOverridePath = Path.Combine(this.configDirectory, "monster-drops.csv");
+        if (File.Exists(userOverridePath))
+        {
+            try
+            {
+                using var stream = File.OpenRead(userOverridePath);
+                var userDrops = ParseMobDropCsv(stream);
+                this.AttachMobDropEntries(userDrops, bnpcSheet, EvidenceOrigin.ImportedPack, collectors);
+            }
+            catch (Exception ex)
+            {
+                this.log.Warning(ex, $"[StockMate] 读取自定义怪物掉落索引失败：{userOverridePath}");
+            }
+        }
+    }
+
+    private void AttachMobDropEntries(
+        Dictionary<uint, List<uint>> dropsByItem,
+        ExcelSheet<BNpcName>? bnpcSheet,
+        EvidenceOrigin origin,
+        Dictionary<uint, RawItemEvidenceCollector> collectors)
+    {
+        foreach (var (itemId, bnpcIds) in dropsByItem)
+        {
+            if (itemId == 0 || itemId > MaxValidGameItemId || bnpcIds.Count == 0)
+            {
+                continue;
+            }
+
+            var mobNames = new List<string>();
+            if (bnpcSheet is not null)
+            {
+                foreach (var bnpcId in bnpcIds)
+                {
+                    if (!bnpcSheet.TryGetRow(bnpcId, out var bnpc))
+                    {
+                        continue;
+                    }
+
+                    var name = bnpc.Singular.ExtractText().Trim();
+                    if (name.Length > 0 && !mobNames.Contains(name, StringComparer.Ordinal))
+                    {
+                        mobNames.Add(name);
+                    }
+                }
+            }
+
+            var summary = mobNames.Count switch
+            {
+                0 => $"怪物掉落索引命中（{bnpcIds.Count} 种怪物）",
+                <= 3 => string.Join("、", mobNames),
+                _ => $"{string.Join("、", mobNames.Take(3))} 等 {mobNames.Count} 种怪物",
+            };
+
+            GetCollector(collectors, itemId).AddMonsterDrop(summary, origin);
+        }
+    }
+
+    private void IndexSubmarineAndAirshipDrops(Dictionary<uint, RawItemEvidenceCollector> collectors)
+    {
+        var subSheet = this.dataManager.GetExcelSheet<SubmarineExploration>();
+        var subPairs = LoadTwoUintCsvFromEmbeddedResource(EmbeddedSubmarineResourceName);
+        foreach (var (itemId, routeIds) in subPairs)
+        {
+            if (itemId == 0 || itemId > MaxValidGameItemId || routeIds.Count == 0)
+            {
+                continue;
+            }
+
+            var names = new List<string>();
+            if (subSheet is not null)
+            {
+                foreach (var routeId in routeIds)
+                {
+                    if (!subSheet.TryGetRow(routeId, out var row))
+                    {
+                        continue;
+                    }
+
+                    var loc = row.Location.ExtractText().Trim();
+                    var dest = row.Destination.ExtractText().Trim();
+                    var label = !string.IsNullOrEmpty(loc) && !string.IsNullOrEmpty(dest)
+                        ? $"{loc}·{dest}"
+                        : !string.IsNullOrEmpty(dest)
+                            ? dest
+                            : loc;
+                    if (label.Length > 0 && !names.Contains(label, StringComparer.Ordinal))
+                    {
+                        names.Add(label);
+                    }
+                }
+            }
+
+            var detail = names.Count switch
+            {
+                0 => $"潜水艇探索航线（{routeIds.Count} 处）",
+                <= 3 => $"潜水艇探索：{string.Join("、", names)}",
+                _ => $"潜水艇探索：{string.Join("、", names.Take(3))} 等 {names.Count} 条航线",
+            };
+            GetCollector(collectors, itemId).AddSubmarineAirship(detail, EvidenceOrigin.BuiltInRulePack);
+        }
+
+        var airSheet = this.dataManager.GetExcelSheet<AirshipExplorationPoint>();
+        var airPairs = LoadTwoUintCsvFromEmbeddedResource(EmbeddedAirshipResourceName, allowZeroSecond: true);
+        foreach (var (itemId, pointIds) in airPairs)
+        {
+            if (itemId == 0 || itemId > MaxValidGameItemId || pointIds.Count == 0)
+            {
+                continue;
+            }
+
+            var names = new List<string>();
+            if (airSheet is not null)
+            {
+                foreach (var pointId in pointIds)
+                {
+                    if (!airSheet.TryGetRow(pointId, out var row))
+                    {
+                        continue;
+                    }
+
+                    var name = row.Name.ExtractText().Trim();
+                    if (name.Length == 0)
+                    {
+                        name = row.NameShort.ExtractText().Trim();
+                    }
+
+                    if (name.Length > 0 && !names.Contains(name, StringComparer.Ordinal))
+                    {
+                        names.Add(name);
+                    }
+                }
+            }
+
+            var detail = names.Count switch
+            {
+                0 => $"飞空艇云海探索（{pointIds.Count} 处）",
+                <= 3 => $"飞空艇探索：{string.Join("、", names)}",
+                _ => $"飞空艇探索：{string.Join("、", names.Take(3))} 等 {names.Count} 条航线",
+            };
+            GetCollector(collectors, itemId).AddSubmarineAirship(detail, EvidenceOrigin.BuiltInRulePack);
+        }
+    }
+
+    private void IndexRetainerVentures(Dictionary<uint, RawItemEvidenceCollector> collectors)
+    {
+        // 1. 雇员 18 小时探索委托（已剔除 30053 快速探索随机抽奖池，仅保留定向区域探索委托）。
+        var randomTaskSheet = this.dataManager.GetExcelSheet<RetainerTaskRandom>();
+        var venturePairs = LoadTwoUintCsvFromEmbeddedResource(EmbeddedRetainerVentureResourceName);
+        foreach (var (itemId, taskIds) in venturePairs)
+        {
+            if (itemId == 0 || itemId > MaxValidGameItemId || taskIds.Count == 0)
+            {
+                continue;
+            }
+
+            var names = new List<string>();
+            if (randomTaskSheet is not null)
+            {
+                foreach (var taskId in taskIds)
+                {
+                    if (!randomTaskSheet.TryGetRow(taskId, out var row))
+                    {
+                        continue;
+                    }
+
+                    var name = row.Name.ExtractText().Trim();
+                    if (name.Length > 0 && !names.Contains(name, StringComparer.Ordinal))
+                    {
+                        names.Add(name);
+                    }
+                }
+            }
+
+            var detail = names.Count switch
+            {
+                0 => $"雇员 18 小时探索委托（{taskIds.Count} 项）",
+                <= 3 => $"雇员 18 小时探索：{string.Join("、", names)}",
+                _ => $"雇员 18 小时探索：{string.Join("、", names.Take(3))} 等 {names.Count} 项委托",
+            };
+            GetCollector(collectors, itemId).AddRetainerVenture(detail, EvidenceOrigin.BuiltInRulePack);
+        }
+
+        // 2. 纯游戏表雇员 1 小时筹集委托（RetainerTask + RetainerTaskNormal）：
+        //    - 记录为“支持雇员 1 小时筹集代收”备注，不与 18 小时探索委托混淆；
+        //    - 若属于战斗职业狩猎筹集且 mob-drops.csv 尚未覆盖（如新版本掉落），自动补全为游戏表怪物掉落证据。
+        var taskSheet = this.dataManager.GetExcelSheet<RetainerTask>();
+        var normalTaskSheet = this.dataManager.GetExcelSheet<RetainerTaskNormal>();
+        if (taskSheet is null || normalTaskSheet is null)
+        {
+            return;
+        }
+
+        foreach (var task in taskSheet)
+        {
+            if (task.IsRandom || task.Task.RowId == 0)
+            {
+                continue;
+            }
+
+            if (!normalTaskSheet.TryGetRow(task.Task.RowId, out var normal))
+            {
+                continue;
+            }
+
+            var itemId = normal.Item.RowId;
+            if (itemId == 0 || itemId > MaxValidGameItemId)
+            {
+                continue;
+            }
+
+            var jobName = task.ClassJobCategory.ValueNullable?.Name.ExtractText().Trim() ?? string.Empty;
+            var isHunting = normal.GatheringLog.RowId == 0 && normal.FishingLog.RowId == 0;
+            var jobTag = isHunting
+                ? "狩猎"
+                : normal.FishingLog.RowId != 0
+                    ? "捕鱼"
+                    : string.IsNullOrEmpty(jobName) ? "采集" : jobName;
+            this.AddSupplementalNote(itemId, $"[游戏表] 支持雇员 1 小时筹集代收（{jobTag} Lv.{task.RetainerLevel}）");
+
+            if (isHunting)
+            {
+                var collector = GetCollector(collectors, itemId);
+                if (!collector.HasMonsterDrop)
+                {
+                    collector.AddMonsterDrop($"怪物掉落（雇员狩猎筹集 Lv.{task.RetainerLevel} 确认）", EvidenceOrigin.GameTable);
+                }
+            }
+        }
+    }
+
+    private void IndexDungeonDrops(Dictionary<uint, RawItemEvidenceCollector> collectors)
+    {
+        var cfcSheet = this.dataManager.GetExcelSheet<ContentFinderCondition>();
+        var rowsByItem = new Dictionary<uint, List<(uint CfcId, char Kind)>>();
+
+        var assembly = Assembly.GetExecutingAssembly();
+        using var stream = assembly.GetManifestResourceStream(EmbeddedDungeonDropResourceName);
+        if (stream is null)
+        {
+            return;
+        }
+
+        using var reader = new StreamReader(stream);
+        while (reader.ReadLine() is { } line)
+        {
+            var trimmed = line.Trim();
+            if (trimmed.Length == 0 || trimmed.StartsWith('#') || trimmed.StartsWith("ItemId", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var parts = trimmed.Split(',');
+            if (parts.Length < 3
+                || !uint.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out var itemId)
+                || !uint.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out var cfcId)
+                || itemId == 0
+                || itemId > MaxValidGameItemId
+                || cfcId == 0)
+            {
+                continue;
+            }
+
+            var kind = parts[2].Length > 0 ? parts[2][0] : 'D';
+            if (!rowsByItem.TryGetValue(itemId, out var list))
+            {
+                list = [];
+                rowsByItem[itemId] = list;
+            }
+
+            list.Add((cfcId, kind));
+        }
+
+        foreach (var (itemId, entries) in rowsByItem)
+        {
+            var dutyNames = new List<string>();
+            var hasBoss = false;
+            var hasChest = false;
+            var hasMobDrop = false;
+
+            foreach (var (cfcId, kind) in entries)
+            {
+                hasBoss |= kind == 'B';
+                hasChest |= kind == 'C';
+                hasMobDrop |= kind == 'D';
+
+                if (cfcSheet is not null && cfcSheet.TryGetRow(cfcId, out var cfc))
+                {
+                    var name = cfc.Name.ExtractText().Trim();
+                    if (name.Length > 0 && !dutyNames.Contains(name, StringComparer.Ordinal))
+                    {
+                        dutyNames.Add(name);
+                    }
+                }
+            }
+
+            var modeTag = (hasBoss, hasMobDrop, hasChest) switch
+            {
+                (true, _, _) => "副本首领/掉落",
+                (false, true, false) => "副本掉落",
+                (false, false, true) => "副本宝箱",
+                _ => "副本掉落/宝箱",
+            };
+
+            var detail = dutyNames.Count switch
+            {
+                0 => $"{modeTag}（{entries.Count} 个副本）",
+                <= 3 => $"{modeTag}：{string.Join("、", dutyNames)}",
+                _ => $"{modeTag}：{string.Join("、", dutyNames.Take(3))} 等 {dutyNames.Count} 个副本",
+            };
+            GetCollector(collectors, itemId).AddDungeonDrop(detail, EvidenceOrigin.BuiltInRulePack);
+        }
+    }
+
+    private void IndexDesynthAndReduction(Dictionary<uint, RawItemEvidenceCollector> collectors)
+    {
+        var reductionSamples = new Dictionary<uint, List<uint>>();
+        var desynthSamples = new Dictionary<uint, List<uint>>();
+
+        var assembly = Assembly.GetExecutingAssembly();
+        using var stream = assembly.GetManifestResourceStream(EmbeddedDesynthReductionResourceName);
+        if (stream is null)
+        {
+            return;
+        }
+
+        using var reader = new StreamReader(stream);
+        while (reader.ReadLine() is { } line)
+        {
+            var trimmed = line.Trim();
+            if (trimmed.Length == 0 || trimmed.StartsWith('#') || trimmed.StartsWith("ItemId", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var parts = trimmed.Split(',');
+            if (parts.Length < 3
+                || !uint.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out var itemId)
+                || !uint.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out var sampleSrcId)
+                || itemId == 0
+                || itemId > MaxValidGameItemId)
+            {
+                continue;
+            }
+
+            var targetDict = parts[1] == "R" ? reductionSamples : desynthSamples;
+            if (!targetDict.TryGetValue(itemId, out var list))
+            {
+                list = [];
+                targetDict[itemId] = list;
+            }
+
+            if (sampleSrcId > 0 && !list.Contains(sampleSrcId))
+            {
+                list.Add(sampleSrcId);
+            }
+        }
+
+        foreach (var (itemId, samples) in reductionSamples)
+        {
+            var names = samples.Take(3).Select(this.GetItemDisplayName).Distinct(StringComparer.Ordinal).ToList();
+            var detail = names.Count > 0 ? $"精选获得（如：{string.Join("、", names)}）" : "精选获得";
+            GetCollector(collectors, itemId).AddDesynthOrReduction(detail, EvidenceOrigin.BuiltInRulePack);
+        }
+
+        foreach (var (itemId, samples) in desynthSamples)
+        {
+            var names = samples.Take(3).Select(this.GetItemDisplayName).Distinct(StringComparer.Ordinal).ToList();
+            var detail = names.Count > 0 ? $"分解获得（如：{string.Join("、", names)}）" : "分解获得";
+            GetCollector(collectors, itemId).AddDesynthOrReduction(detail, EvidenceOrigin.BuiltInRulePack);
+        }
+    }
+
+    private void IndexGardening(Dictionary<uint, RawItemEvidenceCollector> collectors)
+    {
+        var assembly = Assembly.GetExecutingAssembly();
+        using var stream = assembly.GetManifestResourceStream(EmbeddedGardeningResourceName);
+        if (stream is null)
+        {
+            return;
+        }
+
+        using var reader = new StreamReader(stream);
+        while (reader.ReadLine() is { } line)
+        {
+            var trimmed = line.Trim();
+            if (trimmed.Length == 0 || trimmed.StartsWith('#') || trimmed.StartsWith("ItemId", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (uint.TryParse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out var itemId)
+                && itemId > 0
+                && itemId <= MaxValidGameItemId)
+            {
+                GetCollector(collectors, itemId).AddGardening("房屋田地园艺栽培 / 杂交收获", EvidenceOrigin.BuiltInRulePack);
+            }
+        }
+    }
+
+    private void IndexGreyHints()
+    {
+        var fateSheet = this.dataManager.GetExcelSheet<Fate>();
+        var fateNamesByItem = new Dictionary<uint, List<string>>();
+        var fieldOpTagsByItem = new Dictionary<uint, List<string>>();
+
+        var assembly = Assembly.GetExecutingAssembly();
+        using var stream = assembly.GetManifestResourceStream(EmbeddedGreyHintsResourceName);
+        if (stream is null)
+        {
+            return;
+        }
+
+        using var reader = new StreamReader(stream);
+        while (reader.ReadLine() is { } line)
+        {
+            var trimmed = line.Trim();
+            if (trimmed.Length == 0 || trimmed.StartsWith('#') || trimmed.StartsWith("ItemId", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var parts = trimmed.Split(',', 3);
+            if (parts.Length < 3
+                || !uint.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out var itemId)
+                || itemId == 0
+                || itemId > MaxValidGameItemId)
+            {
+                continue;
+            }
+
+            var kind = parts[1];
+            var refVal = parts[2].Trim();
+
+            switch (kind)
+            {
+                case "U":
+                    this.unobtainableItemIds.Add(itemId);
+                    this.AddSupplementalNote(itemId, "[内置规则包] 绝版 / 当前版本暂不可获取（请谨慎保留）");
+                    break;
+
+                case "F":
+                    if (uint.TryParse(refVal, NumberStyles.Integer, CultureInfo.InvariantCulture, out var fateId))
+                    {
+                        var fateName = fateSheet is not null && fateSheet.TryGetRow(fateId, out var fate)
+                            ? fate.Name.ExtractText().Trim()
+                            : string.Empty;
+                        if (!fateNamesByItem.TryGetValue(itemId, out var list))
+                        {
+                            list = [];
+                            fateNamesByItem[itemId] = list;
+                        }
+
+                        if (fateName.Length > 0 && !list.Contains(fateName, StringComparer.Ordinal))
+                        {
+                            list.Add(fateName);
+                        }
+                    }
+
+                    break;
+
+                case "O":
+                    AddFieldOpTag(fieldOpTagsByItem, itemId, MapFieldOpLabel(refVal));
+                    break;
+
+                case "S":
+                    if (int.TryParse(refVal, NumberStyles.Integer, CultureInfo.InvariantCulture, out var srcCode))
+                    {
+                        var label = MapSupplementHintLabel(srcCode);
+                        if (!string.IsNullOrEmpty(label))
+                        {
+                            AddFieldOpTag(fieldOpTagsByItem, itemId, label);
+                        }
+                    }
+
+                    break;
+            }
+        }
+
+        foreach (var (itemId, fates) in fateNamesByItem)
+        {
+            var detail = fates.Count switch
+            {
+                0 => "[内置规则包] FATE 奖励",
+                <= 2 => $"[内置规则包] FATE 奖励：{string.Join("、", fates)}",
+                _ => $"[内置规则包] FATE 奖励：{string.Join("、", fates.Take(2))} 等 {fates.Count} 个",
+            };
+            this.AddSupplementalNote(itemId, detail);
+            this.primaryGreyTagByItem.TryAdd(itemId, "FATE奖励");
+        }
+
+        foreach (var (itemId, tags) in fieldOpTagsByItem)
+        {
+            var detail = tags.Count <= 3
+                ? $"[内置规则包] 特殊玩法/宝箱：{string.Join("、", tags)}"
+                : $"[内置规则包] 特殊玩法/宝箱：{string.Join("、", tags.Take(3))} 等";
+            this.AddSupplementalNote(itemId, detail);
+            this.primaryGreyTagByItem.TryAdd(itemId, tags[0]);
+        }
+    }
+
+    private void AddSupplementalNote(uint itemId, string note)
+    {
+        if (!this.supplementalNotesByItem.TryGetValue(itemId, out var list))
+        {
+            list = [];
+            this.supplementalNotesByItem[itemId] = list;
+        }
+
+        if (!list.Contains(note, StringComparer.Ordinal))
+        {
+            list.Add(note);
+        }
+    }
+
+    private static void AddFieldOpTag(Dictionary<uint, List<string>> map, uint itemId, string tag)
+    {
+        if (string.IsNullOrEmpty(tag))
+        {
+            return;
+        }
+
+        if (!map.TryGetValue(itemId, out var list))
+        {
+            list = [];
+            map[itemId] = list;
+        }
+
+        if (!list.Contains(tag, StringComparer.Ordinal))
+        {
+            list.Add(tag);
+        }
+    }
+
+    private static string MapFieldOpLabel(string raw) => raw switch
+    {
+        "Anemos" => "优雷卡常风宝箱",
+        "Pagos" => "优雷卡恒冰宝箱",
+        "Pyros" => "优雷卡涌火宝箱",
+        "Hydatos" => "优雷卡丰水宝箱",
+        "Bozja" => "博兹雅战线宝箱",
+        "OccultTreasure" or "OccultPot" or "Occult" => "新月岛宝箱",
+        _ => "探索宝箱",
+    };
+
+    private static string MapSupplementHintLabel(int code) => code switch
+    {
+        3 or 7 => "战利品/宝箱开启",
+        5 => "天穹街重建交纳",
+        8 => "死者宫殿埋藏宝藏",
+        9 => "天之御柱埋藏宝藏",
+        10 => "正统优雷卡埋藏宝藏",
+        11 => "优雷卡常风宝箱",
+        12 => "优雷卡恒冰宝箱",
+        13 => "优雷卡涌火宝箱",
+        14 => "优雷卡丰水宝箱",
+        15 or 16 => "博兹雅/碎晶鉴定",
+        17 or 18 or 19 => "探索玩法宝箱",
+        _ => string.Empty,
+    };
+
+    private static Dictionary<uint, List<uint>> LoadTwoUintCsvFromEmbeddedResource(
+        string resourceName,
+        bool allowZeroSecond = false)
+    {
+        var assembly = Assembly.GetExecutingAssembly();
+        using var stream = assembly.GetManifestResourceStream(resourceName);
+        return stream is null ? [] : ParseMobDropCsv(stream, allowZeroSecond);
+    }
+
+    private void FinalizeEvidences(Dictionary<uint, RawItemEvidenceCollector> collectors)
+    {
+        foreach (var (itemId, collector) in collectors)
+        {
+            var built = collector.BuildEvidences();
+            if (built.Count > 0)
+            {
+                this.evidencesByItem[itemId] = built;
+            }
+        }
+    }
+
+    private Dictionary<int, uint> BuildTomestoneSlotMap()
+    {
+        var map = new Dictionary<int, uint>();
+        var sheet = this.dataManager.GetExcelSheet<TomestonesItem>();
+        if (sheet is null)
+        {
+            return map;
+        }
+
+        foreach (var row in sheet)
+        {
+            if (row.CurrencyInventorySlot > 0 && row.Item.RowId > 0)
+            {
+                map[row.CurrencyInventorySlot] = row.Item.RowId;
+            }
+        }
+
+        return map;
+    }
+
+    private Dictionary<uint, string> LoadUserTimedFishOverrides()
+    {
+        var result = new Dictionary<uint, string>();
+        var path = Path.Combine(this.configDirectory, "timed-fish.csv");
+        if (!File.Exists(path))
+        {
+            return result;
+        }
+
+        try
+        {
+            foreach (var line in File.ReadLines(path))
+            {
+                var trimmed = line.Trim();
+                if (trimmed.Length == 0 || trimmed.StartsWith('#'))
+                {
+                    continue;
+                }
+
+                var parts = trimmed.Split(',', 2);
+                if (uint.TryParse(parts[0].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var itemId) && itemId > 0)
+                {
+                    var reason = parts.Length > 1 && !string.IsNullOrWhiteSpace(parts[1])
+                        ? parts[1].Trim()
+                        : "限时/特定天气";
+                    result[itemId] = reason;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            this.log.Warning(ex, $"[StockMate] 读取自定义限时鱼规则失败：{path}");
+        }
+
+        return result;
+    }
+
+    private static Dictionary<uint, List<uint>> LoadMobDropCsvFromEmbeddedResource()
+    {
+        var assembly = Assembly.GetExecutingAssembly();
+        using var stream = assembly.GetManifestResourceStream(EmbeddedMobDropResourceName);
+        return stream is null ? [] : ParseMobDropCsv(stream);
+    }
+
+    private static Dictionary<uint, List<uint>> ParseMobDropCsv(Stream stream, bool allowZeroSecond = false)
+    {
+        var result = new Dictionary<uint, List<uint>>();
+        using var reader = new StreamReader(stream);
+        while (reader.ReadLine() is { } line)
+        {
+            var trimmed = line.Trim();
+            if (trimmed.Length == 0 || trimmed.StartsWith('#'))
+            {
+                continue;
+            }
+
+            var comma = trimmed.IndexOf(',');
+            if (comma <= 0)
+            {
+                continue;
+            }
+
+            if (!uint.TryParse(trimmed.AsSpan(0, comma).Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var itemId)
+                || !uint.TryParse(trimmed.AsSpan(comma + 1).Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var bnpcId)
+                || itemId == 0
+                || (!allowZeroSecond && bnpcId == 0))
+            {
+                continue;
+            }
+
+            if (!result.TryGetValue(itemId, out var list))
+            {
+                list = [];
+                result[itemId] = list;
+            }
+
+            if (!list.Contains(bnpcId))
+            {
+                list.Add(bnpcId);
+            }
+        }
+
+        return result;
+    }
+
+    private uint GetItemBuyPrice(uint itemId)
+    {
+        return this.itemSheet is not null && this.itemSheet.TryGetRow(itemId, out var row)
+            ? row.PriceMid
+            : 0u;
+    }
+
+    private string GetItemDisplayName(uint itemId)
+    {
+        if (this.itemSheet is not null && this.itemSheet.TryGetRow(itemId, out var row))
+        {
+            var name = row.Name.ExtractText().Trim();
+            if (name.Length > 0)
+            {
+                return name;
+            }
+        }
+
+        return $"物品 #{itemId}";
+    }
+
+    private static RawItemEvidenceCollector GetCollector(Dictionary<uint, RawItemEvidenceCollector> map, uint itemId)
+    {
+        if (!map.TryGetValue(itemId, out var collector))
+        {
+            collector = new RawItemEvidenceCollector();
+            map[itemId] = collector;
+        }
+
+        return collector;
+    }
+
+    private sealed class ActiveShopGraph
+    {
+        public HashSet<uint> AllGilShopIds { get; } = [];
+
+        public HashSet<uint> AllSpecialShopIds { get; } = [];
+
+        public HashSet<uint> ReachableGilShops { get; } = [];
+
+        public HashSet<uint> ReachableSpecialShops { get; } = [];
+
+        public HashSet<uint> FateShopSpecialIds { get; } = [];
+
+        public Dictionary<uint, string> SpecialShopNameOverrides { get; } = [];
+
+        public Dictionary<uint, bool> ShopQuestGates { get; } = [];
+    }
+
+    private sealed class RawItemEvidenceCollector
+    {
+        private readonly List<(string Label, bool HasGate)> gilShops = [];
+        private readonly List<(string Label, bool HasGate)> specialCurrencies = [];
+        private readonly List<(string Label, EvidenceOrigin Origin)> anytimeGatherings = [];
+        private readonly List<(string Label, EvidenceOrigin Origin)> timedGatherings = [];
+        private readonly List<(string Label, EvidenceOrigin Origin)> monsterDrops = [];
+        private readonly List<(string Label, EvidenceOrigin Origin)> submarineAirships = [];
+        private readonly List<(string Label, EvidenceOrigin Origin)> retainerVentures = [];
+        private readonly List<(string Label, EvidenceOrigin Origin)> dungeonDrops = [];
+        private readonly List<(string Label, EvidenceOrigin Origin)> desynthReductions = [];
+        private readonly List<(string Label, EvidenceOrigin Origin)> gardenings = [];
+
+        public bool HasMonsterDrop => this.monsterDrops.Count > 0;
+
+        public void AddGilShop(string label, bool hasGate) => AddUnique(this.gilShops, (label, hasGate));
+
+        public void AddSpecialCurrency(string label, bool hasGate) => AddUnique(this.specialCurrencies, (label, hasGate));
+
+        public void AddAnyTimeGathering(string label, EvidenceOrigin origin = EvidenceOrigin.GameTable) =>
+            AddUnique(this.anytimeGatherings, (label, origin));
+
+        public void AddTimedGathering(string label, EvidenceOrigin origin = EvidenceOrigin.GameTable) =>
+            AddUnique(this.timedGatherings, (label, origin));
+
+        public void AddMonsterDrop(string label, EvidenceOrigin origin) => AddUnique(this.monsterDrops, (label, origin));
+
+        public void AddSubmarineAirship(string label, EvidenceOrigin origin) => AddUnique(this.submarineAirships, (label, origin));
+
+        public void AddRetainerVenture(string label, EvidenceOrigin origin) => AddUnique(this.retainerVentures, (label, origin));
+
+        public void AddDungeonDrop(string label, EvidenceOrigin origin) => AddUnique(this.dungeonDrops, (label, origin));
+
+        public void AddDesynthOrReduction(string label, EvidenceOrigin origin) => AddUnique(this.desynthReductions, (label, origin));
+
+        public void AddGardening(string label, EvidenceOrigin origin) => AddUnique(this.gardenings, (label, origin));
+
+        public List<AcquisitionEvidence> BuildEvidences()
+        {
+            var list = new List<AcquisitionEvidence>();
+
+            AppendGroupedWithGate(list, AcquisitionSourceType.NpcGilPurchase, this.gilShops);
+            AppendGroupedByOrigin(list, AcquisitionSourceType.AnyTimeGathering, this.anytimeGatherings);
+            AppendGroupedByOrigin(list, AcquisitionSourceType.TimedGathering, this.timedGatherings);
+            AppendGroupedWithGate(list, AcquisitionSourceType.SpecialCurrencyExchange, this.specialCurrencies);
+            AppendGroupedByOrigin(list, AcquisitionSourceType.MonsterDrop, this.monsterDrops);
+            AppendGroupedByOrigin(list, AcquisitionSourceType.SubmarineAirship, this.submarineAirships);
+            AppendGroupedByOrigin(list, AcquisitionSourceType.RetainerVenture, this.retainerVentures);
+            AppendGroupedByOrigin(list, AcquisitionSourceType.DungeonDrop, this.dungeonDrops);
+            AppendGroupedByOrigin(list, AcquisitionSourceType.DesynthOrReduction, this.desynthReductions);
+            AppendGroupedByOrigin(list, AcquisitionSourceType.Gardening, this.gardenings);
+
+            return list;
+        }
+
+        private static void AppendGroupedWithGate(
+            List<AcquisitionEvidence> output,
+            AcquisitionSourceType type,
+            List<(string Label, bool HasGate)> entries)
+        {
+            if (entries.Count == 0)
+            {
+                return;
+            }
+
+            // 优先展示无前置门槛的商店，避免被带任务门槛的同价商店挤出前几条。
+            var ordered = entries.OrderBy(static e => e.HasGate).ToList();
+            var allGated = ordered.All(static e => e.HasGate);
+            var preview = ordered.Take(3).Select(static e => e.Label).ToList();
+            var detail = ordered.Count > 3
+                ? $"{string.Join("；", preview)} 等（共 {ordered.Count} 处）"
+                : string.Join("；", preview);
+            var gateNote = allGated ? "需前置任务/成就/军衔解锁" : null;
+            output.Add(new AcquisitionEvidence(type, EvidenceOrigin.GameTable, detail, gateNote));
+        }
+
+        private static void AppendGroupedByOrigin(
+            List<AcquisitionEvidence> output,
+            AcquisitionSourceType type,
+            List<(string Label, EvidenceOrigin Origin)> entries)
+        {
+            if (entries.Count == 0)
+            {
+                return;
+            }
+
+            foreach (var group in entries.GroupBy(static e => e.Origin))
+            {
+                var labels = group.Select(static e => e.Label).Distinct(StringComparer.Ordinal).ToList();
+                var detail = labels.Count > 3
+                    ? $"{string.Join("；", labels.Take(3))} 等（共 {labels.Count} 处）"
+                    : string.Join("；", labels);
+                output.Add(new AcquisitionEvidence(type, group.Key, detail));
+            }
+        }
+
+        private static void AddUnique<T>(List<T> list, T value)
+        {
+            if (!list.Contains(value))
+            {
+                list.Add(value);
+            }
+        }
+    }
+}

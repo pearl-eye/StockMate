@@ -1,0 +1,55 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Dalamud.Configuration;
+using StockMate.Rules;
+
+namespace StockMate;
+
+/// <summary>
+/// StockMate 的持久化配置（规则策略 + 个人白名单与人工覆盖）。
+/// </summary>
+public sealed class Configuration : IPluginConfiguration
+{
+    public int Version { get; set; } = RulePolicy.CurrentVersion;
+
+    public int RulePolicyVersion { get; set; } = RulePolicy.CurrentVersion;
+
+    public List<SourceRule> Rules { get; set; } = RulePolicy.CreateDefaultRules();
+
+    public List<ManualItemOverrideEntry> ManualOverrides { get; set; } = [];
+
+    /// <summary>
+    /// 修正手工修改或旧版本配置造成的缺失、重复与非法数值。
+    /// 若老用户自定义过旧版本策略，新增来源进入待配置状态，不静默修改其已有规则。
+    /// </summary>
+    public void Normalize()
+    {
+        this.Rules = RulePolicy.NormalizeRules(this.Rules, this.RulePolicyVersion);
+        this.RulePolicyVersion = RulePolicy.CurrentVersion;
+        this.ManualOverrides = ManualOverrideStore.NormalizeEntries(this.ManualOverrides);
+    }
+
+    public RulePolicy CreatePolicy() => new(this.Rules, this.RulePolicyVersion);
+
+    public ManualOverrideStore CreateManualOverrides() => new(this.ManualOverrides);
+
+    public void ApplyPolicy(RulePolicy policy)
+    {
+        ArgumentNullException.ThrowIfNull(policy);
+        this.Rules = policy.Rules.Select(static rule => rule.Clone()).ToList();
+        this.RulePolicyVersion = RulePolicy.CurrentVersion;
+    }
+
+    public void ApplyManualOverrides(ManualOverrideStore store)
+    {
+        ArgumentNullException.ThrowIfNull(store);
+        this.ManualOverrides = store.ExportList();
+    }
+
+    public void ResetRulePolicyToDefaults()
+    {
+        this.Rules = RulePolicy.CreateDefaultRules();
+        this.RulePolicyVersion = RulePolicy.CurrentVersion;
+    }
+}

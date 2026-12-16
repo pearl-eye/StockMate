@@ -1,0 +1,621 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Text;
+
+namespace StockMate.Inventory;
+
+/// <summary>
+/// 分散堆叠体检发现的空间浪费类型。
+/// </summary>
+public enum StackAuditIssueKind
+{
+    /// <summary>
+    /// 同物品同品质分散在多个雇员或不同容器（如雇员 + 背包/陆行鸟包），合并可省格。
+    /// </summary>
+    CrossLocationFragmented = 1,
+
+    /// <summary>
+    /// 同物品同品质位于同一雇员或同一容器内的多格未满堆叠，直接整理/合并即可省格。
+    /// </summary>
+    SameLocationFragmented = 2,
+
+    /// <summary>
+    /// 同物品同时占用 NQ 与 HQ 格子，且降质合并后可额外省出至少 1 格。
+    /// </summary>
+    MixedQualitySplit = 3,
+}
+
+/// <summary>
+/// 单个逻辑位置（某个雇员、背包、陆行鸟包或高级陆行鸟包）上的堆叠分布切片。
+/// </summary>
+public sealed record StackLocationSlice(
+    InventoryScope Scope,
+    string LocationKey,
+    string LocationName,
+    int SortOrder,
+    int SlotCount,
+    int TotalQuantity,
+    string PageSummary);
+
+/// <summary>
+/// 单条分散堆叠或 NQ+HQ 双占格体检项。
+/// </summary>
+public sealed class StackMergeGroup
+{
+    public required uint ItemId { get; init; }
+
+    public required string DisplayName { get; init; }
+
+    public required uint IconId { get; init; }
+
+    /// <summary>
+    /// false = NQ，true = HQ，null = NQ + HQ 双占格体检项。
+    /// </summary>
+    public bool? IsHq { get; init; }
+
+    public required StackAuditIssueKind IssueKind { get; init; }
+
+    public required uint StackSize { get; init; }
+
+    public required int TotalQuantity { get; init; }
+
+    public required int CurrentSlotCount { get; init; }
+
+    public required int MinSlotsNeeded { get; init; }
+
+    /// <summary>
+    /// 同品质合并直接可省格数；对 MixedQualitySplit 则表示在同品质合并之后降质合并可额外再省的格数。
+    /// </summary>
+    public required int SaveableSlots { get; init; }
+
+    public required int DistinctLocationCount { get; init; }
+
+    public required string RecommendedTargetName { get; init; }
+
+    public required IReadOnlyList<StackLocationSlice> Locations { get; init; }
+
+    public required IReadOnlySet<InventoryScope> InvolvedScopes { get; init; }
+
+    public int NqQuantity { get; init; }
+
+    public int NqSlotCount { get; init; }
+
+    public int HqQuantity { get; init; }
+
+    public int HqSlotCount { get; init; }
+
+    public string QualityLabel => this.IsHq switch
+    {
+        false => "NQ",
+        true => "HQ",
+        _ => "NQ+HQ",
+    };
+
+    public string FormatIssueKindLabel() => this.IssueKind switch
+    {
+        StackAuditIssueKind.CrossLocationFragmented => $"跨 {this.DistinctLocationCount} 处分散",
+        StackAuditIssueKind.SameLocationFragmented => "同容器内碎格",
+        StackAuditIssueKind.MixedQualitySplit => "NQ+HQ 双占格",
+        _ => "堆叠异常",
+    };
+
+    public string FormatDistributionSummary()
+    {
+        var parts = this.Locations.Select(static loc => $"{loc.LocationName}({loc.PageSummary})");
+        return string.Join("、", parts);
+    }
+
+    public string FormatTooltip()
+    {
+        var sb = new StringBuilder();
+        if (this.IssueKind == StackAuditIssueKind.MixedQualitySplit)
+        {
+            sb.Append("NQ+HQ 双占格：NQ 共 ")
+                .Append(this.NqQuantity)
+                .Append(" 个（")
+                .Append(this.NqSlotCount)
+                .Append(" 格）+ HQ 共 ")
+                .Append(this.HqQuantity)
+                .Append(" 个（")
+                .Append(this.HqSlotCount)
+                .Append(" 格），上限 ")
+                .Append(this.StackSize)
+                .AppendLine("。");
+            sb.Append("如无需保留 HQ，降质合并后可额外省出 ")
+                .Append(this.SaveableSlots)
+                .AppendLine(" 格。");
+        }
+        else
+        {
+            var title = this.IssueKind == StackAuditIssueKind.CrossLocationFragmented
+                ? $"跨 {this.DistinctLocationCount} 处分散堆叠"
+                : "同容器内未合并碎格";
+            sb.Append(title)
+                .Append("：共 ")
+                .Append(this.TotalQuantity)
+                .Append(" 个（上限 ")
+                .Append(this.StackSize)
+                .Append("），当前占 ")
+                .Append(this.CurrentSlotCount)
+                .Append(" 格，合并后最少 ")
+                .Append(this.MinSlotsNeeded)
+                .Append(" 格，立省 ")
+                .Append(this.SaveableSlots)
+                .AppendLine(" 格。");
+            sb.Append("建议汇入：").AppendLine(this.RecommendedTargetName);
+        }
+
+        sb.AppendLine("全部分布位置：");
+        foreach (var loc in this.Locations)
+        {
+            sb.Append("• ")
+                .Append(loc.LocationName)
+                .Append("（")
+                .Append(loc.PageSummary)
+                .Append("，占 ")
+                .Append(loc.SlotCount)
+                .AppendLine(" 格）");
+        }
+
+        return sb.ToString().TrimEnd();
+    }
+}
+
+/// <summary>
+/// 整个角色跨越雇员仓库、玩家背包、陆行鸟包与高级陆行鸟包的分散堆叠体检报告。
+/// </summary>
+public sealed class StackFragmentationReport
+{
+    public static readonly StackFragmentationReport Empty = new([], [], new Dictionary<(uint, bool), StackMergeGroup>(), new Dictionary<uint, StackMergeGroup>());
+
+    private readonly Dictionary<(uint ItemId, bool IsHq), StackMergeGroup> mergeByItemQuality;
+    private readonly Dictionary<uint, StackMergeGroup> mixedByItem;
+
+    public StackFragmentationReport(
+        IReadOnlyList<StackMergeGroup> mergeableGroups,
+        IReadOnlyList<StackMergeGroup> mixedQualityGroups,
+        Dictionary<(uint ItemId, bool IsHq), StackMergeGroup> mergeByItemQuality,
+        Dictionary<uint, StackMergeGroup> mixedByItem)
+    {
+        this.MergeableGroups = mergeableGroups;
+        this.MixedQualityGroups = mixedQualityGroups;
+        this.mergeByItemQuality = mergeByItemQuality;
+        this.mixedByItem = mixedByItem;
+
+        this.AllIssues = [.. mergeableGroups, .. mixedQualityGroups];
+        this.CrossLocationGroupCount = mergeableGroups.Count(static g => g.IssueKind == StackAuditIssueKind.CrossLocationFragmented);
+        this.SameLocationGroupCount = mergeableGroups.Count(static g => g.IssueKind == StackAuditIssueKind.SameLocationFragmented);
+        this.TotalMergeableSaveableSlots = mergeableGroups.Sum(static g => g.SaveableSlots);
+        this.MixedQualityGroupCount = mixedQualityGroups.Count;
+        this.TotalMixedQualityExtraSaveableSlots = mixedQualityGroups.Sum(static g => g.SaveableSlots);
+    }
+
+    public IReadOnlyList<StackMergeGroup> MergeableGroups { get; }
+
+    public IReadOnlyList<StackMergeGroup> MixedQualityGroups { get; }
+
+    public IReadOnlyList<StackMergeGroup> AllIssues { get; }
+
+    public int CrossLocationGroupCount { get; }
+
+    public int SameLocationGroupCount { get; }
+
+    public int TotalMergeableSaveableSlots { get; }
+
+    public int MixedQualityGroupCount { get; }
+
+    public int TotalMixedQualityExtraSaveableSlots { get; }
+
+    public StackMergeGroup? FindMergeGroup(uint itemId, bool isHq)
+    {
+        return this.mergeByItemQuality.TryGetValue((itemId, isHq), out var group) ? group : null;
+    }
+
+    public StackMergeGroup? FindMixedQualityGroup(uint itemId)
+    {
+        return this.mixedByItem.TryGetValue(itemId, out var group) ? group : null;
+    }
+}
+
+/// <summary>
+/// 纯 C# 分散堆叠体检分析器：按真实物品 StackSize 精确计算可合并省格数，绝不误报已满组堆叠。
+/// </summary>
+public static class StackFragmentationAnalyzer
+{
+    public static StackFragmentationReport Analyze(
+        CharacterInventorySnapshot? snapshot,
+        Func<uint, ItemMetadata> resolveMetadata,
+        IReadOnlyDictionary<string, (int SortOrder, string Name)>? liveRetainerMap = null)
+    {
+        if (snapshot is null || snapshot.Containers.Count == 0)
+        {
+            return StackFragmentationReport.Empty;
+        }
+
+        var byItemQuality = new Dictionary<(uint ItemId, bool IsHq), MutableItemQualityBucket>();
+        var byItem = new Dictionary<uint, MutableItemBothQualitiesBucket>();
+
+        foreach (var container in snapshot.Containers)
+        {
+            var (locKey, locName, locOrder) = ResolveLocation(container, liveRetainerMap);
+
+            foreach (var stack in container.Items)
+            {
+                if (stack.ItemId == 0 || stack.Quantity <= 0)
+                {
+                    continue;
+                }
+
+                var key = (stack.ItemId, stack.IsHq);
+                if (!byItemQuality.TryGetValue(key, out var qBucket))
+                {
+                    qBucket = new MutableItemQualityBucket(stack.ItemId, stack.IsHq, stack.ItemName);
+                    byItemQuality[key] = qBucket;
+                }
+
+                qBucket.AddSlot(container.Scope, locKey, locName, locOrder, container.Page, stack.Quantity);
+
+                if (!byItem.TryGetValue(stack.ItemId, out var itemBucket))
+                {
+                    itemBucket = new MutableItemBothQualitiesBucket(stack.ItemId, stack.ItemName);
+                    byItem[stack.ItemId] = itemBucket;
+                }
+
+                itemBucket.AddSlot(stack.IsHq, container.Scope, locKey, locName, locOrder, container.Page, stack.Quantity);
+            }
+        }
+
+        var mergeableList = new List<StackMergeGroup>();
+        var mergeLookup = new Dictionary<(uint ItemId, bool IsHq), StackMergeGroup>();
+
+        foreach (var (key, bucket) in byItemQuality)
+        {
+            if (bucket.TotalSlots <= 1)
+            {
+                continue;
+            }
+
+            var meta = resolveMetadata(key.ItemId);
+            var stackSize = Math.Max(1u, meta.StackSize);
+            if (stackSize <= 1u)
+            {
+                continue;
+            }
+
+            var minSlots = CalcMinSlots(bucket.TotalQuantity, stackSize);
+            var saveable = bucket.TotalSlots - minSlots;
+            if (saveable <= 0)
+            {
+                continue;
+            }
+
+            var slices = bucket.BuildSortedSlices();
+            var kind = slices.Count >= 2
+                ? StackAuditIssueKind.CrossLocationFragmented
+                : StackAuditIssueKind.SameLocationFragmented;
+            var displayName = ResolveDisplayName(key.ItemId, meta.Name, bucket.FallbackName);
+
+            var group = new StackMergeGroup
+            {
+                ItemId = key.ItemId,
+                DisplayName = displayName,
+                IconId = meta.IconId,
+                IsHq = key.IsHq,
+                IssueKind = kind,
+                StackSize = stackSize,
+                TotalQuantity = bucket.TotalQuantity,
+                CurrentSlotCount = bucket.TotalSlots,
+                MinSlotsNeeded = minSlots,
+                SaveableSlots = saveable,
+                DistinctLocationCount = slices.Count,
+                RecommendedTargetName = slices[0].LocationName,
+                Locations = slices,
+                InvolvedScopes = slices.Select(static s => s.Scope).ToHashSet(),
+            };
+
+            mergeableList.Add(group);
+            mergeLookup[key] = group;
+        }
+
+        mergeableList.Sort(static (a, b) =>
+        {
+            var cmp = b.SaveableSlots.CompareTo(a.SaveableSlots);
+            if (cmp != 0)
+            {
+                return cmp;
+            }
+
+            cmp = b.DistinctLocationCount.CompareTo(a.DistinctLocationCount);
+            if (cmp != 0)
+            {
+                return cmp;
+            }
+
+            return StringComparer.CurrentCulture.Compare(a.DisplayName, b.DisplayName);
+        });
+
+        var mixedList = new List<StackMergeGroup>();
+        var mixedLookup = new Dictionary<uint, StackMergeGroup>();
+
+        foreach (var (itemId, bucket) in byItem)
+        {
+            if (bucket.NqQuantity <= 0 || bucket.HqQuantity <= 0)
+            {
+                continue;
+            }
+
+            var meta = resolveMetadata(itemId);
+            var stackSize = Math.Max(1u, meta.StackSize);
+            if (stackSize <= 1u)
+            {
+                continue;
+            }
+
+            var minNq = CalcMinSlots(bucket.NqQuantity, stackSize);
+            var minHq = CalcMinSlots(bucket.HqQuantity, stackSize);
+            var totalQty = bucket.NqQuantity + bucket.HqQuantity;
+            var minCombined = CalcMinSlots(totalQty, stackSize);
+            var extraSave = (minNq + minHq) - minCombined;
+            if (extraSave <= 0)
+            {
+                continue;
+            }
+
+            var slices = bucket.BuildSortedSlices();
+            var displayName = ResolveDisplayName(itemId, meta.Name, bucket.FallbackName);
+
+            var group = new StackMergeGroup
+            {
+                ItemId = itemId,
+                DisplayName = displayName,
+                IconId = meta.IconId,
+                IsHq = null,
+                IssueKind = StackAuditIssueKind.MixedQualitySplit,
+                StackSize = stackSize,
+                TotalQuantity = totalQty,
+                CurrentSlotCount = bucket.NqSlots + bucket.HqSlots,
+                MinSlotsNeeded = minCombined,
+                SaveableSlots = extraSave,
+                DistinctLocationCount = slices.Count,
+                RecommendedTargetName = slices[0].LocationName,
+                Locations = slices,
+                InvolvedScopes = slices.Select(static s => s.Scope).ToHashSet(),
+                NqQuantity = bucket.NqQuantity,
+                NqSlotCount = bucket.NqSlots,
+                HqQuantity = bucket.HqQuantity,
+                HqSlotCount = bucket.HqSlots,
+            };
+
+            mixedList.Add(group);
+            mixedLookup[itemId] = group;
+        }
+
+        mixedList.Sort(static (a, b) =>
+        {
+            var cmp = b.SaveableSlots.CompareTo(a.SaveableSlots);
+            if (cmp != 0)
+            {
+                return cmp;
+            }
+
+            cmp = b.TotalQuantity.CompareTo(a.TotalQuantity);
+            if (cmp != 0)
+            {
+                return cmp;
+            }
+
+            return StringComparer.CurrentCulture.Compare(a.DisplayName, b.DisplayName);
+        });
+
+        return new StackFragmentationReport(mergeableList, mixedList, mergeLookup, mixedLookup);
+    }
+
+    public static int CalcMinSlots(int totalQuantity, uint stackSize)
+    {
+        if (totalQuantity <= 0)
+        {
+            return 0;
+        }
+
+        var cap = Math.Max(1L, stackSize);
+        return (int)((totalQuantity + cap - 1L) / cap);
+    }
+
+    private static string ResolveDisplayName(uint itemId, string metaName, string fallbackName)
+    {
+        if (!string.IsNullOrEmpty(metaName))
+        {
+            return metaName;
+        }
+
+        return !string.IsNullOrEmpty(fallbackName) ? fallbackName : $"物品 #{itemId}";
+    }
+
+    private static (string Key, string Name, int Order) ResolveLocation(
+        ContainerSnapshot container,
+        IReadOnlyDictionary<string, (int SortOrder, string Name)>? liveRetainerMap)
+    {
+        if (container.Scope == InventoryScope.Retainer)
+        {
+            var retKey = container.RetainerKey ?? string.Empty;
+            var name = container.RetainerName ?? retKey;
+            var order = container.RetainerOrder ?? 900;
+            if (liveRetainerMap is not null
+                && !string.IsNullOrEmpty(retKey)
+                && liveRetainerMap.TryGetValue(retKey, out var live))
+            {
+                order = live.SortOrder;
+                if (!string.IsNullOrWhiteSpace(live.Name))
+                {
+                    name = live.Name;
+                }
+            }
+
+            return ($"ret:{retKey}", string.IsNullOrWhiteSpace(name) ? "未知雇员" : name, order);
+        }
+
+        return container.Scope switch
+        {
+            InventoryScope.PlayerBag => ("bag", "背包", 1000),
+            InventoryScope.SaddleBag => ("saddle", "陆行鸟包", 1001),
+            InventoryScope.PremiumSaddleBag => ("psaddle", "高级陆行鸟包", 1002),
+            _ => ("other", "其他容器", 1003),
+        };
+    }
+
+    private sealed class MutableLocationBucket
+    {
+        private readonly Dictionary<int, int> qtyByPage = [];
+
+        public MutableLocationBucket(InventoryScope scope, string key, string name, int sortOrder)
+        {
+            this.Scope = scope;
+            this.Key = key;
+            this.Name = name;
+            this.SortOrder = sortOrder;
+        }
+
+        public InventoryScope Scope { get; }
+
+        public string Key { get; }
+
+        public string Name { get; }
+
+        public int SortOrder { get; }
+
+        public int SlotCount { get; private set; }
+
+        public int TotalQuantity { get; private set; }
+
+        public void Add(int page, int quantity)
+        {
+            this.SlotCount++;
+            this.TotalQuantity += quantity;
+            this.qtyByPage.TryGetValue(page, out var existing);
+            this.qtyByPage[page] = existing + quantity;
+        }
+
+        public StackLocationSlice ToSlice()
+        {
+            var summary = string.Join(
+                "/",
+                this.qtyByPage
+                    .OrderBy(static p => p.Key)
+                    .Select(static p => $"页{p.Key}×{p.Value.ToString(CultureInfo.InvariantCulture)}"));
+            return new StackLocationSlice(
+                this.Scope,
+                this.Key,
+                this.Name,
+                this.SortOrder,
+                this.SlotCount,
+                this.TotalQuantity,
+                summary);
+        }
+    }
+
+    private sealed class MutableItemQualityBucket
+    {
+        private readonly Dictionary<string, MutableLocationBucket> locations = new(StringComparer.Ordinal);
+
+        public MutableItemQualityBucket(uint itemId, bool isHq, string fallbackName)
+        {
+            this.ItemId = itemId;
+            this.IsHq = isHq;
+            this.FallbackName = fallbackName;
+        }
+
+        public uint ItemId { get; }
+
+        public bool IsHq { get; }
+
+        public string FallbackName { get; }
+
+        public int TotalSlots { get; private set; }
+
+        public int TotalQuantity { get; private set; }
+
+        public void AddSlot(InventoryScope scope, string locKey, string locName, int locOrder, int page, int qty)
+        {
+            this.TotalSlots++;
+            this.TotalQuantity += qty;
+
+            if (!this.locations.TryGetValue(locKey, out var loc))
+            {
+                loc = new MutableLocationBucket(scope, locKey, locName, locOrder);
+                this.locations[locKey] = loc;
+            }
+
+            loc.Add(page, qty);
+        }
+
+        public List<StackLocationSlice> BuildSortedSlices()
+        {
+            return this.locations.Values
+                .Select(static l => l.ToSlice())
+                .OrderByDescending(static s => s.TotalQuantity)
+                .ThenBy(static s => s.SortOrder)
+                .ThenBy(static s => s.LocationName, StringComparer.CurrentCulture)
+                .ToList();
+        }
+    }
+
+    private sealed class MutableItemBothQualitiesBucket
+    {
+        private readonly Dictionary<string, MutableLocationBucket> locations = new(StringComparer.Ordinal);
+
+        public MutableItemBothQualitiesBucket(uint itemId, string fallbackName)
+        {
+            this.ItemId = itemId;
+            this.FallbackName = fallbackName;
+        }
+
+        public uint ItemId { get; }
+
+        public string FallbackName { get; }
+
+        public int NqQuantity { get; private set; }
+
+        public int NqSlots { get; private set; }
+
+        public int HqQuantity { get; private set; }
+
+        public int HqSlots { get; private set; }
+
+        public void AddSlot(bool isHq, InventoryScope scope, string locKey, string locName, int locOrder, int page, int qty)
+        {
+            if (isHq)
+            {
+                this.HqSlots++;
+                this.HqQuantity += qty;
+            }
+            else
+            {
+                this.NqSlots++;
+                this.NqQuantity += qty;
+            }
+
+            var qSuffix = isHq ? "HQ" : "NQ";
+            var key = $"{locKey}|{qSuffix}";
+            var label = $"{locName}[{qSuffix}]";
+            if (!this.locations.TryGetValue(key, out var loc))
+            {
+                loc = new MutableLocationBucket(scope, key, label, locOrder);
+                this.locations[key] = loc;
+            }
+
+            loc.Add(page, qty);
+        }
+
+        public List<StackLocationSlice> BuildSortedSlices()
+        {
+            return this.locations.Values
+                .Select(static l => l.ToSlice())
+                .OrderByDescending(static s => s.TotalQuantity)
+                .ThenBy(static s => s.SortOrder)
+                .ThenBy(static s => s.LocationName, StringComparer.CurrentCulture)
+                .ToList();
+        }
+    }
+}

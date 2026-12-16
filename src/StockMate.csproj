@@ -1,0 +1,25 @@
+<Project Sdk="Dalamud.NET.Sdk/15.0.0">
+  <PropertyGroup>
+    <Version>0.1.0.0</Version>
+    <Author>pearleye</Author>
+    <Name>StockMate</Name>
+    <Punchline>评估背包、雇员仓库与陆行鸟包里的材料是否值得继续存储。</Punchline>
+    <Description>面向国服的制作材料库存评估与清理辅助插件：检索玩家背包、陆行鸟包、高级陆行鸟包与雇员仓库中的制作材料，结合十类获取来源与半成品子配方递归分析给出保留建议，支持材料反查用途与版本等级筛选、个人白名单与人工覆盖、跨雇员分散堆叠体检、传唤铃全量自动扫描以及带五重保护的批量卖店与丢弃。</Description>
+    <RepoUrl>https://github.com/pearl-eye/StockMate</RepoUrl>
+    <IconUrl>https://raw.githubusercontent.com/pearl-eye/StockMate/main/images/icon.png</IconUrl>
+    <Tags>库存;材料;背包;雇员;存储</Tags>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="..\images\icon.png" LogicalName="StockMate.icon.png" />
+    <Content Include="..\images\icon.png" Link="images\icon.png" CopyToOutputDirectory="PreserveNewest" />
+    <EmbeddedResource Include="Data\mob-drops.csv" LogicalName="StockMate.Data.mob-drops.csv" />
+    <EmbeddedResource Include="Data\submarine-drops.csv" LogicalName="StockMate.Data.submarine-drops.csv" />
+    <EmbeddedResource Include="Data\airship-drops.csv" LogicalName="StockMate.Data.airship-drops.csv" />
+    <EmbeddedResource Include="Data\retainer-ventures.csv" LogicalName="StockMate.Data.retainer-ventures.csv" />
+    <EmbeddedResource Include="Data\dungeon-drops.csv" LogicalName="StockMate.Data.dungeon-drops.csv" />
+    <EmbeddedResource Include="Data\desynth-reduction.csv" LogicalName="StockMate.Data.desynth-reduction.csv" />
+    <EmbeddedResource Include="Data\gardening.csv" LogicalName="StockMate.Data.gardening.csv" />
+    <EmbeddedResource Include="Data\grey-hints.csv" LogicalName="StockMate.Data.grey-hints.csv" />
+  </ItemGroup>
+</Project>
