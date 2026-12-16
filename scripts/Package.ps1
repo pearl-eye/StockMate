@@ -77,6 +77,9 @@ $expectedTag = "v$version"
 if ([string]::IsNullOrWhiteSpace($ReleaseTag)) {
     $ReleaseTag = $expectedTag
 }
+elseif ($ReleaseTag -cne $expectedTag) {
+    throw "ReleaseTag '$ReleaseTag' must match project Version tag '$expectedTag'."
+}
 
 $files = @("$pluginName.dll", "$pluginName.json", "$pluginName.deps.json")
 $artifacts = Join-Path $repoRoot 'artifacts'

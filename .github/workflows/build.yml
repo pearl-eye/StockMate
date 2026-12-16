@@ -1,4 +1,4 @@
-name: Build and validate package
+name: Build and release package
 
 on:
   push:
@@ -12,6 +12,7 @@ permissions:
 
 jobs:
   build:
+    name: Build and validate package
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -45,3 +46,73 @@ jobs:
             artifacts/latest.zip
             artifacts/repo.json
             artifacts/SHA256SUMS
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download validated release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: StockMate
+          path: release-artifacts
+
+      - name: Verify checksums and release manifest tag
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-StrictMode -Version Latest
+
+          $dir = Resolve-Path 'release-artifacts'
+          $checksumLines = Get-Content -LiteralPath (Join-Path $dir 'SHA256SUMS') | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+          foreach ($line in $checksumLines) {
+            if ($line -notmatch '^([0-9a-f]{64})  (.+)$') {
+              throw "Invalid SHA256SUMS line: $line"
+            }
+            $expectedHash = $Matches[1]
+            $fileName = $Matches[2]
+            $actualHash = (Get-FileHash -LiteralPath (Join-Path $dir $fileName) -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actualHash -cne $expectedHash) {
+              throw "Checksum mismatch for $fileName."
+            }
+          }
+
+          $repo = Get-Content -LiteralPath (Join-Path $dir 'repo.json') -Raw | ConvertFrom-Json
+          $expectedUrl = "https://github.com/$($env:REPOSITORY)/releases/download/$($env:RELEASE_TAG)/latest.zip"
+          if ($repo[0].DownloadLinkInstall -cne $expectedUrl) {
+            throw "DownloadLinkInstall '$($repo[0].DownloadLinkInstall)' does not match '$expectedUrl'."
+          }
+          Write-Host "Verified SHA256SUMS and manifest links for $($env:RELEASE_TAG)."
+
+      - name: Create or update GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if gh release view "$RELEASE_TAG" --repo "$REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" \
+              release-artifacts/latest.zip \
+              release-artifacts/repo.json \
+              release-artifacts/SHA256SUMS \
+              --repo "$REPOSITORY" \
+              --clobber
+          else
+            gh release create "$RELEASE_TAG" \
+              release-artifacts/latest.zip \
+              release-artifacts/repo.json \
+              release-artifacts/SHA256SUMS \
+              --repo "$REPOSITORY" \
+              --title "$RELEASE_TAG" \
+              --generate-notes \
+              --latest
+          fi
