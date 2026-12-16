@@ -77,9 +77,19 @@ public sealed class Plugin : IDalamudPlugin
             chatGui,
             log,
             this.Inventory,
-            () => this.RetainerAutoScan.IsRunning,
+            () => this.RetainerAutoScan.IsRunning || (this.StackMerge?.IsRunning ?? false),
             this.ManualOverrides.IsProtected);
-        this.RetainerAutoScan.IsOtherTaskRunning = () => this.BatchDisposal.IsRunning;
+        this.StackMerge = new StackMergeService(
+            framework,
+            gameGui,
+            condition,
+            clientState,
+            playerState,
+            chatGui,
+            log,
+            this.Inventory,
+            () => this.RetainerAutoScan.IsRunning || this.BatchDisposal.IsRunning);
+        this.RetainerAutoScan.IsOtherTaskRunning = () => this.BatchDisposal.IsRunning || this.StackMerge.IsRunning;
 
         this.mainWindow = new MainWindow(this);
         this.windowSystem.AddWindow(this.mainWindow);
@@ -108,6 +118,8 @@ public sealed class Plugin : IDalamudPlugin
     public RetainerAutoScanService RetainerAutoScan { get; }
 
     public BatchDisposalService BatchDisposal { get; }
+
+    public StackMergeService StackMerge { get; }
 
     public ITextureProvider TextureProvider { get; }
 
@@ -139,6 +151,7 @@ public sealed class Plugin : IDalamudPlugin
         this.pluginInterface.UiBuilder.OpenConfigUi -= this.OpenMainWindow;
         this.pluginInterface.UiBuilder.OpenMainUi -= this.OpenMainWindow;
         this.windowSystem.RemoveAllWindows();
+        this.StackMerge.Dispose();
         this.BatchDisposal.Dispose();
         this.RetainerAutoScan.Dispose();
         this.Inventory.Dispose();

@@ -109,7 +109,8 @@ public sealed class MainWindow : Window
             // 底部简要角色与任务状态
             var autoScan = this.plugin.RetainerAutoScan;
             var disposal = this.plugin.BatchDisposal;
-            var anyRunning = autoScan.IsRunning || disposal.IsRunning;
+            var stackMerge = this.plugin.StackMerge;
+            var anyRunning = autoScan.IsRunning || disposal.IsRunning || stackMerge.IsRunning;
             var footerHeight = anyRunning ? 104f : 76f;
             var remainingY = ImGui.GetContentRegionAvail().Y - footerHeight;
             if (remainingY > 0f)
@@ -150,6 +151,16 @@ public sealed class MainWindow : Window
                 if (ImGui.Button("停止处置###SidebarStopDisposal"u8, new Vector2(-1f, 0f)))
                 {
                     disposal.Stop();
+                }
+            }
+            else if (stackMerge.IsRunning)
+            {
+                UiFormat.DrawColoredText(
+                    UiFormat.ColorGold,
+                    $"堆叠合并：移 {stackMerge.CompletedMoves} / 省 {stackMerge.ActualSlotsSaved} 格");
+                if (ImGui.Button("停止合并###SidebarStopMerge"u8, new Vector2(-1f, 0f)))
+                {
+                    stackMerge.Stop();
                 }
             }
             else if (autoScan.IsRunning)
