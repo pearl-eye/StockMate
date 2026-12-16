@@ -1,0 +1,165 @@
+using System;
+using System.Numerics;
+using Dalamud.Bindings.ImGui;
+using StockMate.Rules;
+
+namespace StockMate.Windows;
+
+/// <summary>
+/// 编辑单个物品的个人永久保护、人工判定覆盖与个人备注的轻量弹窗。
+/// </summary>
+internal sealed class ManualOverrideNoteModal
+{
+    private const string PopupId = "个人白名单与人工覆盖###StockMateManualOverrideModal";
+    private static readonly Vector2 ButtonSize = new(116f, 0f);
+
+    private readonly Plugin plugin;
+    private bool requestOpen;
+    private bool isOpen;
+    private uint itemId;
+    private uint iconId;
+    private string itemName = string.Empty;
+    private bool editProtected;
+    private ManualVerdictOverride editVerdict = ManualVerdictOverride.None;
+    private string editNote = string.Empty;
+
+    public ManualOverrideNoteModal(Plugin plugin)
+    {
+        this.plugin = plugin;
+    }
+
+    public void Open(uint targetItemId, uint targetIconId, string displayName)
+    {
+        var current = this.plugin.ManualOverrides.Get(targetItemId);
+        this.itemId = targetItemId;
+        this.iconId = targetIconId;
+        this.itemName = displayName;
+        this.editProtected = current?.IsProtected ?? false;
+        this.editVerdict = current?.VerdictOverride ?? ManualVerdictOverride.None;
+        this.editNote = current?.Note ?? string.Empty;
+        this.requestOpen = true;
+        this.isOpen = true;
+    }
+
+    public void Draw()
+    {
+        if (this.requestOpen)
+        {
+            ImGui.OpenPopup(PopupId);
+            this.requestOpen = false;
+        }
+
+        if (!ImGui.BeginPopupModal(PopupId, ref this.isOpen, ImGuiWindowFlags.AlwaysAutoResize))
+        {
+            return;
+        }
+
+        UiFormat.DrawGameIcon(this.plugin.TextureProvider, this.iconId, false, 24f);
+        ImGui.SameLine(0f, 8f);
+        ImGui.AlignTextToFramePadding();
+        UiFormat.DrawColoredText(UiFormat.ColorGold, $"{this.itemName}（ID：{this.itemId}）");
+        ImGui.Separator();
+        ImGui.Spacing();
+
+        if (ImGui.Checkbox("加入永久保护白名单（禁止勾选、卖店与丢弃）##modalProt"u8, ref this.editProtected))
+        {
+            if (this.editProtected && this.editVerdict == ManualVerdictOverride.ForceLowDifficulty)
+            {
+                this.editVerdict = ManualVerdictOverride.None;
+            }
+        }
+
+        ImGui.Spacing();
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextUnformatted("人工结论覆盖：");
+        ImGui.SameLine();
+        ImGui.SetNextItemWidth(200f);
+        if (ImGui.BeginCombo("##modalVerdict"u8, ManualOverrideEvaluator.GetOverrideDisplayName(this.editVerdict)))
+        {
+            if (ImGui.Selectable("沿用自动规则"u8, this.editVerdict == ManualVerdictOverride.None))
+            {
+                this.editVerdict = ManualVerdictOverride.None;
+            }
+
+            ImGui.BeginDisabled(this.editProtected);
+            if (ImGui.Selectable("强制可精简"u8, this.editVerdict == ManualVerdictOverride.ForceLowDifficulty))
+            {
+                this.editVerdict = ManualVerdictOverride.ForceLowDifficulty;
+            }
+
+            if (this.editProtected && ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+            {
+                ImGui.SetTooltip("已勾选永久保护时不可设为“强制可精简”，请先取消保护。");
+            }
+
+            ImGui.EndDisabled();
+
+            if (ImGui.Selectable("强制建议保留"u8, this.editVerdict == ManualVerdictOverride.ForceHighDifficulty))
+            {
+                this.editVerdict = ManualVerdictOverride.ForceHighDifficulty;
+            }
+
+            ImGui.EndCombo();
+        }
+
+        ImGui.Spacing();
+        ImGui.TextUnformatted("个人备注（可选，最多 120 字）：");
+        ImGui.SetNextItemWidth(380f);
+        ImGui.InputTextWithHint("##modalNote"u8, "例如：零式爆发药固定原料、潜水艇修船材..."u8, ref this.editNote, 120);
+
+        ImGui.Spacing();
+        ImGui.Separator();
+        ImGui.Spacing();
+
+        if (ImGui.Button("保存"u8, ButtonSize))
+        {
+            this.SaveAndClose();
+        }
+
+        ImGui.SameLine();
+        if (ImGui.Button("清除全部标记"u8, ButtonSize))
+        {
+            if (this.plugin.ManualOverrides.Clear(this.itemId))
+            {
+                this.plugin.SaveConfiguration();
+            }
+
+            this.isOpen = false;
+            ImGui.CloseCurrentPopup();
+        }
+
+        ImGui.SameLine();
+        if (ImGui.Button("取消"u8, ButtonSize))
+        {
+            this.isOpen = false;
+            ImGui.CloseCurrentPopup();
+        }
+
+        ImGui.EndPopup();
+    }
+
+    private void SaveAndClose()
+    {
+        var store = this.plugin.ManualOverrides;
+        var changed = false;
+
+        if (!this.editProtected && this.editVerdict == ManualVerdictOverride.None && string.IsNullOrWhiteSpace(this.editNote))
+        {
+            changed = store.Clear(this.itemId);
+        }
+        else
+        {
+            changed |= store.SetProtected(this.itemId, this.editProtected);
+            changed |= store.SetVerdictOverride(this.itemId, this.editVerdict);
+            changed |= store.SetNote(this.itemId, this.editNote);
+        }
+
+        if (changed)
+        {
+            this.plugin.SaveConfiguration();
+        }
+
+        this.isOpen = false;
+        ImGui.CloseCurrentPopup();
+    }
+}

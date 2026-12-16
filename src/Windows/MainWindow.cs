@@ -1,0 +1,272 @@
+using System;
+using System.Numerics;
+using Dalamud.Bindings.ImGui;
+using Dalamud.Interface.Textures;
+using Dalamud.Interface.Windowing;
+using StockMate.Inventory;
+
+namespace StockMate.Windows;
+
+internal enum NavPage
+{
+    Intro = 0,
+    RetainerInventory = 1,
+    PlayerBag = 2,
+    SaddleBag = 3,
+    PremiumSaddleBag = 4,
+    Features = 5,
+    Whitelist = 6,
+    Commands = 7,
+}
+
+/// <summary>
+/// StockMate 主窗口：左侧导航栏（8 个一级页面）+ 右侧内容区。
+/// </summary>
+public sealed class MainWindow : Window
+{
+    private const string WindowId = "StockMate###StockMateMainWindow";
+    private const string IconResourceName = "StockMate.icon.png";
+    private const float SidebarWidth = 168f;
+
+    private readonly Plugin plugin;
+    private readonly ISharedImmediateTexture pluginIcon;
+    private readonly DisposalConfirmModal confirmModal;
+    private readonly UsageDetailModal usageModal;
+    private readonly ManualOverrideNoteModal manualNoteModal;
+    private readonly IntroView introView;
+    private readonly InventoryView retainerView;
+    private readonly InventoryView playerBagView;
+    private readonly InventoryView saddleBagView;
+    private readonly InventoryView premiumSaddleBagView;
+    private readonly FeaturesView featuresView;
+    private readonly WhitelistView whitelistView;
+    private readonly CommandsView commandsView;
+
+    private NavPage activePage = NavPage.Intro;
+
+    public MainWindow(Plugin plugin)
+        : base(WindowId)
+    {
+        this.plugin = plugin;
+        this.pluginIcon = plugin.TextureProvider.GetFromManifestResource(typeof(Plugin).Assembly, IconResourceName);
+        this.confirmModal = new DisposalConfirmModal(plugin);
+        this.usageModal = new UsageDetailModal(plugin);
+        this.manualNoteModal = new ManualOverrideNoteModal(plugin);
+        this.introView = new IntroView(plugin);
+        this.retainerView = new InventoryView(plugin, InventoryScope.Retainer, this.confirmModal, this.usageModal, this.manualNoteModal);
+        this.playerBagView = new InventoryView(plugin, InventoryScope.PlayerBag, this.confirmModal, this.usageModal, this.manualNoteModal);
+        this.saddleBagView = new InventoryView(plugin, InventoryScope.SaddleBag, this.confirmModal, this.usageModal, this.manualNoteModal);
+        this.premiumSaddleBagView = new InventoryView(plugin, InventoryScope.PremiumSaddleBag, this.confirmModal, this.usageModal, this.manualNoteModal);
+        this.featuresView = new FeaturesView(plugin);
+        this.whitelistView = new WhitelistView(plugin, this.usageModal, this.manualNoteModal);
+        this.commandsView = new CommandsView();
+
+        this.Size = new Vector2(1060f, 680f);
+        this.SizeCondition = ImGuiCond.FirstUseEver;
+        this.SizeConstraints = new WindowSizeConstraints
+        {
+            MinimumSize = new Vector2(820f, 540f),
+            MaximumSize = new Vector2(float.MaxValue, float.MaxValue),
+        };
+    }
+
+    public override void Draw()
+    {
+        this.DrawSidebar();
+        ImGui.SameLine(0f, 10f);
+        this.DrawContentPane();
+        this.confirmModal.Draw();
+        this.usageModal.Draw();
+        this.manualNoteModal.Draw();
+    }
+
+    private void DrawSidebar()
+    {
+        if (ImGui.BeginChild("StockMateSidebar"u8, new Vector2(SidebarWidth, 0f), true, ImGuiWindowFlags.None))
+        {
+            this.DrawSidebarBrand();
+            ImGui.Spacing();
+            ImGui.Separator();
+            ImGui.Spacing();
+
+            this.DrawNavButton(NavPage.Intro, "介绍", 0);
+
+            ImGui.Dummy(new Vector2(0f, 6f));
+            UiFormat.DrawColoredText(UiFormat.ColorMuted, "库存视图");
+            ImGui.Dummy(new Vector2(0f, 2f));
+            this.DrawNavButton(NavPage.RetainerInventory, "雇员库存", this.retainerView.SelectedCount);
+            this.DrawNavButton(NavPage.PlayerBag, "背包", this.playerBagView.SelectedCount);
+            this.DrawNavButton(NavPage.SaddleBag, "陆行鸟包", this.saddleBagView.SelectedCount);
+            this.DrawNavButton(NavPage.PremiumSaddleBag, "高级陆行鸟包", this.premiumSaddleBagView.SelectedCount);
+
+            ImGui.Dummy(new Vector2(0f, 6f));
+            UiFormat.DrawColoredText(UiFormat.ColorMuted, "工具与策略");
+            ImGui.Dummy(new Vector2(0f, 2f));
+            this.DrawNavButton(NavPage.Features, "功能", 0);
+            this.DrawNavButton(NavPage.Whitelist, "白名单", this.plugin.ManualOverrides.Count);
+            this.DrawNavButton(NavPage.Commands, "指令", 0);
+
+            // 底部简要角色与任务状态
+            var autoScan = this.plugin.RetainerAutoScan;
+            var disposal = this.plugin.BatchDisposal;
+            var anyRunning = autoScan.IsRunning || disposal.IsRunning;
+            var footerHeight = anyRunning ? 104f : 76f;
+            var remainingY = ImGui.GetContentRegionAvail().Y - footerHeight;
+            if (remainingY > 0f)
+            {
+                ImGui.Dummy(new Vector2(0f, remainingY));
+            }
+
+            ImGui.Separator();
+            var snapshot = this.plugin.Inventory.CurrentSnapshot;
+            if (snapshot is not null)
+            {
+                ImGui.TextUnformatted($"角色：{snapshot.CharacterName}");
+            }
+            else
+            {
+                UiFormat.DrawColoredText(UiFormat.ColorMuted, "角色：未登录");
+            }
+
+            if (!string.IsNullOrEmpty(this.plugin.Inventory.ActiveRetainerName))
+            {
+                UiFormat.DrawColoredText(UiFormat.ColorSuccess, $"雇员：{this.plugin.Inventory.ActiveRetainerName}");
+            }
+            else
+            {
+                UiFormat.DrawColoredText(
+                    UiFormat.ColorMuted,
+                    this.plugin.Inventory.IsRetainerListOpen ? "传唤铃：已打开" : "传唤铃：未打开");
+            }
+
+            if (disposal.IsRunning)
+            {
+                var label = disposal.ActiveAction == StockMate.Automation.BatchDisposalAction.SellToNpcForGil
+                    ? "批量卖店"
+                    : "批量丢弃";
+                UiFormat.DrawColoredText(
+                    UiFormat.ColorWarning,
+                    $"{label}：{disposal.ProcessedSlots}/{disposal.TotalPlannedSlots}");
+                if (ImGui.Button("停止处置###SidebarStopDisposal"u8, new Vector2(-1f, 0f)))
+                {
+                    disposal.Stop();
+                }
+            }
+            else if (autoScan.IsRunning)
+            {
+                UiFormat.DrawColoredText(
+                    UiFormat.ColorAccent,
+                    $"自动扫描：{autoScan.ProcessedCount}/{autoScan.TotalCount}");
+                if (ImGui.Button("停止扫描###SidebarStop"u8, new Vector2(-1f, 0f)))
+                {
+                    autoScan.Stop();
+                }
+            }
+            else
+            {
+                UiFormat.DrawColoredText(UiFormat.ColorMuted, "自动任务：空闲");
+            }
+        }
+
+        ImGui.EndChild();
+    }
+
+    private void DrawSidebarBrand()
+    {
+        const float miniIconSize = 22f;
+        var drawSize = new Vector2(miniIconSize, miniIconSize);
+        if (this.pluginIcon.TryGetWrap(out var wrap, out _))
+        {
+            ImGui.Image(wrap.Handle, drawSize);
+        }
+        else
+        {
+            var pos = ImGui.GetCursorScreenPos();
+            ImGui.Dummy(drawSize);
+            ImGui.GetWindowDrawList().AddRectFilled(
+                pos,
+                pos + drawSize,
+                ImGui.ColorConvertFloat4ToU32(new Vector4(0.18f, 0.22f, 0.28f, 0.90f)),
+                4f);
+        }
+
+        ImGui.SameLine(0f, 8f);
+        var textOffsetY = MathF.Max(0f, (miniIconSize - ImGui.GetTextLineHeight()) * 0.5f);
+        ImGui.SetCursorPosY(ImGui.GetCursorPosY() + textOffsetY);
+        UiFormat.DrawColoredText(UiFormat.ColorGold, "StockMate");
+    }
+
+    private void DrawNavButton(NavPage page, string label, int selectedBadgeCount)
+    {
+        var isSelected = this.activePage == page;
+        var display = selectedBadgeCount > 0 ? $"{label} ({selectedBadgeCount})" : label;
+
+        ImGui.PushStyleVar(ImGuiStyleVar.SelectableTextAlign, new Vector2(0.10f, 0.5f));
+        ImGui.PushStyleColor(ImGuiCol.Header, new Vector4(0.84f, 0.71f, 0.46f, 0.16f));
+        ImGui.PushStyleColor(ImGuiCol.HeaderHovered, new Vector4(0.84f, 0.71f, 0.46f, 0.24f));
+        ImGui.PushStyleColor(ImGuiCol.HeaderActive, new Vector4(0.84f, 0.71f, 0.46f, 0.32f));
+        ImGui.PushStyleColor(ImGuiCol.Text, isSelected ? UiFormat.ColorGold : UiFormat.ColorTextSoft);
+
+        if (ImGui.Selectable($"{display}###nav_{(int)page}", isSelected, ImGuiSelectableFlags.None, new Vector2(0f, 30f)))
+        {
+            this.activePage = page;
+        }
+
+        if (isSelected)
+        {
+            var min = ImGui.GetItemRectMin();
+            var max = ImGui.GetItemRectMax();
+            ImGui.GetWindowDrawList().AddRectFilled(
+                new Vector2(min.X, min.Y + 4f),
+                new Vector2(min.X + 3f, max.Y - 4f),
+                ImGui.ColorConvertFloat4ToU32(UiFormat.ColorGold),
+                1.5f);
+        }
+
+        ImGui.PopStyleColor(4);
+        ImGui.PopStyleVar();
+    }
+
+    private void DrawContentPane()
+    {
+        if (ImGui.BeginChild("StockMateContentPane"u8, Vector2.Zero, false, ImGuiWindowFlags.None))
+        {
+            switch (this.activePage)
+            {
+                case NavPage.Intro:
+                    this.introView.Draw();
+                    break;
+
+                case NavPage.RetainerInventory:
+                    this.retainerView.Draw();
+                    break;
+
+                case NavPage.PlayerBag:
+                    this.playerBagView.Draw();
+                    break;
+
+                case NavPage.SaddleBag:
+                    this.saddleBagView.Draw();
+                    break;
+
+                case NavPage.PremiumSaddleBag:
+                    this.premiumSaddleBagView.Draw();
+                    break;
+
+                case NavPage.Features:
+                    this.featuresView.Draw();
+                    break;
+
+                case NavPage.Whitelist:
+                    this.whitelistView.Draw();
+                    break;
+
+                case NavPage.Commands:
+                    this.commandsView.Draw();
+                    break;
+            }
+        }
+
+        ImGui.EndChild();
+    }
+}

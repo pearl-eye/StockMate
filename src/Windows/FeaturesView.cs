@@ -1,0 +1,1026 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Numerics;
+using Dalamud.Bindings.ImGui;
+using StockMate.Automation;
+using StockMate.Inventory;
+using StockMate.Rules;
+
+namespace StockMate.Windows;
+
+/// <summary>
+/// 第六页【功能】：收编雇员自动扫描、规则策略配置与批量任务监控。
+/// </summary>
+internal sealed class FeaturesView
+{
+    private const string ResetPopupId = "确认恢复默认策略？###StockMateResetPopup";
+
+    private static readonly Vector2 CardHandleSize = new(32f, 0f);
+    private static readonly Vector2 WeightInputWidth = new(96f, 0f);
+    private static readonly Vector2 EmptyDropZoneHeight = new(0f, 44f);
+    private static readonly Vector2 PopupButtonSize = new(120f, 0f);
+
+    private readonly Plugin plugin;
+    private bool requestResetPopup;
+    private bool resetPopupOpen;
+    private string? lastActionError;
+    private string auditSearchText = string.Empty;
+    private int auditKindFilter; // 0=全部异常, 1=跨处分散, 2=同处碎格, 3=NQ+HQ双占格
+    private int auditScopeFilter = -1; // -1=全部范围, 0..3=InventoryScope
+    private bool auditOnlyCraftingMaterials = true;
+    private int auditSortField; // 0=可省格数, 1=分布处数, 2=总数量, 3=名称
+    private bool auditSortDescending = true;
+
+    public FeaturesView(Plugin plugin)
+    {
+        this.plugin = plugin;
+    }
+
+    public void Draw()
+    {
+        UiFormat.DrawColoredText(UiFormat.ColorAccent, "功能中心");
+        ImGui.Spacing();
+
+        if (!ImGui.BeginTabBar("StockMateFeaturesSubTabs"u8, ImGuiTabBarFlags.None))
+        {
+            return;
+        }
+
+        if (ImGui.BeginTabItem("雇员自动扫描"u8))
+        {
+            ImGui.Spacing();
+            this.DrawAutoRetainerScanTab();
+            ImGui.EndTabItem();
+        }
+
+        if (ImGui.BeginTabItem("规则策略"u8))
+        {
+            ImGui.Spacing();
+            this.DrawRulesTab();
+            ImGui.EndTabItem();
+        }
+
+        var auditReport = this.plugin.Inventory.GetStackFragmentationReport();
+        var auditTabLabel = auditReport.TotalMergeableSaveableSlots > 0
+            ? $"分散堆叠体检 (省 {auditReport.TotalMergeableSaveableSlots} 格)###StackAuditTab"
+            : "分散堆叠体检###StackAuditTab";
+        if (ImGui.BeginTabItem(auditTabLabel))
+        {
+            ImGui.Spacing();
+            this.DrawStackAuditTab(auditReport);
+            ImGui.EndTabItem();
+        }
+
+        if (ImGui.BeginTabItem("批量任务状态"u8))
+        {
+            ImGui.Spacing();
+            this.DrawBatchTaskStatusTab();
+            ImGui.EndTabItem();
+        }
+
+        ImGui.EndTabBar();
+    }
+
+    private void DrawAutoRetainerScanTab()
+    {
+        var inventory = this.plugin.Inventory;
+        var autoScan = this.plugin.RetainerAutoScan;
+
+        ImGui.TextWrapped(
+            "使用方式：先手动与传唤铃交互打开游戏内的雇员列表（RetainerList），再点击下方“一键全量扫描全部雇员”。插件会自动依次打开每个可用雇员、读取 7 页仓库并刷新缓存、关闭当前雇员后切换下一个，全部完成后停留在传唤铃列表。");
+        ImGui.Spacing();
+
+        if (inventory.IsRetainerListOpen)
+        {
+            UiFormat.DrawColoredText(UiFormat.ColorSuccess, "传唤铃状态：已检测到雇员列表（RetainerList 已打开）");
+        }
+        else if (autoScan.IsRunning)
+        {
+            UiFormat.DrawColoredText(UiFormat.ColorAccent, "传唤铃状态：正在自动切换并扫描雇员……");
+        }
+        else
+        {
+            UiFormat.DrawColoredText(UiFormat.ColorWarning, "传唤铃状态：未检测到雇员列表（请先与传唤铃交互打开雇员列表）");
+        }
+
+        ImGui.Spacing();
+
+        var canStart = autoScan.CanStart(out var startReason);
+        ImGui.BeginDisabled(!canStart);
+        if (ImGui.Button("一键全量扫描全部雇员"u8))
+        {
+            this.lastActionError = autoScan.TryStartFullScan(out var message) ? null : message;
+        }
+
+        ImGui.EndDisabled();
+        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+        {
+            ImGui.SetTooltip(canStart
+                ? "按游戏内排序全量重扫全部可用雇员（自动打开 → 扫描 7 页 → 关闭 → 下一个），全程可随时点击“停止扫描”。"
+                : startReason);
+        }
+
+        ImGui.SameLine();
+        ImGui.BeginDisabled(!autoScan.IsRunning);
+        if (ImGui.Button("停止扫描"u8))
+        {
+            autoScan.Stop();
+        }
+
+        ImGui.EndDisabled();
+
+        ImGui.SameLine();
+        ImGui.BeginDisabled(autoScan.IsRunning);
+        if (ImGui.Button("刷新角色背包与当前雇员缓存"u8))
+        {
+            inventory.RequestImmediateRefresh();
+        }
+
+        ImGui.EndDisabled();
+
+        if (!string.IsNullOrEmpty(this.lastActionError))
+        {
+            UiFormat.DrawColoredTextWrapped(UiFormat.ColorDanger, this.lastActionError);
+        }
+
+        if (autoScan.IsRunning)
+        {
+            ImGui.Spacing();
+            UiFormat.DrawColoredTextWrapped(UiFormat.ColorAccent, autoScan.CurrentStepDescription);
+            ImGui.ProgressBar(
+                autoScan.Progress,
+                new Vector2(-1f, 20f),
+                $"{autoScan.ProcessedCount} / {autoScan.TotalCount}（成功 {autoScan.CompletedCount}，跳过 {autoScan.SkippedCount}）");
+        }
+        else if (autoScan.Status != AutoScanStatus.Idle)
+        {
+            ImGui.Spacing();
+            var color = autoScan.Status switch
+            {
+                AutoScanStatus.Completed => UiFormat.ColorSuccess,
+                AutoScanStatus.Stopped => UiFormat.ColorWarning,
+                AutoScanStatus.Aborted => UiFormat.ColorDanger,
+                _ => UiFormat.ColorMuted,
+            };
+            UiFormat.DrawColoredTextWrapped(color, $"上次结果：{autoScan.LastSummaryMessage}");
+        }
+
+        ImGui.Separator();
+        ImGui.Spacing();
+
+        if (inventory.CurrentSnapshot is null)
+        {
+            ImGui.TextWrapped("等待角色登录与库存数据加载……");
+            return;
+        }
+
+        var retainers = inventory.GetRetainers();
+        if (retainers.Count == 0)
+        {
+            ImGui.TextWrapped("尚未从游戏内存读取到雇员列表。请先与传唤铃交互一次，再查看雇员状态。");
+            return;
+        }
+
+        var scannedCount = retainers.Count(static retainer => retainer.IsScannedThisSession);
+        ImGui.TextUnformatted($"当前角色雇员列表（本次会话已刷新：{scannedCount} / {retainers.Count}）");
+        ImGui.Spacing();
+
+        this.DrawRetainersTable(retainers, autoScan.CurrentRetainerKey);
+    }
+
+    private void DrawRetainersTable(IReadOnlyList<RetainerScanInfo> retainers, string? scanningRetainerKey)
+    {
+        var tableHeight = MathF.Max(160f, ImGui.GetContentRegionAvail().Y);
+        if (!ImGui.BeginTable(
+                "StockMateRetainerListTableV2"u8,
+                6,
+                ImGuiTableFlags.BordersOuter
+                    | ImGuiTableFlags.BordersInnerV
+                    | ImGuiTableFlags.PadOuterX
+                    | ImGuiTableFlags.RowBg
+                    | ImGuiTableFlags.Resizable
+                    | ImGuiTableFlags.ScrollX
+                    | ImGuiTableFlags.ScrollY
+                    | ImGuiTableFlags.SizingFixedFit,
+                new Vector2(0f, tableHeight)))
+        {
+            return;
+        }
+
+        ImGui.TableSetupScrollFreeze(0, 1);
+        ImGui.TableSetupColumn("序号"u8, ImGuiTableColumnFlags.WidthFixed, 52f);
+        ImGui.TableSetupColumn("雇员名称"u8, ImGuiTableColumnFlags.WidthFixed, 160f);
+        ImGui.TableSetupColumn("本次状态"u8, ImGuiTableColumnFlags.WidthFixed, 126f);
+        ImGui.TableSetupColumn("可用性"u8, ImGuiTableColumnFlags.WidthFixed, 76f);
+        ImGui.TableSetupColumn("上次读取时间"u8, ImGuiTableColumnFlags.WidthFixed, 164f);
+        ImGui.TableSetupColumn("已缓存格数"u8, ImGuiTableColumnFlags.WidthFixed, 96f);
+        ImGui.TableHeadersRow();
+
+        foreach (var retainer in retainers)
+        {
+            ImGui.TableNextRow();
+
+            ImGui.TableNextColumn();
+            ImGui.TextUnformatted((retainer.SortOrder + 1).ToString(CultureInfo.InvariantCulture));
+
+            ImGui.TableNextColumn();
+            ImGui.TextUnformatted(retainer.Name);
+
+            ImGui.TableNextColumn();
+            if (!string.IsNullOrEmpty(scanningRetainerKey)
+                && string.Equals(retainer.RetainerKey, scanningRetainerKey, StringComparison.Ordinal))
+            {
+                UiFormat.DrawColoredText(UiFormat.ColorAccent, "正在自动扫描…");
+            }
+            else if (retainer.IsActive)
+            {
+                UiFormat.DrawColoredText(UiFormat.ColorAccent, retainer.IsScannedThisSession ? "当前打开（已读）" : "当前打开");
+            }
+            else if (retainer.IsScannedThisSession)
+            {
+                UiFormat.DrawColoredText(UiFormat.ColorSuccess, "本次已扫描");
+            }
+            else
+            {
+                UiFormat.DrawColoredText(UiFormat.ColorMuted, "未扫描");
+            }
+
+            ImGui.TableNextColumn();
+            if (retainer.IsAvailable)
+            {
+                UiFormat.DrawColoredText(UiFormat.ColorSuccess, "可用");
+            }
+            else
+            {
+                UiFormat.DrawColoredText(UiFormat.ColorWarning, "不可用");
+            }
+
+            ImGui.TableNextColumn();
+            ImGui.TextUnformatted(retainer.LastScannedAtUtc.HasValue
+                ? UiFormat.FormatLocalTime(retainer.LastScannedAtUtc.Value)
+                : "尚无缓存");
+
+            ImGui.TableNextColumn();
+            ImGui.TextUnformatted($"{retainer.CachedItemCount} 格");
+        }
+
+        ImGui.EndTable();
+    }
+
+    private void DrawRulesTab()
+    {
+        PendingMove? pendingMove = null;
+        var policyChanged = false;
+
+        ImGui.TextWrapped(
+            "把来源卡片拖到不同档位。低难度捷径命中即判低难度，无视其他来源和权重；高难度加权按权重计分，0 表示不参与判定。");
+        ImGui.TextWrapped(
+            "同一物品命中多个高难度来源时，难度分取命中的最小权重。拖动卡片的上半部插到前面，下半部插到后面；改动会自动保存并实时重算全部库存结论。");
+        var stats = this.plugin.Knowledge.Stats;
+        UiFormat.DrawColoredTextWrapped(
+            UiFormat.ColorMuted,
+            $"本地知识库已就绪（{stats.BuildElapsedMs} ms）：制作材料 {stats.MaterialInScopeCount} 种（可递归子配方 {stats.CraftableRecipeItemCount}）  |  金币 {stats.GilShopItemCount}、随时采集 {stats.AnyTimeGatheringItemCount}、限时采集 {stats.TimedGatheringItemCount}、特殊货币 {stats.SpecialCurrencyItemCount}、怪物掉落 {stats.MonsterDropItemCount}、潜水艇/飞空艇 {stats.SubmarineAirshipItemCount}、雇员18h探索 {stats.RetainerVentureItemCount}、副本 {stats.DungeonDropItemCount}、分解/精选 {stats.DesynthOrReductionItemCount}、园艺 {stats.GardeningItemCount}。");
+        ImGui.Separator();
+
+        var unconfigured = this.plugin.Policy.UnconfiguredRules;
+        if (unconfigured.Count > 0)
+        {
+            UiFormat.DrawColoredTextWrapped(
+                UiFormat.ColorWarning,
+                $"发现 {unconfigured.Count} 个新增精细来源尚未配置（为保护你的旧自定义策略，暂不参与判定）：可拖动下方卡片放入左/右栏，或点击右侧按钮一键按默认加入高难度档。");
+            if (ImGui.SmallButton("一键按默认加入高难度档（权重 1）"u8))
+            {
+                if (this.plugin.Policy.AssignAllUnconfiguredToDefaults())
+                {
+                    policyChanged = true;
+                }
+            }
+
+            ImGui.Spacing();
+            for (var i = 0; i < unconfigured.Count; i++)
+            {
+                this.DrawRuleCard(RuleTier.Unconfigured, unconfigured, i, ref pendingMove, ref policyChanged);
+                if (i < unconfigured.Count - 1)
+                {
+                    ImGui.Separator();
+                }
+            }
+
+            ImGui.Separator();
+        }
+
+        var footerReserve = 42f;
+        var scrollHeight = MathF.Max(180f, ImGui.GetContentRegionAvail().Y - footerReserve);
+        if (ImGui.BeginChild("StockMateRulesScroll"u8, new Vector2(0f, scrollHeight), false, ImGuiWindowFlags.None))
+        {
+            if (ImGui.BeginTable("StockMateTierTable"u8, 2, ImGuiTableFlags.BordersInnerV | ImGuiTableFlags.Resizable | ImGuiTableFlags.SizingStretchSame))
+            {
+                ImGui.TableSetupColumn("低难度捷径"u8, ImGuiTableColumnFlags.WidthStretch);
+                ImGui.TableSetupColumn("高难度加权"u8, ImGuiTableColumnFlags.WidthStretch);
+
+                ImGui.TableNextColumn();
+                this.DrawTierColumn(
+                    RuleTier.LowShortcut,
+                    "低难度捷径（一票否决）",
+                    "命中任意一个即判低难度，忽略高难度来源与权重。",
+                    ref pendingMove,
+                    ref policyChanged);
+
+                ImGui.TableNextColumn();
+                this.DrawTierColumn(
+                    RuleTier.HighWeighted,
+                    "高难度加权",
+                    "权重越大越难、越值得优先保留；设为 0 表示该来源不参与判定。",
+                    ref pendingMove,
+                    ref policyChanged);
+
+                ImGui.EndTable();
+            }
+        }
+
+        ImGui.EndChild();
+
+        if (pendingMove is not null)
+        {
+            this.plugin.Policy.MoveToTier(pendingMove.Type, pendingMove.Tier, pendingMove.Index);
+            policyChanged = true;
+        }
+
+        if (policyChanged)
+        {
+            this.plugin.SaveConfiguration();
+        }
+
+        ImGui.Separator();
+        if (ImGui.Button("恢复默认策略"u8))
+        {
+            this.requestResetPopup = true;
+            this.resetPopupOpen = true;
+        }
+
+        ImGui.SameLine();
+        ImGui.TextWrapped("只重置档位、排序与权重，不清除库存缓存。");
+
+        if (this.requestResetPopup)
+        {
+            ImGui.OpenPopup(ResetPopupId);
+            this.requestResetPopup = false;
+        }
+
+        if (ImGui.BeginPopupModal(ResetPopupId, ref this.resetPopupOpen, ImGuiWindowFlags.AlwaysAutoResize))
+        {
+            ImGui.TextWrapped("将把两档来源分布、同档排序和所有高难度权重恢复为初始默认值。");
+            if (ImGui.Button("确认恢复"u8, PopupButtonSize))
+            {
+                this.plugin.ResetPolicyToDefaults();
+                this.resetPopupOpen = false;
+                ImGui.CloseCurrentPopup();
+            }
+
+            ImGui.SameLine();
+            if (ImGui.Button("取消"u8, PopupButtonSize))
+            {
+                this.resetPopupOpen = false;
+                ImGui.CloseCurrentPopup();
+            }
+
+            ImGui.EndPopup();
+        }
+    }
+
+    private void DrawStackAuditTab(StackFragmentationReport report)
+    {
+        var inventory = this.plugin.Inventory;
+        var snapshot = inventory.CurrentSnapshot;
+
+        ImGui.TextWrapped(
+            "扫描当前角色已缓存的全部雇员仓库、玩家背包、陆行鸟包与高级陆行鸟包，按物品真实堆叠上限精确找出可合并省格的分散堆叠与 NQ+HQ 双占格物品（已满组堆叠不会误报）。");
+
+        if (snapshot is null)
+        {
+            ImGui.Separator();
+            UiFormat.DrawColoredText(UiFormat.ColorMuted, "等待角色登录并读取库存快照。");
+            return;
+        }
+
+        // 计算过滤后统计，避免仅看制作材料时顶部摘要与列表割裂
+        var baseIssues = this.auditOnlyCraftingMaterials
+            ? report.AllIssues.Where(g => this.plugin.Knowledge.GetProfile(g.ItemId).IsMaterialInScope).ToList()
+            : report.AllIssues.ToList();
+
+        var crossGroups = baseIssues.Count(static g => g.IssueKind == StackAuditIssueKind.CrossLocationFragmented);
+        var sameGroups = baseIssues.Count(static g => g.IssueKind == StackAuditIssueKind.SameLocationFragmented);
+        var mergeSaveSlots = baseIssues
+            .Where(static g => g.IssueKind != StackAuditIssueKind.MixedQualitySplit)
+            .Sum(static g => g.SaveableSlots);
+        var mixedGroups = baseIssues.Count(static g => g.IssueKind == StackAuditIssueKind.MixedQualitySplit);
+        var mixedExtraSlots = baseIssues
+            .Where(static g => g.IssueKind == StackAuditIssueKind.MixedQualitySplit)
+            .Sum(static g => g.SaveableSlots);
+
+        var scopeLabel = this.auditOnlyCraftingMaterials ? "制作材料范围" : "全部物品范围";
+        UiFormat.DrawColoredText(
+            mergeSaveSlots > 0 ? UiFormat.ColorGold : UiFormat.ColorSuccess,
+            $"体检汇总（{scopeLabel}）：跨处分散 {crossGroups} 组 + 同容器碎格 {sameGroups} 组，合并预计立省 {mergeSaveSlots} 格；另有 NQ+HQ 双占格 {mixedGroups} 种（降质合并可再省 {mixedExtraSlots} 格）。");
+        ImGui.SameLine(0f, 12f);
+        if (ImGui.SmallButton("重新扫描##auditRefresh"u8))
+        {
+            inventory.RequestImmediateRefresh();
+        }
+
+        ImGui.Separator();
+
+        // 第 1 行独立筛选：搜索 / 体检类型 / 涉及范围
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextUnformatted("搜索：");
+        ImGui.SameLine(0f, 4f);
+        ImGui.SetNextItemWidth(176f);
+        ImGui.InputTextWithHint("##auditSearch"u8, "名称或 ID..."u8, ref this.auditSearchText, 128);
+
+        ImGui.SameLine(0f, 10f);
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextUnformatted("体检类型：");
+        ImGui.SameLine(0f, 4f);
+        ImGui.SetNextItemWidth(146f);
+        var kindLabel = this.auditKindFilter switch
+        {
+            1 => "跨容器/跨雇员分散",
+            2 => "同容器内碎格",
+            3 => "NQ+HQ 双占格",
+            _ => "全部体检项",
+        };
+        if (ImGui.BeginCombo("##auditKind"u8, kindLabel))
+        {
+            if (ImGui.Selectable("全部体检项"u8, this.auditKindFilter == 0))
+            {
+                this.auditKindFilter = 0;
+            }
+
+            if (ImGui.Selectable("跨容器/跨雇员分散"u8, this.auditKindFilter == 1))
+            {
+                this.auditKindFilter = 1;
+            }
+
+            if (ImGui.Selectable("同容器内碎格"u8, this.auditKindFilter == 2))
+            {
+                this.auditKindFilter = 2;
+            }
+
+            if (ImGui.Selectable("NQ+HQ 双占格"u8, this.auditKindFilter == 3))
+            {
+                this.auditKindFilter = 3;
+            }
+
+            ImGui.EndCombo();
+        }
+
+        ImGui.SameLine(0f, 10f);
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextUnformatted("涉及范围：");
+        ImGui.SameLine(0f, 4f);
+        ImGui.SetNextItemWidth(128f);
+        var scopeFilterLabel = this.auditScopeFilter switch
+        {
+            (int)InventoryScope.Retainer => "含雇员仓库",
+            (int)InventoryScope.PlayerBag => "含玩家背包",
+            (int)InventoryScope.SaddleBag => "含陆行鸟包",
+            (int)InventoryScope.PremiumSaddleBag => "含高级陆行鸟包",
+            _ => "全部范围",
+        };
+        if (ImGui.BeginCombo("##auditScope"u8, scopeFilterLabel))
+        {
+            if (ImGui.Selectable("全部范围"u8, this.auditScopeFilter == -1))
+            {
+                this.auditScopeFilter = -1;
+            }
+
+            if (ImGui.Selectable("含雇员仓库"u8, this.auditScopeFilter == (int)InventoryScope.Retainer))
+            {
+                this.auditScopeFilter = (int)InventoryScope.Retainer;
+            }
+
+            if (ImGui.Selectable("含玩家背包"u8, this.auditScopeFilter == (int)InventoryScope.PlayerBag))
+            {
+                this.auditScopeFilter = (int)InventoryScope.PlayerBag;
+            }
+
+            if (ImGui.Selectable("含陆行鸟包"u8, this.auditScopeFilter == (int)InventoryScope.SaddleBag))
+            {
+                this.auditScopeFilter = (int)InventoryScope.SaddleBag;
+            }
+
+            if (ImGui.Selectable("含高级陆行鸟包"u8, this.auditScopeFilter == (int)InventoryScope.PremiumSaddleBag))
+            {
+                this.auditScopeFilter = (int)InventoryScope.PremiumSaddleBag;
+            }
+
+            ImGui.EndCombo();
+        }
+
+        // 第 2 行：排序 / 仅显示制作材料 / 重置筛选
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextUnformatted("排序：");
+        ImGui.SameLine(0f, 4f);
+        ImGui.SetNextItemWidth(132f);
+        var sortLabel = this.auditSortField switch
+        {
+            1 => "按分布处数",
+            2 => "按总数量",
+            3 => "按名称顺序",
+            _ => "按可省格数",
+        };
+        if (ImGui.BeginCombo("##auditSort"u8, sortLabel))
+        {
+            if (ImGui.Selectable("按可省格数"u8, this.auditSortField == 0))
+            {
+                this.auditSortField = 0;
+                this.auditSortDescending = true;
+            }
+
+            if (ImGui.Selectable("按分布处数"u8, this.auditSortField == 1))
+            {
+                this.auditSortField = 1;
+                this.auditSortDescending = true;
+            }
+
+            if (ImGui.Selectable("按总数量"u8, this.auditSortField == 2))
+            {
+                this.auditSortField = 2;
+                this.auditSortDescending = true;
+            }
+
+            if (ImGui.Selectable("按名称顺序"u8, this.auditSortField == 3))
+            {
+                this.auditSortField = 3;
+                this.auditSortDescending = false;
+            }
+
+            ImGui.EndCombo();
+        }
+
+        ImGui.SameLine();
+        if (ImGui.Button(this.auditSortDescending ? "降序 ▼##auditDir"u8 : "升序 ▲##auditDir"u8))
+        {
+            this.auditSortDescending = !this.auditSortDescending;
+        }
+
+        ImGui.SameLine(0f, 14f);
+        ImGui.Checkbox("仅显示制作材料##auditOnlyMat"u8, ref this.auditOnlyCraftingMaterials);
+
+        ImGui.SameLine(0f, 14f);
+        if (ImGui.Button("重置筛选##auditReset"u8))
+        {
+            this.auditSearchText = string.Empty;
+            this.auditKindFilter = 0;
+            this.auditScopeFilter = -1;
+            this.auditOnlyCraftingMaterials = true;
+        }
+
+        ImGui.Separator();
+
+        // 执行过滤与排序
+        IEnumerable<StackMergeGroup> query = baseIssues;
+        var term = this.auditSearchText.Trim();
+        if (term.Length > 0)
+        {
+            query = query.Where(g =>
+                g.DisplayName.Contains(term, StringComparison.OrdinalIgnoreCase)
+                || g.ItemId.ToString(CultureInfo.InvariantCulture).Contains(term, StringComparison.Ordinal));
+        }
+
+        query = this.auditKindFilter switch
+        {
+            1 => query.Where(static g => g.IssueKind == StackAuditIssueKind.CrossLocationFragmented),
+            2 => query.Where(static g => g.IssueKind == StackAuditIssueKind.SameLocationFragmented),
+            3 => query.Where(static g => g.IssueKind == StackAuditIssueKind.MixedQualitySplit),
+            _ => query,
+        };
+
+        if (this.auditScopeFilter >= 0 && Enum.IsDefined((InventoryScope)this.auditScopeFilter))
+        {
+            var targetScope = (InventoryScope)this.auditScopeFilter;
+            query = query.Where(g => g.InvolvedScopes.Contains(targetScope));
+        }
+
+        var visible = query.ToList();
+        visible.Sort((a, b) =>
+        {
+            var cmp = this.auditSortField switch
+            {
+                1 => a.DistinctLocationCount.CompareTo(b.DistinctLocationCount),
+                2 => a.TotalQuantity.CompareTo(b.TotalQuantity),
+                3 => StringComparer.CurrentCulture.Compare(a.DisplayName, b.DisplayName),
+                _ => a.SaveableSlots.CompareTo(b.SaveableSlots),
+            };
+            if (cmp != 0)
+            {
+                return this.auditSortDescending ? -cmp : cmp;
+            }
+
+            cmp = b.SaveableSlots.CompareTo(a.SaveableSlots);
+            return cmp != 0 ? cmp : StringComparer.CurrentCulture.Compare(a.DisplayName, b.DisplayName);
+        });
+
+        if (visible.Count == 0)
+        {
+            UiFormat.DrawColoredText(
+                UiFormat.ColorSuccess,
+                baseIssues.Count == 0
+                    ? "太整洁了！当前范围内未发现可合并省格的分散堆叠或 NQ+HQ 双占格物品。"
+                    : "当前筛选条件下没有匹配的分散堆叠体检项。");
+            return;
+        }
+
+        var tableHeight = MathF.Max(180f, ImGui.GetContentRegionAvail().Y);
+        if (!ImGui.BeginTable(
+                "StockMateStackAuditTableV1"u8,
+                7,
+                ImGuiTableFlags.BordersOuter
+                    | ImGuiTableFlags.BordersInnerV
+                    | ImGuiTableFlags.PadOuterX
+                    | ImGuiTableFlags.RowBg
+                    | ImGuiTableFlags.Resizable
+                    | ImGuiTableFlags.ScrollX
+                    | ImGuiTableFlags.ScrollY
+                    | ImGuiTableFlags.SizingFixedFit,
+                new Vector2(0f, tableHeight)))
+        {
+            return;
+        }
+
+        ImGui.TableSetupScrollFreeze(0, 1);
+        ImGui.TableSetupColumn("物品"u8, ImGuiTableColumnFlags.WidthFixed, 200f);
+        ImGui.TableSetupColumn("品质"u8, ImGuiTableColumnFlags.WidthFixed, 58f);
+        ImGui.TableSetupColumn("体检类型"u8, ImGuiTableColumnFlags.WidthFixed, 114f);
+        ImGui.TableSetupColumn("占格 → 最少"u8, ImGuiTableColumnFlags.WidthFixed, 96f);
+        ImGui.TableSetupColumn("可省格数"u8, ImGuiTableColumnFlags.WidthFixed, 78f);
+        ImGui.TableSetupColumn("建议汇入"u8, ImGuiTableColumnFlags.WidthFixed, 126f);
+        ImGui.TableSetupColumn("全部分布位置"u8, ImGuiTableColumnFlags.WidthFixed, 320f);
+        ImGui.TableHeadersRow();
+
+        foreach (var group in visible)
+        {
+            ImGui.TableNextRow();
+            ImGui.PushID($"{group.ItemId}_{(int)group.IssueKind}_{(group.IsHq.HasValue ? (group.IsHq.Value ? 1 : 0) : 2)}");
+
+            // 1. 物品
+            ImGui.TableNextColumn();
+            UiFormat.DrawGameIcon(this.plugin.TextureProvider, group.IconId, group.IsHq == true, 18f);
+            ImGui.SameLine(0f, 6f);
+            ImGui.AlignTextToFramePadding();
+            ImGui.TextUnformatted(group.DisplayName);
+            if (ImGui.IsItemHovered())
+            {
+                ImGui.SetTooltip($"{group.DisplayName}（ID：{group.ItemId}，堆叠上限 {group.StackSize}）\n\n{group.FormatTooltip()}");
+            }
+
+            // 2. 品质
+            ImGui.TableNextColumn();
+            var qColor = group.IsHq switch
+            {
+                true => UiFormat.ColorHq,
+                null => UiFormat.ColorGold,
+                _ => UiFormat.ColorMuted,
+            };
+            UiFormat.DrawColoredText(qColor, group.QualityLabel);
+
+            // 3. 体检类型
+            ImGui.TableNextColumn();
+            var kColor = group.IssueKind switch
+            {
+                StackAuditIssueKind.CrossLocationFragmented => UiFormat.ColorAccent,
+                StackAuditIssueKind.SameLocationFragmented => UiFormat.ColorWarning,
+                _ => UiFormat.ColorGold,
+            };
+            UiFormat.DrawColoredText(kColor, group.FormatIssueKindLabel());
+
+            // 4. 当前占格 -> 最少
+            ImGui.TableNextColumn();
+            ImGui.TextUnformatted($"{group.CurrentSlotCount} 格 → {group.MinSlotsNeeded} 格");
+
+            // 5. 可省格数
+            ImGui.TableNextColumn();
+            var saveText = group.IssueKind == StackAuditIssueKind.MixedQualitySplit
+                ? $"降质省 {group.SaveableSlots}"
+                : $"省 {group.SaveableSlots} 格";
+            UiFormat.DrawColoredText(UiFormat.ColorGold, saveText);
+
+            // 6. 建议汇入
+            ImGui.TableNextColumn();
+            if (group.IssueKind == StackAuditIssueKind.MixedQualitySplit)
+            {
+                UiFormat.DrawColoredText(UiFormat.ColorMuted, "可按需降质");
+            }
+            else
+            {
+                UiFormat.DrawColoredText(UiFormat.ColorSuccess, group.RecommendedTargetName);
+            }
+
+            // 7. 全部分布位置
+            ImGui.TableNextColumn();
+            ImGui.TextUnformatted(group.FormatDistributionSummary());
+            if (ImGui.IsItemHovered())
+            {
+                ImGui.SetTooltip(group.FormatTooltip());
+            }
+
+            ImGui.PopID();
+        }
+
+        ImGui.EndTable();
+    }
+
+    private void DrawBatchTaskStatusTab()
+    {
+        var autoScan = this.plugin.RetainerAutoScan;
+        var disposal = this.plugin.BatchDisposal;
+
+        ImGui.TextWrapped("本页用于监控正在运行的自动全量扫描雇员与跨雇员批量卖店/丢弃任务，并提供随时中止入口与跳过项明细。");
+        ImGui.Separator();
+        ImGui.Spacing();
+
+        if (disposal.IsRunning)
+        {
+            UiFormat.DrawColoredText(UiFormat.ColorWarning, $"当前运行任务：批量{disposal.ActionDisplayName}（{UiFormat.GetScopeTitle(disposal.ActiveScope)}）");
+            ImGui.TextWrapped($"当前步骤：{disposal.CurrentStepDescription}");
+            ImGui.ProgressBar(
+                disposal.Progress,
+                new Vector2(-1f, 20f),
+                $"{disposal.ProcessedSlots} / {disposal.TotalPlannedSlots}（成功 {disposal.CompletedSlots}，跳过 {disposal.SkippedSlots}）");
+            if (disposal.ActiveAction == BatchDisposalAction.SellToNpcForGil && disposal.EstimatedGilGained > 0)
+            {
+                ImGui.TextUnformatted($"本次累计预计回收：{UiFormat.FormatGil(disposal.EstimatedGilGained)}");
+            }
+
+            if (ImGui.Button("立即停止当前批量处置任务"u8))
+            {
+                disposal.Stop();
+            }
+        }
+        else if (autoScan.IsRunning)
+        {
+            UiFormat.DrawColoredText(UiFormat.ColorAccent, "当前运行任务：传唤铃全量扫描全部雇员");
+            ImGui.TextWrapped($"当前步骤：{autoScan.CurrentStepDescription}");
+            ImGui.ProgressBar(
+                autoScan.Progress,
+                new Vector2(-1f, 20f),
+                $"{autoScan.ProcessedCount} / {autoScan.TotalCount}（成功 {autoScan.CompletedCount}，跳过 {autoScan.SkippedCount}）");
+
+            if (ImGui.Button("立即停止当前自动扫描任务"u8))
+            {
+                autoScan.Stop();
+            }
+        }
+        else
+        {
+            UiFormat.DrawColoredText(UiFormat.ColorMuted, "当前任务状态：空闲（无正在执行的自动化任务）");
+            ImGui.TextWrapped($"最近扫描：{autoScan.LastSummaryMessage}");
+            ImGui.TextWrapped($"最近处置：{disposal.LastSummaryMessage}");
+        }
+
+        if (disposal.SkippedDetails.Count > 0)
+        {
+            ImGui.Spacing();
+            ImGui.Separator();
+            UiFormat.DrawColoredText(UiFormat.ColorWarning, $"最近一次批量处置自动跳过明细（{disposal.SkippedDetails.Count} 项）");
+            var skipHeight = MathF.Min(110f, (disposal.SkippedDetails.Count * 20f) + 14f);
+            if (ImGui.BeginChild("StockMateSkippedDetails"u8, new Vector2(0f, skipHeight), true, ImGuiWindowFlags.None))
+            {
+                foreach (var detail in disposal.SkippedDetails)
+                {
+                    ImGui.Bullet();
+                    ImGui.SameLine();
+                    ImGui.TextWrapped(detail);
+                }
+            }
+
+            ImGui.EndChild();
+        }
+
+        ImGui.Spacing();
+        ImGui.Separator();
+        UiFormat.DrawColoredText(UiFormat.ColorAccent, "最近执行记录");
+        ImGui.Spacing();
+
+        var logHeight = MathF.Max(140f, ImGui.GetContentRegionAvail().Y);
+        if (ImGui.BeginTable("StockMateTaskLogsTable"u8, 2, ImGuiTableFlags.BordersInnerV | ImGuiTableFlags.Resizable | ImGuiTableFlags.SizingStretchSame))
+        {
+            ImGui.TableSetupColumn("批量卖店 / 丢弃记录"u8, ImGuiTableColumnFlags.WidthStretch);
+            ImGui.TableSetupColumn("雇员自动扫描记录"u8, ImGuiTableColumnFlags.WidthStretch);
+            ImGui.TableHeadersRow();
+
+            ImGui.TableNextColumn();
+            if (ImGui.BeginChild("StockMateDisposalLogs"u8, new Vector2(0f, logHeight), false, ImGuiWindowFlags.None))
+            {
+                DrawLogList(disposal.RecentLogs, "暂无批量卖店或丢弃记录。");
+            }
+
+            ImGui.EndChild();
+
+            ImGui.TableNextColumn();
+            if (ImGui.BeginChild("StockMateScanLogs"u8, new Vector2(0f, logHeight), false, ImGuiWindowFlags.None))
+            {
+                DrawLogList(autoScan.RecentLogs, "暂无自动扫描记录。");
+            }
+
+            ImGui.EndChild();
+
+            ImGui.EndTable();
+        }
+    }
+
+    private static void DrawLogList(IReadOnlyList<string> logs, string emptyText)
+    {
+        if (logs.Count == 0)
+        {
+            UiFormat.DrawColoredText(UiFormat.ColorMuted, emptyText);
+            return;
+        }
+
+        for (var i = logs.Count - 1; i >= 0; i--)
+        {
+            ImGui.TextWrapped(logs[i]);
+        }
+    }
+
+    private void DrawTierColumn(
+        RuleTier tier,
+        string title,
+        string hint,
+        ref PendingMove? pendingMove,
+        ref bool policyChanged)
+    {
+        ImGui.TextUnformatted(title);
+        ImGui.TextWrapped(hint);
+        ImGui.Separator();
+
+        var rules = tier == RuleTier.LowShortcut
+            ? this.plugin.Policy.LowShortcutRules
+            : this.plugin.Policy.HighWeightedRules;
+
+        if (rules.Count == 0)
+        {
+            if (ImGui.Button(
+                    tier == RuleTier.LowShortcut
+                        ? "把来源拖到这里###StockMateEmptyLow"u8
+                        : "把来源拖到这里###StockMateEmptyHigh"u8,
+                    new Vector2(-1f, EmptyDropZoneHeight.Y)))
+            {
+                // 仅作为拖放目标使用。
+            }
+
+            if (pendingMove is null && ImGui.BeginDragDropTarget())
+            {
+                if (ImGuiDragDrop.TryAcceptSourcePayload(out var sourceType, ImGuiDragDropFlags.AcceptBeforeDelivery))
+                {
+                    pendingMove = new PendingMove(sourceType, tier, 0);
+                }
+
+                ImGui.EndDragDropTarget();
+            }
+
+            return;
+        }
+
+        for (var index = 0; index < rules.Count; index++)
+        {
+            this.DrawRuleCard(tier, rules, index, ref pendingMove, ref policyChanged);
+            if (index < rules.Count - 1)
+            {
+                ImGui.Separator();
+            }
+        }
+
+        ImGui.Spacing();
+        ImGui.TextDisabled("拖到卡片上半部插到它前面，下半部插到它后面。");
+    }
+
+    private void DrawRuleCard(
+        RuleTier tier,
+        IReadOnlyList<SourceRule> rules,
+        int index,
+        ref PendingMove? pendingMove,
+        ref bool policyChanged)
+    {
+        var rule = rules[index];
+        var displayName = RulePolicy.GetDisplayName(rule.Type);
+
+        ImGui.PushID((int)rule.Type);
+        ImGui.BeginGroup();
+
+        if (ImGui.Button("::##drag"u8, CardHandleSize))
+        {
+            // 仅作为拖拽把手使用。
+        }
+
+        if (ImGui.IsItemHovered())
+        {
+            ImGui.SetTooltip("按住拖动到另一档，或拖到同档其他位置");
+        }
+
+        if (ImGui.BeginDragDropSource())
+        {
+            ImGuiDragDrop.SetSourcePayload(rule.Type);
+            ImGui.TextUnformatted($"移动：{displayName}");
+            ImGui.EndDragDropSource();
+        }
+
+        ImGui.SameLine();
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextUnformatted(displayName);
+
+        ImGui.TextWrapped(GetSourceDescription(rule.Type));
+
+        if (tier == RuleTier.HighWeighted)
+        {
+            var weight = rule.Weight;
+            ImGui.SetNextItemWidth(WeightInputWidth.X);
+            if (ImGui.InputDouble("权重##weight"u8, ref weight, 0.5, 1.0, "%.2f"))
+            {
+                if (this.plugin.Policy.TrySetWeight(rule.Type, weight))
+                {
+                    policyChanged = true;
+                }
+            }
+
+            if (ImGui.IsItemHovered())
+            {
+                ImGui.SetTooltip("权重越大越难；0 表示该来源不参与判定。");
+            }
+
+            if (rule.Weight <= RulePolicy.DisabledWeight)
+            {
+                ImGui.SameLine();
+                ImGui.AlignTextToFramePadding();
+                ImGui.TextDisabled("不参与判定");
+            }
+        }
+        else if (tier == RuleTier.Unconfigured)
+        {
+            ImGui.TextDisabled("待配置新来源：拖动到左栏或右栏后开始参与判定。");
+        }
+        else
+        {
+            ImGui.TextDisabled("绝对低难度，权重不生效（切回高难度时保留当前数值）。");
+        }
+
+        ImGui.EndGroup();
+
+        if (pendingMove is not null)
+        {
+            ImGui.PopID();
+            return;
+        }
+
+        var cardCenterY = (ImGui.GetItemRectMin().Y + ImGui.GetItemRectMax().Y) * 0.5f;
+        if (ImGui.BeginDragDropTarget())
+        {
+            if (ImGuiDragDrop.TryAcceptSourcePayload(out var sourceType, ImGuiDragDropFlags.AcceptBeforeDelivery))
+            {
+                var sameTier = false;
+                var sourceIndex = -1;
+                for (var i = 0; i < rules.Count; i++)
+                {
+                    if (rules[i].Type != sourceType)
+                    {
+                        continue;
+                    }
+
+                    sameTier = true;
+                    sourceIndex = i;
+                    break;
+                }
+
+                if (!sameTier || sourceIndex != index)
+                {
+                    var insertAfter = ImGui.GetMousePos().Y > cardCenterY;
+                    var baseIndex = index - (sameTier && sourceIndex < index ? 1 : 0);
+                    pendingMove = new PendingMove(sourceType, tier, insertAfter ? baseIndex + 1 : baseIndex);
+                }
+            }
+
+            ImGui.EndDragDropTarget();
+        }
+
+        ImGui.PopID();
+    }
+
+    private static string GetSourceDescription(AcquisitionSourceType type) => type switch
+    {
+        AcquisitionSourceType.NpcGilPurchase => "在 NPC 商店用金币直接购买。",
+        AcquisitionSourceType.AnyTimeGathering => "无时间或天气门槛，任意时段都能采集（含普通钓场捕鱼与常规刺鱼）。",
+        AcquisitionSourceType.TimedGathering => "只在特定时间窗出现，或需要特定条件/鱼影/传承录的采集与捕鱼。",
+        AcquisitionSourceType.SpecialCurrencyExchange => "需用双色宝石、军票、工票、神典石等非金币货币兑换。",
+        AcquisitionSourceType.MonsterDrop => "通过击败野外怪物掉落获得（含游戏表雇员狩猎筹集确认）。",
+        AcquisitionSourceType.SubmarineAirship => "通过部队潜水艇或飞空艇远航探索带回。",
+        AcquisitionSourceType.RetainerVenture => "通过雇员 18 小时探索委托（平地/森林/山岳/水岸）获得（已排除快速探索随机池）。",
+        AcquisitionSourceType.DungeonDrop => "通过迷宫、讨伐歼灭战或大型任务等副本掉落及宝箱获得。",
+        AcquisitionSourceType.DesynthOrReduction => "通过分解装备/水产或精选限时收藏品（如各类灵砂）获得。",
+        AcquisitionSourceType.Gardening => "通过房屋田地园艺栽培或杂交收获获得。",
+        _ => string.Empty,
+    };
+
+    private sealed record PendingMove(AcquisitionSourceType Type, RuleTier Tier, int Index);
+}

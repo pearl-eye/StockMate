@@ -1,0 +1,612 @@
+using System;
+using System.Collections.Generic;
+using Dalamud.Memory;
+using Dalamud.Plugin.Services;
+using FFXIVClientStructs.FFXIV.Client.Game;
+using FFXIVClientStructs.FFXIV.Client.UI;
+using FFXIVClientStructs.FFXIV.Client.UI.Agent;
+using FFXIVClientStructs.FFXIV.Component.GUI;
+using StockMate.Inventory;
+
+namespace StockMate.Automation;
+
+internal readonly record struct RetainerListUiEntry(int ListIndex, string Name, bool IsActive);
+
+/// <summary>
+/// 与传唤铃雇员列表、对话窗、雇员主菜单交互的底层 Addon 工具。
+/// 所有方法必须在游戏主线程（Framework 线程）调用。
+/// </summary>
+internal static unsafe class RetainerAddonHelper
+{
+    public const string RetainerListAddon = "RetainerList";
+    public const string TalkAddon = "Talk";
+    public const string SelectStringAddon = "SelectString";
+    public const string SelectYesnoAddon = "SelectYesno";
+    public const string ContextMenuAddon = "ContextMenu";
+    public const string RetainerSellAddon = "RetainerSell";
+    public const string InventoryRetainerAddon = "InventoryRetainer";
+    public const string InventoryRetainerLargeAddon = "InventoryRetainerLarge";
+    public const string InventoryBuddyAddon = "InventoryBuddy";
+    public const string InventoryBuddy2Addon = "InventoryBuddy2";
+
+    public static bool TryMapInventoryType(InventoryScope scope, int page, out InventoryType inventoryType)
+    {
+        switch (scope)
+        {
+            case InventoryScope.PlayerBag when page is >= 1 and <= 4:
+                inventoryType = (InventoryType)((int)InventoryType.Inventory1 + (page - 1));
+                return true;
+
+            case InventoryScope.SaddleBag when page is >= 1 and <= 2:
+                inventoryType = page == 1 ? InventoryType.SaddleBag1 : InventoryType.SaddleBag2;
+                return true;
+
+            case InventoryScope.PremiumSaddleBag when page is >= 1 and <= 2:
+                inventoryType = page == 1 ? InventoryType.PremiumSaddleBag1 : InventoryType.PremiumSaddleBag2;
+                return true;
+
+            case InventoryScope.Retainer when page is >= 1 and <= 7:
+                inventoryType = (InventoryType)((int)InventoryType.RetainerPage1 + (page - 1));
+                return true;
+
+            default:
+                inventoryType = default;
+                return false;
+        }
+    }
+
+    public static bool TryGetReadyAddon(IGameGui gameGui, string name, out AtkUnitBase* addon)
+    {
+        addon = null;
+        var ptr = gameGui.GetAddonByName(name, 1);
+        if (ptr.IsNull)
+        {
+            return false;
+        }
+
+        var raw = (AtkUnitBase*)ptr.Address;
+        if (raw is null || !IsAddonReady(raw))
+        {
+            return false;
+        }
+
+        addon = raw;
+        return true;
+    }
+
+    public static bool IsAddonVisible(IGameGui gameGui, string name)
+    {
+        var ptr = gameGui.GetAddonByName(name, 1);
+        return !ptr.IsNull && ptr.IsVisible;
+    }
+
+    public static bool IsAddonReady(AtkUnitBase* addon)
+    {
+        return addon is not null
+            && addon->IsVisible
+            && addon->UldManager.LoadedState == AtkLoadState.Loaded
+            && addon->IsFullyLoaded();
+    }
+
+    /// <summary>
+    /// 读取 RetainerList UI 中当前显示的雇员条目（起始 AtkValue 偏移 3，步长 10，最多 10 名）。
+    /// </summary>
+    public static List<RetainerListUiEntry> ReadRetainerListEntries(AtkUnitBase* retainerList)
+    {
+        var entries = new List<RetainerListUiEntry>();
+        if (retainerList is null || retainerList->AtkValues is null || retainerList->AtkValuesCount == 0)
+        {
+            return entries;
+        }
+
+        const int baseOffset = 3;
+        const int stride = 10;
+        const int maxRetainers = 10;
+
+        for (var i = 0; i < maxRetainers; i++)
+        {
+            var start = baseOffset + (i * stride);
+            if (start + 8 >= retainerList->AtkValuesCount)
+            {
+                break;
+            }
+
+            var nameVal = retainerList->AtkValues[start];
+            if (nameVal.Type == AtkValueType.Undefined || nameVal.Type == AtkValueType.Null)
+            {
+                break;
+            }
+
+            var name = ReadAtkString(nameVal);
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                continue;
+            }
+
+            var activeVal = retainerList->AtkValues[start + 8];
+            var isActive = activeVal.Type == AtkValueType.Bool && activeVal.Byte != 0;
+            entries.Add(new RetainerListUiEntry(i, name, isActive));
+        }
+
+        return entries;
+    }
+
+    /// <summary>
+    /// 选中传唤铃雇员列表中的第 listIndex 行。
+    /// </summary>
+    public static bool SelectRetainerInList(AtkUnitBase* retainerList, int listIndex)
+    {
+        if (!IsAddonReady(retainerList) || listIndex < 0)
+        {
+            return false;
+        }
+
+        var values = stackalloc AtkValue[4];
+        values[0] = new AtkValue { Type = AtkValueType.Int, Int = 2 };
+        values[1] = new AtkValue { Type = AtkValueType.UInt, UInt = (uint)listIndex };
+        values[2] = new AtkValue { Type = 0, Int = 0 };
+        values[3] = new AtkValue { Type = 0, Int = 0 };
+        return retainerList->FireCallback(4, values, true);
+    }
+
+    /// <summary>
+    /// 点击推进雇员对话窗（Talk）。
+    /// </summary>
+    public static bool ClickTalk(AtkUnitBase* talkAddon)
+    {
+        if (!IsAddonReady(talkAddon))
+        {
+            return false;
+        }
+
+        var stage = AtkStage.Instance();
+        if (stage is null)
+        {
+            return false;
+        }
+
+        var evt = stackalloc AtkEvent[1];
+        evt[0] = new AtkEvent
+        {
+            Listener = (AtkEventListener*)talkAddon,
+            Target = &stage->AtkEventTarget,
+            State = new AtkEventState
+            {
+                StateFlags = (AtkEventStateFlags)132,
+            },
+        };
+
+        var data = stackalloc AtkEventData[1];
+        var bytes = (byte*)data;
+        for (var i = 0; i < sizeof(AtkEventData); i++)
+        {
+            bytes[i] = 0;
+        }
+
+        talkAddon->ReceiveEvent(AtkEventType.MouseDown, 0, evt, data);
+        talkAddon->ReceiveEvent(AtkEventType.MouseClick, 0, evt, data);
+        talkAddon->ReceiveEvent(AtkEventType.MouseUp, 0, evt, data);
+        return true;
+    }
+
+    public static bool SelectStringIndex(AtkUnitBase* selectStringAddon, int index)
+    {
+        if (!IsAddonReady(selectStringAddon))
+        {
+            return false;
+        }
+
+        var values = stackalloc AtkValue[1];
+        values[0] = new AtkValue { Type = AtkValueType.Int, Int = index };
+        return selectStringAddon->FireCallback(1, values, true);
+    }
+
+    /// <summary>
+    /// 退出雇员主菜单：默认发送 -1（等价按 ESC 告别），兜底时点击菜单最后一项（退出）。
+    /// </summary>
+    public static bool TryExitRetainerSelectString(AtkUnitBase* selectStringAddon, bool useLastEntryFallback)
+    {
+        if (!IsAddonReady(selectStringAddon))
+        {
+            return false;
+        }
+
+        if (!useLastEntryFallback)
+        {
+            return SelectStringIndex(selectStringAddon, -1);
+        }
+
+        var typed = (AddonSelectString*)selectStringAddon;
+        var count = typed->PopupMenu.PopupMenu.EntryCount;
+        return count > 0
+            ? SelectStringIndex(selectStringAddon, count - 1)
+            : SelectStringIndex(selectStringAddon, -1);
+    }
+
+    /// <summary>
+    /// 在雇员主菜单中查找“道具管理”（进入雇员 7 页仓库）选项索引。
+    /// 严格排除含“出售”“市场”的条目（国服菜单中“出售（玩家所持物品）”含“物品”字样，不可误点）。
+    /// </summary>
+    public static int FindManageItemsEntryIndex(AtkUnitBase* selectStringAddon, out string matchedText)
+    {
+        matchedText = string.Empty;
+        if (selectStringAddon is null)
+        {
+            return -1;
+        }
+
+        var typed = (AddonSelectString*)selectStringAddon;
+        var count = typed->PopupMenu.PopupMenu.EntryCount;
+        if (count <= 0)
+        {
+            return -1;
+        }
+
+        var names = typed->PopupMenu.PopupMenu.EntryNames;
+        if (names is not null)
+        {
+            for (var i = 0; i < count; i++)
+            {
+                var ptr = names[i];
+                if (!ptr.HasValue)
+                {
+                    continue;
+                }
+
+                var text = MemoryHelper.ReadSeStringNullTerminated((nint)ptr.Value).TextValue.Trim();
+                if (text.Contains("出售", StringComparison.Ordinal) || text.Contains("市场", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                if (text.Contains("道具管理", StringComparison.Ordinal)
+                    || text.Contains("管理道具", StringComparison.Ordinal)
+                    || text.Contains("管理物品", StringComparison.Ordinal)
+                    || text.Contains("仓库", StringComparison.Ordinal))
+                {
+                    matchedText = text;
+                    return i;
+                }
+            }
+
+            if (names[0].HasValue)
+            {
+                matchedText = MemoryHelper.ReadSeStringNullTerminated((nint)names[0].Value).TextValue.Trim();
+            }
+        }
+
+        return 0;
+    }
+
+    public static int FindManageItemsEntryIndex(AtkUnitBase* selectStringAddon)
+    {
+        return FindManageItemsEntryIndex(selectStringAddon, out _);
+    }
+
+    public static bool IsAnyRetainerInventoryOpen(IGameGui gameGui)
+    {
+        return IsAddonVisible(gameGui, InventoryRetainerAddon)
+            || IsAddonVisible(gameGui, InventoryRetainerLargeAddon);
+    }
+
+    public static bool TryGetReadyRetainerInventoryAddon(IGameGui gameGui, out AtkUnitBase* addon)
+    {
+        if (TryGetReadyAddon(gameGui, InventoryRetainerAddon, out addon))
+        {
+            return true;
+        }
+
+        return TryGetReadyAddon(gameGui, InventoryRetainerLargeAddon, out addon);
+    }
+
+    public static bool IsAnySaddleBagOpen(IGameGui gameGui)
+    {
+        return IsAddonVisible(gameGui, InventoryBuddyAddon)
+            || IsAddonVisible(gameGui, InventoryBuddy2Addon);
+    }
+
+    public static bool TryCloseRetainerInventory(IGameGui gameGui)
+    {
+        var closed = false;
+        if (TryGetReadyAddon(gameGui, InventoryRetainerAddon, out var standard))
+        {
+            closed |= standard->Close(true);
+        }
+
+        if (TryGetReadyAddon(gameGui, InventoryRetainerLargeAddon, out var large))
+        {
+            closed |= large->Close(true);
+        }
+
+        return closed;
+    }
+
+    public static bool TryCloseAddon(IGameGui gameGui, string addonName)
+    {
+        if (TryGetReadyAddon(gameGui, addonName, out var addon))
+        {
+            return addon->Close(true);
+        }
+
+        var ptr = gameGui.GetAddonByName(addonName, 1);
+        if (!ptr.IsNull && ptr.IsVisible)
+        {
+            var raw = (AtkUnitBase*)ptr.Address;
+            if (raw is not null)
+            {
+                return raw->Close(true);
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// 通过 AgentInventoryContext 为指定容器与槽位打开游戏原生右键菜单（ContextMenu）。
+    /// </summary>
+    public static bool TryOpenItemContextMenu(InventoryType inventoryType, int slot, uint ownerAddonId)
+    {
+        var agent = AgentInventoryContext.Instance();
+        if (agent is null || slot < 0)
+        {
+            return false;
+        }
+
+        agent->OpenForItemSlot(inventoryType, slot, 0, ownerAddonId);
+        return true;
+    }
+
+    /// <summary>
+    /// 在 ContextMenu 中定位并点击“委托雇员出售 / 让雇员出售”（卖店换金币）条目。
+    /// 严格排除任何含“市场”字样的菜单项，且只匹配原生可用条目。
+    /// </summary>
+    public static bool TrySelectNpcSellInContextMenu(
+        AtkUnitBase* contextMenuAddon,
+        out string matchedText,
+        out string diagnostic)
+    {
+        matchedText = string.Empty;
+        diagnostic = string.Empty;
+
+        if (!IsAddonReady(contextMenuAddon) || contextMenuAddon->AtkValues is null || contextMenuAddon->AtkValuesCount <= 8)
+        {
+            diagnostic = "右键菜单尚未就绪。";
+            return false;
+        }
+
+        var countVal = contextMenuAddon->AtkValues[0];
+        var entryCount = countVal.Type switch
+        {
+            AtkValueType.UInt => (int)countVal.UInt,
+            AtkValueType.Int => countVal.Int,
+            _ => 0,
+        };
+        if (entryCount <= 0)
+        {
+            diagnostic = "右键菜单没有任何条目。";
+            return false;
+        }
+
+        const int textOffset = 8;
+        var agent = AgentInventoryContext.Instance();
+        var nativeLimit = agent is not null && agent->ContextItemCount > 0
+            ? Math.Min(entryCount, agent->ContextItemCount)
+            : entryCount;
+
+        var listComponent = contextMenuAddon->GetComponentListById(2);
+        var listItemCount = listComponent is not null ? listComponent->GetItemCount() : 0;
+
+        var preferredIndex = -1;
+        var preferredText = string.Empty;
+        var fallbackIndex = -1;
+        var fallbackText = string.Empty;
+        var seenEntries = new List<string>();
+
+        for (var i = 0; i < nativeLimit; i++)
+        {
+            var valueIndex = textOffset + i;
+            if (valueIndex >= contextMenuAddon->AtkValuesCount)
+            {
+                break;
+            }
+
+            var text = ReadAtkString(contextMenuAddon->AtkValues[valueIndex]).Trim();
+            if (text.Length == 0)
+            {
+                continue;
+            }
+
+            var disabledByAgent = agent is not null && agent->IsContextItemDisabled(i);
+            var disabledByRenderer = false;
+            if (listComponent is not null && i < listItemCount)
+            {
+                var renderer = listComponent->GetItemRenderer(i);
+                if (renderer is not null && !renderer->IsEnabled)
+                {
+                    disabledByRenderer = true;
+                }
+            }
+
+            var disabled = disabledByAgent || disabledByRenderer;
+            seenEntries.Add(disabled ? $"{i}:{text}(禁用)" : $"{i}:{text}");
+            if (disabled)
+            {
+                continue;
+            }
+
+            // 严格排除市场板上架条目（例如“到市场出售”“在市场上出售”）。
+            if (text.Contains("市场", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if ((text.Contains("雇员", StringComparison.Ordinal) || text.Contains("商店", StringComparison.Ordinal))
+                && text.Contains("出售", StringComparison.Ordinal))
+            {
+                preferredIndex = i;
+                preferredText = text;
+                break;
+            }
+
+            if ((string.Equals(text, "出售", StringComparison.Ordinal)
+                    || string.Equals(text, "出售道具", StringComparison.Ordinal))
+                && fallbackIndex < 0)
+            {
+                fallbackIndex = i;
+                fallbackText = text;
+            }
+        }
+
+        var chosenIndex = preferredIndex >= 0 ? preferredIndex : fallbackIndex;
+        var chosenText = preferredIndex >= 0 ? preferredText : fallbackText;
+        if (chosenIndex < 0)
+        {
+            var joined = seenEntries.Count > 0 ? string.Join("、", seenEntries) : "空";
+            diagnostic = $"右键菜单中未找到可用的商店出售项（当前菜单：{joined}）。";
+            return false;
+        }
+
+        var values = stackalloc AtkValue[3];
+        values[0] = new AtkValue { Type = AtkValueType.Int, Int = 0 };
+        values[1] = new AtkValue { Type = AtkValueType.Int, Int = chosenIndex };
+        values[2] = new AtkValue { Type = AtkValueType.Int, Int = 0 };
+        if (!contextMenuAddon->FireCallback(3, values, true))
+        {
+            diagnostic = $"触发右键菜单条目“{chosenText}”失败。";
+            return false;
+        }
+
+        matchedText = chosenText;
+        return true;
+    }
+
+    public static string ReadSelectYesnoPrompt(AtkUnitBase* selectYesnoAddon)
+    {
+        if (selectYesnoAddon is null)
+        {
+            return string.Empty;
+        }
+
+        if (selectYesnoAddon->AtkValues is not null && selectYesnoAddon->AtkValuesCount > 0)
+        {
+            var text = ReadAtkString(selectYesnoAddon->AtkValues[0]);
+            if (!string.IsNullOrWhiteSpace(text))
+            {
+                return text;
+            }
+        }
+
+        var typed = (AddonSelectYesno*)selectYesnoAddon;
+        if (typed->PromptText is not null && typed->PromptText->NodeText.StringPtr.HasValue)
+        {
+            return MemoryHelper.ReadSeStringNullTerminated((nint)typed->PromptText->NodeText.StringPtr.Value).TextValue;
+        }
+
+        return string.Empty;
+    }
+
+    /// <summary>
+    /// 确认 SelectYesno 弹窗（先勾上可能出现的确认复选框，再触发 0=确定）。
+    /// </summary>
+    public static bool ConfirmSelectYesno(AtkUnitBase* selectYesnoAddon)
+    {
+        if (!IsAddonReady(selectYesnoAddon))
+        {
+            return false;
+        }
+
+        var typed = (AddonSelectYesno*)selectYesnoAddon;
+        if (typed->ConfirmCheckBox is not null
+            && typed->ConfirmCheckBox->AtkResNode is not null
+            && typed->ConfirmCheckBox->AtkResNode->IsVisible()
+            && !typed->ConfirmCheckBox->IsChecked)
+        {
+            typed->ConfirmCheckBox->SetChecked(true);
+        }
+
+        var values = stackalloc AtkValue[1];
+        values[0] = new AtkValue { Type = AtkValueType.Int, Int = 0 };
+        return selectYesnoAddon->FireCallback(1, values, true);
+    }
+
+    public static bool IsShopTransactionPending()
+    {
+        var agentRetainer = AgentRetainer.Instance();
+        return agentRetainer is not null
+            && agentRetainer->ShopEventHandler is not null
+            && (agentRetainer->ShopEventHandler->WaitingForTransactionToFinish
+                || agentRetainer->ShopEventHandler->StartingSell);
+    }
+
+    /// <summary>
+    /// 读取游戏内存里当前槽位的实时状态，用于执行前核验及执行后确认槽位已清空。
+    /// </summary>
+    public static bool TryReadLiveSlot(
+        InventoryType inventoryType,
+        int slot,
+        out uint baseItemId,
+        out bool isHq,
+        out int quantity,
+        out bool isContainerLoaded)
+    {
+        baseItemId = 0;
+        isHq = false;
+        quantity = 0;
+        isContainerLoaded = false;
+
+        var inventoryManager = InventoryManager.Instance();
+        if (inventoryManager is null || slot < 0)
+        {
+            return false;
+        }
+
+        var container = inventoryManager->GetInventoryContainer(inventoryType);
+        if (container is null)
+        {
+            return false;
+        }
+
+        isContainerLoaded = container->IsLoaded;
+        if (slot >= container->Size)
+        {
+            return false;
+        }
+
+        var item = inventoryManager->GetInventorySlot(inventoryType, slot);
+        if (item is null || item->IsEmpty())
+        {
+            return true;
+        }
+
+        baseItemId = item->GetBaseItemId();
+        isHq = item->IsHighQuality();
+        quantity = item->Quantity;
+        return true;
+    }
+
+    public static bool TryDiscardLiveSlot(InventoryType inventoryType, int slot)
+    {
+        var inventoryManager = InventoryManager.Instance();
+        if (inventoryManager is null || slot < 0 || slot > ushort.MaxValue)
+        {
+            return false;
+        }
+
+        _ = inventoryManager->DiscardItem(inventoryType, (ushort)slot);
+        return true;
+    }
+
+    private static string ReadAtkString(AtkValue value)
+    {
+        var isStringType = value.Type is AtkValueType.String
+            or AtkValueType.ManagedString
+            or AtkValueType.ConstString
+            or AtkValueType.WideString;
+        if (!isStringType || !value.String.HasValue)
+        {
+            return string.Empty;
+        }
+
+        return MemoryHelper.ReadSeStringNullTerminated((nint)value.String.Value).TextValue;
+    }
+}
