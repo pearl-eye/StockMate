@@ -48,5 +48,5 @@
 ---
 
 <div align="center">
-  <sub>Final Fantasy XIV © SQUARE ENIX CO., LTD. / 盛趣游戏。<br />本项目仅为社区维护的第三方工具，由 <a href="https://github.com/pearl-eye">pearl-eye</a> 维护</sub>
+  <sub>Final Fantasy XIV © SQUARE ENIX CO., LTD. / 盛趣游戏。<br />本项目仅为社区维护的第三方工具，由 <a href="https://github.com/pearl-eye">pearleye</a> 维护</sub>
 </div>
