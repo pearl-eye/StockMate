@@ -4,7 +4,7 @@
     <Author>pearleye</Author>
     <Name>StockMate</Name>
     <Punchline>评估背包、雇员仓库与陆行鸟包里的材料是否值得继续存储。</Punchline>
-    <Description>面向国服的制作材料库存评估与清理辅助插件：检索玩家背包、陆行鸟包、高级陆行鸟包与雇员仓库中的制作材料，结合十类获取来源与半成品子配方递归分析给出保留建议，支持材料反查用途与版本等级筛选、版本装备爆发药预设与全物品白名单、规则块驱动的雇员智能分仓整理、跨雇员分散堆叠体检与半自动合并、传唤铃全量自动扫描、带五重保护的批量卖店与丢弃，以及成就收藏柜奖励查漏（待领取 / 待入柜 / 失物管理人回购指引）。</Description>
+    <Description>面向国服的制作材料库存评估与清理辅助插件。</Description>
     <RepoUrl>https://github.com/pearl-eye/StockMate</RepoUrl>
     <IconUrl>https://raw.githubusercontent.com/pearl-eye/StockMate/main/images/icon.png</IconUrl>
     <Tags>库存;材料;背包;雇员;存储;成就;收藏柜</Tags>
