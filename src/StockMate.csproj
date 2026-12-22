@@ -1,6 +1,6 @@
 <Project Sdk="Dalamud.NET.Sdk/15.0.0">
   <PropertyGroup>
-    <Version>0.3.0.0</Version>
+    <Version>0.3.0.1</Version>
     <Author>pearleye</Author>
     <Name>StockMate</Name>
     <Punchline>评估背包、雇员仓库与陆行鸟包里的材料是否值得继续存储。</Punchline>
