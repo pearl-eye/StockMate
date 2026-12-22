@@ -31,9 +31,10 @@ internal sealed class WhitelistView
     private readonly Plugin plugin;
     private readonly UsageDetailModal usageModal;
     private readonly ManualOverrideNoteModal manualNoteModal;
+    private readonly WhitelistPresetModal presetModal;
+    private readonly WhitelistItemSearchModal itemSearchModal;
     private readonly HashSet<uint> selectedItemIds = [];
 
-    private string quickAddItemIdText = string.Empty;
     private string searchText = string.Empty;
     private ManualMarkFilter markFilter = ManualMarkFilter.All;
     private VerdictFilter autoVerdictFilter = VerdictFilter.All;
@@ -48,6 +49,7 @@ internal sealed class WhitelistView
 
     private bool requestClearAllPopup;
     private bool clearAllPopupOpen;
+    private int requestedSubTab = -1;
     private string? toastMessage;
     private long toastTick;
 
@@ -56,6 +58,8 @@ internal sealed class WhitelistView
         this.plugin = plugin;
         this.usageModal = usageModal;
         this.manualNoteModal = manualNoteModal;
+        this.presetModal = new WhitelistPresetModal(plugin, this.ShowToast);
+        this.itemSearchModal = new WhitelistItemSearchModal(plugin, this.ShowToast);
     }
 
     public int SelectedCount => this.selectedItemIds.Count;
@@ -79,10 +83,45 @@ internal sealed class WhitelistView
         UiFormat.DrawColoredText(
             UiFormat.ColorMuted,
             $"共 {store.Count} 种物品  |  永久保护 {store.ProtectedCount} 种  |  人工结论覆盖 {store.VerdictOverrideCount} 种");
+        ImGui.Spacing();
 
-        this.DrawQuickAddBar(store);
-        ImGui.Separator();
+        if (!ImGui.BeginTabBar("StockMateWhitelistSubTabs"u8, ImGuiTabBarFlags.None))
+        {
+            return;
+        }
 
+        var listTabFlags = this.requestedSubTab == 0 ? ImGuiTabItemFlags.SetSelected : ImGuiTabItemFlags.None;
+        var presetTabFlags = this.requestedSubTab == 1 ? ImGuiTabItemFlags.SetSelected : ImGuiTabItemFlags.None;
+        var searchTabFlags = this.requestedSubTab == 2 ? ImGuiTabItemFlags.SetSelected : ImGuiTabItemFlags.None;
+        this.requestedSubTab = -1;
+
+        if (ImGui.BeginTabItem($"已有白名单 ({store.Count})###WlListTab", listTabFlags))
+        {
+            ImGui.Spacing();
+            this.DrawExistingWhitelistTab(store);
+            ImGui.EndTabItem();
+        }
+
+        if (ImGui.BeginTabItem("版本装备 / 爆发药预设###WlPresetTab"u8, presetTabFlags))
+        {
+            ImGui.Spacing();
+            this.presetModal.DrawEmbedded();
+            ImGui.EndTabItem();
+        }
+
+        if (ImGui.BeginTabItem("全物品搜索添加###WlSearchTab"u8, searchTabFlags))
+        {
+            ImGui.Spacing();
+            this.itemSearchModal.DrawEmbedded();
+            ImGui.EndTabItem();
+        }
+
+        ImGui.EndTabBar();
+        this.DrawClearAllModal(store);
+    }
+
+    private void DrawExistingWhitelistTab(ManualOverrideStore store)
+    {
         var allRows = this.BuildRows(store);
         this.PruneSelection(allRows);
 
@@ -95,8 +134,21 @@ internal sealed class WhitelistView
         if (allRows.Count == 0)
         {
             ImGui.TextWrapped(
-                "当前白名单为空。你可以在任意库存页勾选材料后点击“加入白名单（永久保护）”，或右键任意材料快速标记，也可以在上方输入物品 ID 提前锁定。");
-            this.DrawClearAllModal(store);
+                "当前白名单为空。你可以切换到上方「版本装备 / 爆发药预设」一键导入目标装备与爆发药的全部递归材料，或在「全物品搜索添加」中检索任意食物与材料提前锁定。");
+            ImGui.Spacing();
+            UiFormat.PushGoldButtonStyle();
+            if (ImGui.Button("前往「版本装备 / 爆发药预设」"u8))
+            {
+                this.requestedSubTab = 1;
+            }
+
+            UiFormat.PopButtonStyle();
+            ImGui.SameLine(0f, 8f);
+            if (ImGui.Button("前往「全物品搜索添加」"u8))
+            {
+                this.requestedSubTab = 2;
+            }
+
             return;
         }
 
@@ -105,76 +157,17 @@ internal sealed class WhitelistView
             ImGui.TextWrapped(this.onlySelected && this.selectedItemIds.Count == 0
                 ? "当前没有已勾选的条目。取消勾选“仅看已勾选”即可返回查看全部白名单条目。"
                 : "没有符合当前筛选条件的白名单条目。");
-            this.DrawClearAllModal(store);
             return;
         }
 
         this.DrawWhitelistTable(store, visibleRows);
-        this.DrawClearAllModal(store);
-    }
-
-    private void DrawQuickAddBar(ManualOverrideStore store)
-    {
-        ImGui.AlignTextToFramePadding();
-        ImGui.TextUnformatted("按物品 ID 提前添加：");
-        ImGui.SameLine(0f, 4f);
-        ImGui.SetNextItemWidth(104f);
-        ImGui.InputTextWithHint("##wlQuickAddId"u8, "如 5395"u8, ref this.quickAddItemIdText, 10, ImGuiInputTextFlags.CharsDecimal);
-
-        var parsedId = uint.TryParse(this.quickAddItemIdText.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var idVal)
-            ? idVal
-            : 0u;
-        var previewMeta = parsedId > 0 ? this.plugin.Inventory.GetItemMetadata(parsedId) : default;
-        var hasValidItem = parsedId > 0 && !string.IsNullOrEmpty(previewMeta.Name);
-
-        ImGui.SameLine(0f, 6f);
-        ImGui.BeginDisabled(!hasValidItem);
-        UiFormat.PushGoldButtonStyle();
-        if (ImGui.SmallButton("加入永久保护"u8))
-        {
-            if (store.SetProtected(parsedId, true))
-            {
-                this.plugin.SaveConfiguration();
-                this.ShowToast($"已将【{previewMeta.Name}】加入永久保护白名单。");
-            }
-            else
-            {
-                this.ShowToast($"【{previewMeta.Name}】已在永久保护白名单中。");
-            }
-
-            this.quickAddItemIdText = string.Empty;
-        }
-
-        UiFormat.PopButtonStyle();
-
-        ImGui.SameLine(0f, 6f);
-        if (ImGui.SmallButton("编辑保护 / 备注…"u8))
-        {
-            this.manualNoteModal.Open(parsedId, previewMeta.IconId, previewMeta.Name);
-            this.quickAddItemIdText = string.Empty;
-        }
-
-        ImGui.EndDisabled();
-
-        if (parsedId > 0)
-        {
-            ImGui.SameLine(0f, 10f);
-            if (hasValidItem)
-            {
-                UiFormat.DrawColoredText(UiFormat.ColorGold, $"识别物品：{previewMeta.Name}");
-            }
-            else
-            {
-                UiFormat.DrawColoredText(UiFormat.ColorWarning, $"未在本地物品表中找到 ID {parsedId}");
-            }
-        }
     }
 
     private void DrawFilterAndSortBar()
     {
         // 第 1 行：基础筛选
         ImGui.AlignTextToFramePadding();
-        ImGui.TextUnformatted("搜索：");
+        ImGui.TextUnformatted("筛选已有：");
         ImGui.SameLine(0f, 4f);
         ImGui.SetNextItemWidth(174f);
         ImGui.InputTextWithHint("##wlSearch"u8, "名称、备注或 ID..."u8, ref this.searchText, 128);
@@ -540,6 +533,7 @@ internal sealed class WhitelistView
         ImGui.TableHeadersRow();
 
         var configChanged = false;
+        var ownedMap = this.plugin.Inventory.GetOwnedQuantityByItem();
         foreach (var row in rows)
         {
             var entry = row.Entry;
@@ -577,7 +571,10 @@ internal sealed class WhitelistView
 
             if (ImGui.IsItemHovered())
             {
-                ImGui.SetTooltip($"{row.DisplayName}\n物品 ID：{entry.ItemId}\n更新时间：{UiFormat.FormatLocalTime(entry.UpdatedAtUtc)}");
+                var ownedText = ownedMap.TryGetValue(entry.ItemId, out var ownedQty) && ownedQty > 0
+                    ? $"持有 ×{ownedQty}"
+                    : "当前未持有（已提前锁定保护）";
+                ImGui.SetTooltip($"{row.DisplayName}\n物品 ID：{entry.ItemId}\n当前库存：{ownedText}\n更新时间：{UiFormat.FormatLocalTime(entry.UpdatedAtUtc)}");
             }
 
             // 3. 永久保护开关

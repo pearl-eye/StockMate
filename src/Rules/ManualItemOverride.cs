@@ -226,11 +226,33 @@ public sealed class ManualOverrideStore
 
     public int AddProtectedRange(IEnumerable<uint> itemIds)
     {
-        var changedCount = 0;
+        return this.AddProtectedRangeWithNote(itemIds, null).NewlyProtectedCount;
+    }
+
+    /// <summary>
+    /// 批量加入永久保护白名单并可选追加来源备注（如“预设：i770 宫廷爱人战职绿装”）。
+    /// 不会覆盖已有自定义备注，仅在备注为空或尚未包含相同标签时温和追加。
+    /// </summary>
+    public (int NewlyProtectedCount, int AlreadyProtectedCount, int NotesUpdatedCount) AddProtectedRangeWithNote(
+        IEnumerable<uint> itemIds,
+        string? appendTagNote)
+    {
+        var cleanedTag = (appendTagNote ?? string.Empty).Trim();
+        if (cleanedTag.Length > 64)
+        {
+            cleanedTag = cleanedTag[..64];
+        }
+
+        var newlyProtected = 0;
+        var alreadyProtected = 0;
+        var notesUpdated = 0;
+        var anyMutated = false;
         var now = DateTime.UtcNow;
+        var seen = new HashSet<uint>();
+
         foreach (var itemId in itemIds)
         {
-            if (itemId == 0)
+            if (itemId == 0 || !seen.Add(itemId))
             {
                 continue;
             }
@@ -241,30 +263,71 @@ public sealed class ManualOverrideStore
                 {
                     ItemId = itemId,
                     IsProtected = true,
+                    Note = cleanedTag,
                     UpdatedAtUtc = now,
                 };
-                changedCount++;
+                newlyProtected++;
+                if (cleanedTag.Length > 0)
+                {
+                    notesUpdated++;
+                }
+
+                anyMutated = true;
                 continue;
             }
 
+            var entryChanged = false;
             var nextOverride = entry.VerdictOverride == ManualVerdictOverride.ForceLowDifficulty
                 ? ManualVerdictOverride.None
                 : entry.VerdictOverride;
-            if (!entry.IsProtected || entry.VerdictOverride != nextOverride)
+            if (!entry.IsProtected)
             {
                 entry.IsProtected = true;
+                newlyProtected++;
+                entryChanged = true;
+            }
+            else
+            {
+                alreadyProtected++;
+            }
+
+            if (entry.VerdictOverride != nextOverride)
+            {
                 entry.VerdictOverride = nextOverride;
+                entryChanged = true;
+            }
+
+            if (cleanedTag.Length > 0 && !entry.Note.Contains(cleanedTag, StringComparison.Ordinal))
+            {
+                var combined = string.IsNullOrWhiteSpace(entry.Note)
+                    ? cleanedTag
+                    : $"{entry.Note}；{cleanedTag}";
+                if (combined.Length > 120)
+                {
+                    combined = combined[..120];
+                }
+
+                if (!string.Equals(entry.Note, combined, StringComparison.Ordinal))
+                {
+                    entry.Note = combined;
+                    notesUpdated++;
+                    entryChanged = true;
+                }
+            }
+
+            if (entryChanged)
+            {
                 entry.UpdatedAtUtc = now;
-                changedCount++;
+                anyMutated = true;
             }
         }
 
-        if (changedCount > 0)
+        if (anyMutated)
         {
             this.Revision++;
         }
 
-        return changedCount;
+        return (newlyProtected, alreadyProtected, notesUpdated);
     }
 
     public int RemoveProtectionRange(IEnumerable<uint> itemIds)

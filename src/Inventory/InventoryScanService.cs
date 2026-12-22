@@ -78,6 +78,8 @@ public sealed class InventoryScanService : IDisposable
     private bool dirty;
     private long cachedAuditRevision = -1;
     private StackFragmentationReport cachedAuditReport = StackFragmentationReport.Empty;
+    private long cachedOwnedQtyRevision = -1;
+    private Dictionary<uint, int> cachedOwnedQtyByItem = [];
     private DateTime lastInventoryChangeUtc = DateTime.MinValue;
     private DateTime lastInventoryAttemptUtc = DateTime.MinValue;
     private DateTime lastRetainerCheckUtc = DateTime.MinValue;
@@ -198,6 +200,43 @@ public sealed class InventoryScanService : IDisposable
             liveRetainerMap);
         this.cachedAuditRevision = this.SnapshotRevision;
         return this.cachedAuditReport;
+    }
+
+    /// <summary>
+    /// 返回当前角色跨所有容器（雇员/背包/陆行鸟包）按物品 ID 聚合的总持有数量（按 SnapshotRevision 缓存）。
+    /// </summary>
+    public IReadOnlyDictionary<uint, int> GetOwnedQuantityByItem()
+    {
+        if (this.currentSnapshot is null)
+        {
+            return this.cachedOwnedQtyByItem.Count == 0
+                ? this.cachedOwnedQtyByItem
+                : (this.cachedOwnedQtyByItem = []);
+        }
+
+        if (this.cachedOwnedQtyRevision == this.SnapshotRevision)
+        {
+            return this.cachedOwnedQtyByItem;
+        }
+
+        var map = new Dictionary<uint, int>();
+        foreach (var container in this.currentSnapshot.Containers)
+        {
+            foreach (var stack in container.Items)
+            {
+                if (stack.ItemId == 0 || stack.Quantity <= 0)
+                {
+                    continue;
+                }
+
+                map.TryGetValue(stack.ItemId, out var existing);
+                map[stack.ItemId] = existing + stack.Quantity;
+            }
+        }
+
+        this.cachedOwnedQtyByItem = map;
+        this.cachedOwnedQtyRevision = this.SnapshotRevision;
+        return map;
     }
 
     /// <summary>
