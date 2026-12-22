@@ -46,6 +46,7 @@ public sealed class Plugin : IDalamudPlugin
         this.Configuration.Normalize();
         this.Policy = this.Configuration.CreatePolicy();
         this.ManualOverrides = this.Configuration.CreateManualOverrides();
+        this.OrganizationRules = this.Configuration.CreateOrganizationStore();
         this.SaveConfiguration();
 
         var store = new InventoryCacheStore(pluginInterface.ConfigDirectory.FullName, log);
@@ -77,7 +78,9 @@ public sealed class Plugin : IDalamudPlugin
             chatGui,
             log,
             this.Inventory,
-            () => this.RetainerAutoScan.IsRunning || (this.StackMerge?.IsRunning ?? false),
+            () => this.RetainerAutoScan.IsRunning
+                || (this.StackMerge?.IsRunning ?? false)
+                || (this.RetainerOrganization?.IsRunning ?? false),
             this.ManualOverrides.IsProtected);
         this.StackMerge = new StackMergeService(
             framework,
@@ -88,8 +91,25 @@ public sealed class Plugin : IDalamudPlugin
             chatGui,
             log,
             this.Inventory,
-            () => this.RetainerAutoScan.IsRunning || this.BatchDisposal.IsRunning);
-        this.RetainerAutoScan.IsOtherTaskRunning = () => this.BatchDisposal.IsRunning || this.StackMerge.IsRunning;
+            () => this.RetainerAutoScan.IsRunning
+                || this.BatchDisposal.IsRunning
+                || (this.RetainerOrganization?.IsRunning ?? false));
+        this.RetainerOrganization = new RetainerOrganizationService(
+            framework,
+            gameGui,
+            condition,
+            clientState,
+            playerState,
+            chatGui,
+            log,
+            this.Inventory,
+            () => this.RetainerAutoScan.IsRunning
+                || this.BatchDisposal.IsRunning
+                || this.StackMerge.IsRunning);
+        this.RetainerAutoScan.IsOtherTaskRunning = () =>
+            this.BatchDisposal.IsRunning
+            || this.StackMerge.IsRunning
+            || this.RetainerOrganization.IsRunning;
 
         this.mainWindow = new MainWindow(this);
         this.windowSystem.AddWindow(this.mainWindow);
@@ -111,6 +131,8 @@ public sealed class Plugin : IDalamudPlugin
 
     public ManualOverrideStore ManualOverrides { get; }
 
+    public RetainerOrganizationStore OrganizationRules { get; }
+
     public InventoryScanService Inventory { get; }
 
     public ItemKnowledgeService Knowledge { get; }
@@ -120,6 +142,8 @@ public sealed class Plugin : IDalamudPlugin
     public BatchDisposalService BatchDisposal { get; }
 
     public StackMergeService StackMerge { get; }
+
+    public RetainerOrganizationService RetainerOrganization { get; }
 
     public ITextureProvider TextureProvider { get; }
 
@@ -134,6 +158,7 @@ public sealed class Plugin : IDalamudPlugin
     {
         this.Configuration.ApplyPolicy(this.Policy);
         this.Configuration.ApplyManualOverrides(this.ManualOverrides);
+        this.Configuration.ApplyOrganizationRules(this.OrganizationRules);
         this.pluginInterface.SavePluginConfig(this.Configuration);
     }
 
@@ -151,6 +176,7 @@ public sealed class Plugin : IDalamudPlugin
         this.pluginInterface.UiBuilder.OpenConfigUi -= this.OpenMainWindow;
         this.pluginInterface.UiBuilder.OpenMainUi -= this.OpenMainWindow;
         this.windowSystem.RemoveAllWindows();
+        this.RetainerOrganization.Dispose();
         this.StackMerge.Dispose();
         this.BatchDisposal.Dispose();
         this.RetainerAutoScan.Dispose();

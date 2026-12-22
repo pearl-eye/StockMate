@@ -1031,8 +1031,9 @@ internal sealed class FeaturesView
         var autoScan = this.plugin.RetainerAutoScan;
         var disposal = this.plugin.BatchDisposal;
         var stackMerge = this.plugin.StackMerge;
+        var orgExec = this.plugin.RetainerOrganization;
 
-        ImGui.TextWrapped("本页用于监控正在运行的自动全量扫描雇员、分散堆叠合并与跨雇员批量卖店/丢弃任务，并提供随时中止入口与跳过项明细。");
+        ImGui.TextWrapped("本页用于监控正在运行的自动全量扫描雇员、分仓归位整理、分散堆叠合并与跨雇员批量卖店/丢弃任务，并提供随时中止入口与跳过项明细。");
         ImGui.Separator();
         ImGui.Spacing();
 
@@ -1068,6 +1069,20 @@ internal sealed class FeaturesView
                 stackMerge.Stop();
             }
         }
+        else if (orgExec.IsRunning)
+        {
+            UiFormat.DrawColoredText(UiFormat.ColorGold, $"当前运行任务：雇员分仓整理（{orgExec.ModeDisplayName}）");
+            ImGui.TextWrapped($"当前步骤：{orgExec.CurrentStepDescription}");
+            ImGui.ProgressBar(
+                orgExec.Progress,
+                new Vector2(-1f, 20f),
+                $"已完成 {orgExec.CompletedMoves} 次移动（叠加省格 {orgExec.StackedSaves} 次）");
+
+            if (ImGui.Button("立即停止当前分仓整理任务"u8))
+            {
+                orgExec.Stop();
+            }
+        }
         else if (autoScan.IsRunning)
         {
             UiFormat.DrawColoredText(UiFormat.ColorAccent, "当前运行任务：传唤铃全量扫描全部雇员");
@@ -1086,8 +1101,28 @@ internal sealed class FeaturesView
         {
             UiFormat.DrawColoredText(UiFormat.ColorMuted, "当前任务状态：空闲（无正在执行的自动化任务）");
             ImGui.TextWrapped($"最近扫描：{autoScan.LastSummaryMessage}");
+            ImGui.TextWrapped($"最近分仓：{orgExec.LastSummaryMessage}");
             ImGui.TextWrapped($"最近合并：{stackMerge.LastSummaryMessage}");
             ImGui.TextWrapped($"最近处置：{disposal.LastSummaryMessage}");
+        }
+
+        if (orgExec.SkippedDetails.Count > 0)
+        {
+            ImGui.Spacing();
+            ImGui.Separator();
+            UiFormat.DrawColoredText(UiFormat.ColorGold, $"最近一次分仓整理提示 / 跳过明细（{orgExec.SkippedDetails.Count} 项）");
+            var orgSkipHeight = MathF.Min(100f, (orgExec.SkippedDetails.Count * 20f) + 14f);
+            if (ImGui.BeginChild("StockMateOrgSkippedDetails"u8, new Vector2(0f, orgSkipHeight), true, ImGuiWindowFlags.None))
+            {
+                foreach (var detail in orgExec.SkippedDetails)
+                {
+                    ImGui.Bullet();
+                    ImGui.SameLine();
+                    ImGui.TextWrapped(detail);
+                }
+            }
+
+            ImGui.EndChild();
         }
 
         if (stackMerge.SkippedDetails.Count > 0)
@@ -1134,12 +1169,21 @@ internal sealed class FeaturesView
         ImGui.Spacing();
 
         var logHeight = MathF.Max(140f, ImGui.GetContentRegionAvail().Y);
-        if (ImGui.BeginTable("StockMateTaskLogsTableV2"u8, 3, ImGuiTableFlags.BordersInnerV | ImGuiTableFlags.Resizable | ImGuiTableFlags.SizingStretchSame))
+        if (ImGui.BeginTable("StockMateTaskLogsTableV3"u8, 4, ImGuiTableFlags.BordersInnerV | ImGuiTableFlags.Resizable | ImGuiTableFlags.SizingStretchSame))
         {
+            ImGui.TableSetupColumn("分仓整理记录"u8, ImGuiTableColumnFlags.WidthStretch);
             ImGui.TableSetupColumn("分散堆叠合并记录"u8, ImGuiTableColumnFlags.WidthStretch);
             ImGui.TableSetupColumn("批量卖店 / 丢弃记录"u8, ImGuiTableColumnFlags.WidthStretch);
             ImGui.TableSetupColumn("雇员自动扫描记录"u8, ImGuiTableColumnFlags.WidthStretch);
             ImGui.TableHeadersRow();
+
+            ImGui.TableNextColumn();
+            if (ImGui.BeginChild("StockMateOrgLogs"u8, new Vector2(0f, logHeight), false, ImGuiWindowFlags.None))
+            {
+                DrawLogList(orgExec.RecentLogs, "暂无分仓整理记录。");
+            }
+
+            ImGui.EndChild();
 
             ImGui.TableNextColumn();
             if (ImGui.BeginChild("StockMateMergeLogs"u8, new Vector2(0f, logHeight), false, ImGuiWindowFlags.None))
