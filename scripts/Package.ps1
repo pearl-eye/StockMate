@@ -77,8 +77,8 @@ $expectedTag = "v$version"
 if ([string]::IsNullOrWhiteSpace($ReleaseTag)) {
     $ReleaseTag = $expectedTag
 }
-elseif ($ReleaseTag -cne $expectedTag) {
-    throw "ReleaseTag '$ReleaseTag' must match project Version tag '$expectedTag'."
+elseif ($ReleaseTag -cnotmatch ('^' + [regex]::Escape($expectedTag) + '(-r[1-9][0-9]*)?$')) {
+    throw "ReleaseTag '$ReleaseTag' must match '$expectedTag' with an optional revision such as '-r1'."
 }
 
 $files = @("$pluginName.dll", "$pluginName.json", "$pluginName.deps.json")
