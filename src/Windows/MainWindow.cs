@@ -18,10 +18,11 @@ internal enum NavPage
     Whitelist = 6,
     Organization = 7,
     Commands = 8,
+    AchievementArmoire = 9,
 }
 
 /// <summary>
-/// StockMate 主窗口：左侧导航栏（9 个一级页面）+ 右侧内容区。
+/// StockMate 主窗口：左侧导航栏（10 个一级页面）+ 右侧内容区。
 /// </summary>
 public sealed class MainWindow : Window
 {
@@ -43,6 +44,7 @@ public sealed class MainWindow : Window
     private readonly WhitelistView whitelistView;
     private readonly OrganizationView organizationView;
     private readonly CommandsView commandsView;
+    private readonly AchievementArmoireView achievementArmoireView;
 
     private NavPage activePage = NavPage.Intro;
 
@@ -63,6 +65,7 @@ public sealed class MainWindow : Window
         this.whitelistView = new WhitelistView(plugin, this.usageModal, this.manualNoteModal);
         this.organizationView = new OrganizationView(plugin);
         this.commandsView = new CommandsView();
+        this.achievementArmoireView = new AchievementArmoireView(plugin);
 
         this.Size = new Vector2(1060f, 680f);
         this.SizeCondition = ImGuiCond.FirstUseEver;
@@ -108,6 +111,10 @@ public sealed class MainWindow : Window
             this.DrawNavButton(NavPage.Features, "功能", 0);
             this.DrawNavButton(NavPage.Whitelist, "白名单", this.plugin.ManualOverrides.Count);
             this.DrawNavButton(NavPage.Organization, "分仓整理", 0);
+            this.DrawNavButton(
+                NavPage.AchievementArmoire,
+                "成就收藏柜",
+                this.plugin.AchievementArmoire.GetReport().ActionableCount);
             this.DrawNavButton(NavPage.Commands, "指令", 0);
 
             // 底部简要角色与任务状态
@@ -289,6 +296,10 @@ public sealed class MainWindow : Window
 
                 case NavPage.Organization:
                     this.organizationView.Draw();
+                    break;
+
+                case NavPage.AchievementArmoire:
+                    this.achievementArmoireView.Draw();
                     break;
 
                 case NavPage.Commands:

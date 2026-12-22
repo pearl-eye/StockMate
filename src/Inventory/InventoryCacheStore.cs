@@ -39,6 +39,8 @@ public sealed class InventoryCacheStore
             foreach (var snapshot in cache.Characters.Values)
             {
                 snapshot.Containers ??= [];
+                snapshot.ArmoireCabinetRowIds ??= [];
+                snapshot.GlamourDresserItemIds ??= [];
                 foreach (var container in snapshot.Containers)
                 {
                     container.Items ??= [];

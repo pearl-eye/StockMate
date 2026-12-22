@@ -2,6 +2,7 @@ using Dalamud.Game.Command;
 using Dalamud.Interface.Windowing;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
+using StockMate.Achievements;
 using StockMate.Automation;
 using StockMate.Inventory;
 using StockMate.Knowledge;
@@ -60,6 +61,11 @@ public sealed class Plugin : IDalamudPlugin
             gameGui,
             log,
             store);
+        this.AchievementArmoire = new AchievementArmoireService(
+            dataManager,
+            gameInventory,
+            log,
+            this.Inventory);
         this.RetainerAutoScan = new RetainerAutoScanService(
             framework,
             gameGui,
@@ -136,6 +142,8 @@ public sealed class Plugin : IDalamudPlugin
     public InventoryScanService Inventory { get; }
 
     public ItemKnowledgeService Knowledge { get; }
+
+    public AchievementArmoireService AchievementArmoire { get; }
 
     public RetainerAutoScanService RetainerAutoScan { get; }
 
