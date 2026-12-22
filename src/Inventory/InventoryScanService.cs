@@ -9,6 +9,8 @@ using FFXIVClientStructs.FFXIV.Client.Game;
 using FFXIVClientStructs.FFXIV.Client.UI.Misc;
 using Lumina.Excel;
 using Lumina.Excel.Sheets;
+using CsUIState = FFXIVClientStructs.FFXIV.Client.Game.UI.UIState;
+using ExcelCabinet = Lumina.Excel.Sheets.Cabinet;
 
 namespace StockMate.Inventory;
 
@@ -22,6 +24,8 @@ public sealed class InventoryScanService : IDisposable
     private const double InventoryRetrySeconds = 0.5d;
     private const double RetainerCheckIntervalSeconds = 0.5d;
     private const double RetainerFallbackGraceSeconds = 2.0d;
+    private const double WardrobeCheckIntervalSeconds = 1.0d;
+    private const double WardrobeTimestampRefreshSeconds = 120.0d;
     private const double SaveDebounceSeconds = 1.5d;
 
     private static readonly GameInventoryType[] PlayerBagTypes =
@@ -67,6 +71,7 @@ public sealed class InventoryScanService : IDisposable
     private readonly Dictionary<uint, ItemMetadata> itemMetadataCache = [];
 
     private ExcelSheet<Item>? itemSheet;
+    private uint[]? allCabinetRowIds;
     private string? activeCharacterKey;
     private CharacterInventorySnapshot? currentSnapshot;
     private ulong activeRetainerId;
@@ -83,6 +88,7 @@ public sealed class InventoryScanService : IDisposable
     private DateTime lastInventoryChangeUtc = DateTime.MinValue;
     private DateTime lastInventoryAttemptUtc = DateTime.MinValue;
     private DateTime lastRetainerCheckUtc = DateTime.MinValue;
+    private DateTime lastWardrobeCheckUtc = DateTime.MinValue;
     private DateTime lastDirtyUtc = DateTime.MinValue;
 
     public InventoryScanService(
@@ -114,6 +120,9 @@ public sealed class InventoryScanService : IDisposable
     public DateTime SessionStartedAtUtc { get; }
 
     public CharacterInventorySnapshot? CurrentSnapshot => this.currentSnapshot;
+
+    /// <summary>当前角色的匿名角色键（ContentId 哈希），未登录时为 null。</summary>
+    public string? ActiveCharacterKey => this.activeCharacterKey;
 
     public long SnapshotRevision { get; private set; } = 1;
 
@@ -461,7 +470,8 @@ public sealed class InventoryScanService : IDisposable
     }
 
     /// <summary>
-    /// 立即重试当前角色背包、陆行鸟包；若雇员窗口打开且仓库页已加载，也一并刷新。
+    /// 立即重试当前角色背包、陆行鸟包；若雇员窗口打开且仓库页已加载，也一并刷新；
+    /// 若收藏柜或投影台当前已在内存中加载，也会立刻同步到本地持久化缓存。
     /// </summary>
     public void RequestImmediateRefresh()
     {
@@ -471,6 +481,86 @@ public sealed class InventoryScanService : IDisposable
         this.lastInventoryChangeUtc = DateTime.UtcNow.AddSeconds(-1d);
         this.lastInventoryAttemptUtc = DateTime.MinValue;
         this.lastRetainerCheckUtc = DateTime.MinValue;
+        this.lastWardrobeCheckUtc = DateTime.MinValue;
+        this.TrySyncArmoireAndGlamourDresser(DateTime.UtcNow, forceTimestampUpdate: true);
+    }
+
+    /// <summary>
+    /// 若当前内存中收藏柜（爱藏品柜）或投影台已加载，将其内容同步并持久化到当前角色快照中。
+    /// </summary>
+    public unsafe void TrySyncArmoireAndGlamourDresser(DateTime nowUtc, bool forceTimestampUpdate = false)
+    {
+        var snapshot = this.currentSnapshot;
+        if (snapshot is null || !this.IsLoggedIn)
+        {
+            return;
+        }
+
+        var uiState = CsUIState.Instance();
+        if (uiState is not null && uiState->Cabinet.IsCabinetLoaded())
+        {
+            var cabinetRowIds = this.EnsureCabinetRowIds();
+            if (cabinetRowIds.Length > 0)
+            {
+                var unlocked = new List<uint>();
+                for (var i = 0; i < cabinetRowIds.Length; i++)
+                {
+                    var rowId = cabinetRowIds[i];
+                    if (uiState->Cabinet.IsItemInCabinet(rowId))
+                    {
+                        unlocked.Add(rowId);
+                    }
+                }
+
+                var changed = snapshot.ArmoireScannedAtUtc == default
+                    || !snapshot.ArmoireCabinetRowIds.SequenceEqual(unlocked);
+                var timestampStale = forceTimestampUpdate
+                    || (nowUtc - snapshot.ArmoireScannedAtUtc).TotalSeconds >= WardrobeTimestampRefreshSeconds;
+                if (changed || timestampStale)
+                {
+                    snapshot.ArmoireCabinetRowIds = unlocked;
+                    snapshot.ArmoireScannedAtUtc = nowUtc;
+                    snapshot.UpdatedAtUtc = nowUtc;
+                    this.MarkDirty(nowUtc);
+                }
+            }
+        }
+
+        var mirage = MirageManager.Instance();
+        if (mirage is not null && mirage->PrismBoxLoaded)
+        {
+            var uniqueItems = new HashSet<uint>();
+            var prismBoxItemIds = mirage->PrismBoxItemIds;
+            for (var i = 0; i < prismBoxItemIds.Length; i++)
+            {
+                var rawId = prismBoxItemIds[i];
+                if (rawId == 0)
+                {
+                    continue;
+                }
+
+                var baseId = rawId >= 1_000_000u ? rawId % 1_000_000u : rawId;
+                if (baseId != 0)
+                {
+                    uniqueItems.Add(baseId);
+                }
+            }
+
+            var sortedItems = uniqueItems.ToList();
+            sortedItems.Sort();
+
+            var changed = snapshot.GlamourDresserScannedAtUtc == default
+                || !snapshot.GlamourDresserItemIds.SequenceEqual(sortedItems);
+            var timestampStale = forceTimestampUpdate
+                || (nowUtc - snapshot.GlamourDresserScannedAtUtc).TotalSeconds >= WardrobeTimestampRefreshSeconds;
+            if (changed || timestampStale)
+            {
+                snapshot.GlamourDresserItemIds = sortedItems;
+                snapshot.GlamourDresserScannedAtUtc = nowUtc;
+                snapshot.UpdatedAtUtc = nowUtc;
+                this.MarkDirty(nowUtc);
+            }
+        }
     }
 
     public void Dispose()
@@ -562,6 +652,12 @@ public sealed class InventoryScanService : IDisposable
             this.CheckRetainer(now);
         }
 
+        if ((now - this.lastWardrobeCheckUtc).TotalSeconds >= WardrobeCheckIntervalSeconds)
+        {
+            this.lastWardrobeCheckUtc = now;
+            this.TrySyncArmoireAndGlamourDresser(now);
+        }
+
         this.FlushSaveIfDue(now);
     }
 
@@ -596,6 +692,7 @@ public sealed class InventoryScanService : IDisposable
         this.retainerRefreshRequested = true;
         this.lastInventoryAttemptUtc = DateTime.MinValue;
         this.lastRetainerCheckUtc = DateTime.MinValue;
+        this.lastWardrobeCheckUtc = DateTime.MinValue;
 
         this.log.Debug($"[StockMate] 当前库存角色：{characterName}");
     }
@@ -862,6 +959,41 @@ public sealed class InventoryScanService : IDisposable
         }
 
         return true;
+    }
+
+    private uint[] EnsureCabinetRowIds()
+    {
+        if (this.allCabinetRowIds is not null)
+        {
+            return this.allCabinetRowIds;
+        }
+
+        try
+        {
+            var sheet = this.dataManager.GetExcelSheet<ExcelCabinet>();
+            if (sheet is null)
+            {
+                return [];
+            }
+
+            var list = new List<uint>();
+            foreach (var row in sheet)
+            {
+                if (row.RowId != 0 && row.Item.RowId != 0)
+                {
+                    list.Add(row.RowId);
+                }
+            }
+
+            list.Sort();
+            this.allCabinetRowIds = list.ToArray();
+            return this.allCabinetRowIds;
+        }
+        catch (Exception ex)
+        {
+            this.log.Debug(ex, "[StockMate] 读取 Cabinet 表行号失败。");
+            return [];
+        }
     }
 
     private string ResolveItemName(uint itemId) => this.GetItemMetadata(itemId).Name;
