@@ -16,11 +16,12 @@ internal enum NavPage
     PremiumSaddleBag = 4,
     Features = 5,
     Whitelist = 6,
-    Commands = 7,
+    Organization = 7,
+    Commands = 8,
 }
 
 /// <summary>
-/// StockMate 主窗口：左侧导航栏（8 个一级页面）+ 右侧内容区。
+/// StockMate 主窗口：左侧导航栏（9 个一级页面）+ 右侧内容区。
 /// </summary>
 public sealed class MainWindow : Window
 {
@@ -40,6 +41,7 @@ public sealed class MainWindow : Window
     private readonly InventoryView premiumSaddleBagView;
     private readonly FeaturesView featuresView;
     private readonly WhitelistView whitelistView;
+    private readonly OrganizationView organizationView;
     private readonly CommandsView commandsView;
 
     private NavPage activePage = NavPage.Intro;
@@ -59,6 +61,7 @@ public sealed class MainWindow : Window
         this.premiumSaddleBagView = new InventoryView(plugin, InventoryScope.PremiumSaddleBag, this.confirmModal, this.usageModal, this.manualNoteModal);
         this.featuresView = new FeaturesView(plugin);
         this.whitelistView = new WhitelistView(plugin, this.usageModal, this.manualNoteModal);
+        this.organizationView = new OrganizationView(plugin);
         this.commandsView = new CommandsView();
 
         this.Size = new Vector2(1060f, 680f);
@@ -104,13 +107,15 @@ public sealed class MainWindow : Window
             ImGui.Dummy(new Vector2(0f, 2f));
             this.DrawNavButton(NavPage.Features, "功能", 0);
             this.DrawNavButton(NavPage.Whitelist, "白名单", this.plugin.ManualOverrides.Count);
+            this.DrawNavButton(NavPage.Organization, "分仓整理", 0);
             this.DrawNavButton(NavPage.Commands, "指令", 0);
 
             // 底部简要角色与任务状态
             var autoScan = this.plugin.RetainerAutoScan;
             var disposal = this.plugin.BatchDisposal;
             var stackMerge = this.plugin.StackMerge;
-            var anyRunning = autoScan.IsRunning || disposal.IsRunning || stackMerge.IsRunning;
+            var orgExec = this.plugin.RetainerOrganization;
+            var anyRunning = autoScan.IsRunning || disposal.IsRunning || stackMerge.IsRunning || orgExec.IsRunning;
             var footerHeight = anyRunning ? 104f : 76f;
             var remainingY = ImGui.GetContentRegionAvail().Y - footerHeight;
             if (remainingY > 0f)
@@ -161,6 +166,16 @@ public sealed class MainWindow : Window
                 if (ImGui.Button("停止合并###SidebarStopMerge"u8, new Vector2(-1f, 0f)))
                 {
                     stackMerge.Stop();
+                }
+            }
+            else if (orgExec.IsRunning)
+            {
+                UiFormat.DrawColoredText(
+                    UiFormat.ColorGold,
+                    $"分仓整理：已移 {orgExec.CompletedMoves} 次");
+                if (ImGui.Button("停止整理###SidebarStopOrg"u8, new Vector2(-1f, 0f)))
+                {
+                    orgExec.Stop();
                 }
             }
             else if (autoScan.IsRunning)
@@ -270,6 +285,10 @@ public sealed class MainWindow : Window
 
                 case NavPage.Whitelist:
                     this.whitelistView.Draw();
+                    break;
+
+                case NavPage.Organization:
+                    this.organizationView.Draw();
                     break;
 
                 case NavPage.Commands:

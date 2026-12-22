@@ -19,6 +19,8 @@ public sealed class Configuration : IPluginConfiguration
 
     public List<ManualItemOverrideEntry> ManualOverrides { get; set; } = [];
 
+    public Dictionary<string, List<RetainerOrganizationRule>> OrganizationRulesByCharacter { get; set; } = new(StringComparer.Ordinal);
+
     /// <summary>
     /// 修正手工修改或旧版本配置造成的缺失、重复与非法数值。
     /// 若老用户自定义过旧版本策略，新增来源进入待配置状态，不静默修改其已有规则。
@@ -28,11 +30,14 @@ public sealed class Configuration : IPluginConfiguration
         this.Rules = RulePolicy.NormalizeRules(this.Rules, this.RulePolicyVersion);
         this.RulePolicyVersion = RulePolicy.CurrentVersion;
         this.ManualOverrides = ManualOverrideStore.NormalizeEntries(this.ManualOverrides);
+        this.OrganizationRulesByCharacter = RetainerOrganizationStore.NormalizeDictionary(this.OrganizationRulesByCharacter);
     }
 
     public RulePolicy CreatePolicy() => new(this.Rules, this.RulePolicyVersion);
 
     public ManualOverrideStore CreateManualOverrides() => new(this.ManualOverrides);
+
+    public RetainerOrganizationStore CreateOrganizationStore() => new(this.OrganizationRulesByCharacter);
 
     public void ApplyPolicy(RulePolicy policy)
     {
@@ -45,6 +50,12 @@ public sealed class Configuration : IPluginConfiguration
     {
         ArgumentNullException.ThrowIfNull(store);
         this.ManualOverrides = store.ExportList();
+    }
+
+    public void ApplyOrganizationRules(RetainerOrganizationStore store)
+    {
+        ArgumentNullException.ThrowIfNull(store);
+        this.OrganizationRulesByCharacter = store.ExportDictionary();
     }
 
     public void ResetRulePolicyToDefaults()
