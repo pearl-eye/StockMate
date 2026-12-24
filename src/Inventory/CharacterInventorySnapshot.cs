@@ -27,4 +27,20 @@ public sealed class CharacterInventorySnapshot
 
     /// <summary>已缓存的投影台物品基础 ID 列表（已去除 HQ 偏移，升序去重）。</summary>
     public List<uint> GlamourDresserItemIds { get; set; } = [];
+
+    /// <summary>各雇员装备栏快照（键为匿名 RetainerKey，不保存原始 RetainerId）。</summary>
+    public Dictionary<string, RetainerEquippedSnapshot> RetainerEquippedByKey { get; set; } = new(StringComparer.Ordinal);
+}
+
+/// <summary>
+/// 单个雇员当前装备栏（RetainerEquippedItems）的持久化快照，用于成就奖励持有位置判定。
+/// </summary>
+public sealed class RetainerEquippedSnapshot
+{
+    public string RetainerName { get; set; } = string.Empty;
+
+    public DateTime ScannedAtUtc { get; set; }
+
+    /// <summary>雇员当前已穿戴装备的基础物品 ID 列表（升序去重）。</summary>
+    public List<uint> ItemIds { get; set; } = [];
 }
