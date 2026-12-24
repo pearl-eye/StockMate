@@ -53,6 +53,39 @@ internal sealed class WhitelistView
     private string? toastMessage;
     private long toastTick;
 
+    // 1 级缓存：随白名单/规则/知识索引版本变更才重建全量行
+    private long cachedOverrideRev = -1;
+    private int cachedPolicyRev = -1;
+    private long cachedKnowledgeRev = -1;
+    private long cachedAllRowsVersion;
+    private List<WhitelistRow> cachedAllRows = [];
+
+    // 2 级缓存：随筛选与排序签名变更才重算可见行
+    private long selectionRevision;
+    private bool hasVisibleCache;
+    private WhitelistFilterSignature cachedFilterSig;
+    private List<WhitelistRow> cachedVisibleRows = [];
+
+    // 库存持有量映射缓存：随快照版本刷新
+    private string? cachedOwnedCharKey;
+    private long cachedOwnedSnapshotRev = -1;
+    private IReadOnlyDictionary<uint, int> cachedOwnedMap = new Dictionary<uint, int>();
+
+    private readonly record struct WhitelistFilterSignature(
+        long AllRowsVersion,
+        string SearchText,
+        ManualMarkFilter MarkFilter,
+        VerdictFilter AutoVerdictFilter,
+        int SourceFilterCode,
+        int ExpansionsMask,
+        string UsageLevelMinText,
+        string UsageLevelMaxText,
+        RecipeFeatureFilter RecipeFeatureFilter,
+        WhitelistSortField SortField,
+        bool SortDescending,
+        bool OnlySelected,
+        long SelectionRevision);
+
     public WhitelistView(Plugin plugin, UsageDetailModal usageModal, ManualOverrideNoteModal manualNoteModal)
     {
         this.plugin = plugin;
@@ -83,6 +116,13 @@ internal sealed class WhitelistView
         UiFormat.DrawColoredText(
             UiFormat.ColorMuted,
             $"共 {store.Count} 种物品  |  永久保护 {store.ProtectedCount} 种  |  人工结论覆盖 {store.VerdictOverrideCount} 种");
+        if (!this.plugin.Knowledge.IsReady)
+        {
+            UiFormat.DrawColoredText(
+                UiFormat.ColorWarning,
+                "材料知识索引正在后台加载，完成后将自动刷新自动结论与用途…");
+        }
+
         ImGui.Spacing();
 
         if (!ImGui.BeginTabBar("StockMateWhitelistSubTabs"u8, ImGuiTabBarFlags.None))
@@ -122,16 +162,15 @@ internal sealed class WhitelistView
 
     private void DrawExistingWhitelistTab(ManualOverrideStore store)
     {
-        var allRows = this.BuildRows(store);
-        this.PruneSelection(allRows);
+        this.EnsureRowsCache(store);
 
         this.DrawFilterAndSortBar();
-        var visibleRows = this.ApplyFilterAndSort(allRows);
+        var visibleRows = this.GetVisibleRows();
 
-        this.DrawSelectionAndActionBar(store, allRows, visibleRows);
+        this.DrawSelectionAndActionBar(store, this.cachedAllRows, visibleRows);
         ImGui.Separator();
 
-        if (allRows.Count == 0)
+        if (this.cachedAllRows.Count == 0)
         {
             ImGui.TextWrapped(
                 "当前白名单为空。你可以切换到上方「版本装备 / 爆发药预设」一键导入目标装备与爆发药的全部递归材料，或在「全物品搜索添加」中检索任意食物与材料提前锁定。");
@@ -161,6 +200,84 @@ internal sealed class WhitelistView
         }
 
         this.DrawWhitelistTable(store, visibleRows);
+    }
+
+    private void EnsureRowsCache(ManualOverrideStore store)
+    {
+        var overrideRev = store.Revision;
+        var policyRev = this.plugin.Policy.Revision;
+        var knowledgeRev = this.plugin.Knowledge.IndexRevision;
+
+        if (this.cachedOverrideRev == overrideRev
+            && this.cachedPolicyRev == policyRev
+            && this.cachedKnowledgeRev == knowledgeRev)
+        {
+            return;
+        }
+
+        this.cachedAllRows = this.BuildRows(store);
+        this.cachedOverrideRev = overrideRev;
+        this.cachedPolicyRev = policyRev;
+        this.cachedKnowledgeRev = knowledgeRev;
+        this.cachedAllRowsVersion++;
+        this.hasVisibleCache = false;
+        this.PruneSelection(this.cachedAllRows);
+    }
+
+    private List<WhitelistRow> GetVisibleRows()
+    {
+        var signature = new WhitelistFilterSignature(
+            this.cachedAllRowsVersion,
+            this.searchText,
+            this.markFilter,
+            this.autoVerdictFilter,
+            this.sourceFilterCode,
+            ComputeExpansionsMask(this.selectedExpansions),
+            this.usageLevelMinText,
+            this.usageLevelMaxText,
+            this.recipeFeatureFilter,
+            this.sortField,
+            this.sortDescending,
+            this.onlySelected,
+            this.onlySelected ? this.selectionRevision : 0L);
+
+        if (this.hasVisibleCache && this.cachedFilterSig.Equals(signature))
+        {
+            return this.cachedVisibleRows;
+        }
+
+        this.cachedVisibleRows = this.ApplyFilterAndSort(this.cachedAllRows);
+        this.cachedFilterSig = signature;
+        this.hasVisibleCache = true;
+        return this.cachedVisibleRows;
+    }
+
+    private IReadOnlyDictionary<uint, int> GetOwnedMapCached()
+    {
+        var inventory = this.plugin.Inventory;
+        var charKey = inventory.CurrentSnapshot?.CharacterKey;
+        var snapRev = inventory.SnapshotRevision;
+        if (string.Equals(this.cachedOwnedCharKey, charKey, StringComparison.Ordinal)
+            && this.cachedOwnedSnapshotRev == snapRev)
+        {
+            return this.cachedOwnedMap;
+        }
+
+        this.cachedOwnedMap = inventory.GetOwnedQuantityByItem();
+        this.cachedOwnedCharKey = charKey;
+        this.cachedOwnedSnapshotRev = snapRev;
+        return this.cachedOwnedMap;
+    }
+
+    private static int ComputeExpansionsMask(HashSet<UsageExpansionBand> bands)
+    {
+        var mask = 0;
+        foreach (var band in bands)
+        {
+            mask |= 1 << (int)band;
+        }
+
+        return mask;
     }
 
     private void DrawFilterAndSortBar()
@@ -396,28 +513,43 @@ internal sealed class WhitelistView
         // 第 4 行：勾选工具
         if (ImGui.SmallButton("全选当前##wlSelAll"u8))
         {
+            var changed = false;
             foreach (var row in visibleRows)
             {
-                this.selectedItemIds.Add(row.Entry.ItemId);
+                changed |= this.selectedItemIds.Add(row.Entry.ItemId);
+            }
+
+            if (changed)
+            {
+                this.selectionRevision++;
             }
         }
 
         ImGui.SameLine();
         if (ImGui.SmallButton("反选##wlSelInv"u8))
         {
-            foreach (var row in visibleRows)
+            if (visibleRows.Count > 0)
             {
-                if (!this.selectedItemIds.Add(row.Entry.ItemId))
+                foreach (var row in visibleRows)
                 {
-                    this.selectedItemIds.Remove(row.Entry.ItemId);
+                    if (!this.selectedItemIds.Add(row.Entry.ItemId))
+                    {
+                        this.selectedItemIds.Remove(row.Entry.ItemId);
+                    }
                 }
+
+                this.selectionRevision++;
             }
         }
 
         ImGui.SameLine();
         if (ImGui.SmallButton("清空勾选##wlSelClr"u8))
         {
-            this.selectedItemIds.Clear();
+            if (this.selectedItemIds.Count > 0)
+            {
+                this.selectedItemIds.Clear();
+                this.selectionRevision++;
+            }
         }
 
         ImGui.SameLine(0f, 14f);
@@ -439,6 +571,7 @@ internal sealed class WhitelistView
             }
 
             this.selectedItemIds.Clear();
+            this.selectionRevision++;
             this.ShowToast($"已将 {removed} 种物品彻底移出白名单与人工覆盖。");
         }
 
@@ -458,6 +591,7 @@ internal sealed class WhitelistView
             }
 
             this.selectedItemIds.Clear();
+            this.selectionRevision++;
             this.ShowToast(unlocked > 0
                 ? $"已取消 {unlocked} 种物品的永久保护锁（保留其备注或人工结论）。"
                 : "选中项中没有开启永久保护的条目。");
@@ -533,159 +667,178 @@ internal sealed class WhitelistView
         ImGui.TableHeadersRow();
 
         var configChanged = false;
-        var ownedMap = this.plugin.Inventory.GetOwnedQuantityByItem();
-        foreach (var row in rows)
+        var ownedMap = this.GetOwnedMapCached();
+        var clipper = ImGui.ImGuiListClipper();
+        try
         {
-            var entry = row.Entry;
-            ImGui.TableNextRow();
-            ImGui.PushID((int)entry.ItemId);
-
-            // 1. 复选框
-            ImGui.TableNextColumn();
-            var isSelected = this.selectedItemIds.Contains(entry.ItemId);
-            if (ImGui.Checkbox("##wlChk"u8, ref isSelected))
+            clipper.Begin(rows.Count);
+            while (clipper.Step())
             {
-                if (isSelected)
+                for (var i = clipper.DisplayStart; i < clipper.DisplayEnd; i++)
                 {
-                    this.selectedItemIds.Add(entry.ItemId);
+                    var row = rows[i];
+                    var entry = row.Entry;
+                    ImGui.TableNextRow();
+                    ImGui.PushID((int)entry.ItemId);
+
+                    // 1. 复选框
+                    ImGui.TableNextColumn();
+                    var isSelected = this.selectedItemIds.Contains(entry.ItemId);
+                    if (ImGui.Checkbox("##wlChk"u8, ref isSelected))
+                    {
+                        if (isSelected)
+                        {
+                            this.selectedItemIds.Add(entry.ItemId);
+                        }
+                        else
+                        {
+                            this.selectedItemIds.Remove(entry.ItemId);
+                        }
+
+                        this.selectionRevision++;
+                    }
+
+                    // 2. 物品图标 + 名称
+                    ImGui.TableNextColumn();
+                    UiFormat.DrawGameIcon(this.plugin.TextureProvider, row.Meta.IconId, false, 18f);
+                    ImGui.SameLine(0f, 6f);
+                    ImGui.AlignTextToFramePadding();
+                    if (entry.IsProtected)
+                    {
+                        UiFormat.DrawColoredText(UiFormat.ColorGold, row.DisplayName);
+                    }
+                    else
+                    {
+                        ImGui.TextUnformatted(row.DisplayName);
+                    }
+
+                    if (ImGui.IsItemHovered())
+                    {
+                        var ownedText = ownedMap.TryGetValue(entry.ItemId, out var ownedQty) && ownedQty > 0
+                            ? $"持有 ×{ownedQty}"
+                            : "当前未持有（已提前锁定保护）";
+                        ImGui.SetTooltip($"{row.DisplayName}\n物品 ID：{entry.ItemId}\n当前库存：{ownedText}\n更新时间：{UiFormat.FormatLocalTime(entry.UpdatedAtUtc)}");
+                    }
+
+                    // 3. 永久保护开关
+                    ImGui.TableNextColumn();
+                    var isProt = entry.IsProtected;
+                    if (ImGui.Checkbox("##wlProt"u8, ref isProt))
+                    {
+                        if (store.SetProtected(entry.ItemId, isProt))
+                        {
+                            configChanged = true;
+                        }
+                    }
+
+                    // 4. 人工结论覆盖
+                    ImGui.TableNextColumn();
+                    ImGui.SetNextItemWidth(-1f);
+                    if (ImGui.BeginCombo("##wlOv"u8, ManualOverrideEvaluator.GetOverrideDisplayName(entry.VerdictOverride)))
+                    {
+                        if (ImGui.Selectable("沿用自动规则"u8, entry.VerdictOverride == ManualVerdictOverride.None))
+                        {
+                            configChanged |= store.SetVerdictOverride(entry.ItemId, ManualVerdictOverride.None);
+                        }
+
+                        ImGui.BeginDisabled(entry.IsProtected);
+                        if (ImGui.Selectable("强制可精简"u8, entry.VerdictOverride == ManualVerdictOverride.ForceLowDifficulty))
+                        {
+                            configChanged |= store.SetVerdictOverride(entry.ItemId, ManualVerdictOverride.ForceLowDifficulty);
+                        }
+
+                        if (entry.IsProtected && ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+                        {
+                            ImGui.SetTooltip("永久保护状态下不可设为“强制可精简”，请先取消保护。");
+                        }
+
+                        ImGui.EndDisabled();
+
+                        if (ImGui.Selectable("强制建议保留"u8, entry.VerdictOverride == ManualVerdictOverride.ForceHighDifficulty))
+                        {
+                            configChanged |= store.SetVerdictOverride(entry.ItemId, ManualVerdictOverride.ForceHighDifficulty);
+                        }
+
+                        ImGui.EndCombo();
+                    }
+
+                    // 5. 用途 / 版本（点击打开反查弹窗）
+                    ImGui.TableNextColumn();
+                    var usage = row.Profile.Usage;
+                    var usageLabel = usage.FormatCompactLabel();
+                    if (usage.HasUsage)
+                    {
+                        ImGui.PushStyleColor(ImGuiCol.Text, UiFormat.GetExpansionColor(usage.MaxExpansionBand));
+                        if (ImGui.Selectable($"{usageLabel}##wlUsage", false, ImGuiSelectableFlags.None))
+                        {
+                            this.usageModal.Open(entry.ItemId, row.Meta.IconId, false, row.DisplayName, usage);
+                        }
+
+                        ImGui.PopStyleColor();
+                    }
+                    else
+                    {
+                        UiFormat.DrawColoredText(UiFormat.ColorMuted, usageLabel);
+                    }
+
+                    if (ImGui.IsItemHovered())
+                    {
+                        ImGui.SetTooltip(row.UsageTooltip);
+                    }
+
+                    // 6. 自动规则对照
+                    ImGui.TableNextColumn();
+                    UiFormat.DrawColoredText(
+                        UiFormat.GetVerdictColor(row.AutoEvaluation.Verdict.Verdict),
+                        row.AutoCompactLabel);
+                    if (ImGui.IsItemHovered())
+                    {
+                        ImGui.SetTooltip(row.AutoTooltip);
+                    }
+
+                    // 7. 个人备注
+                    ImGui.TableNextColumn();
+                    if (string.IsNullOrWhiteSpace(entry.Note))
+                    {
+                        UiFormat.DrawColoredText(UiFormat.ColorMuted, "-");
+                    }
+                    else
+                    {
+                        ImGui.TextUnformatted(entry.Note);
+                        if (ImGui.IsItemHovered())
+                        {
+                            ImGui.SetTooltip(entry.Note);
+                        }
+                    }
+
+                    // 8. 操作
+                    ImGui.TableNextColumn();
+                    if (ImGui.SmallButton("编辑"u8))
+                    {
+                        this.manualNoteModal.Open(entry.ItemId, row.Meta.IconId, row.DisplayName);
+                    }
+
+                    ImGui.SameLine(0f, 6f);
+                    if (ImGui.SmallButton("移除"u8))
+                    {
+                        if (store.Clear(entry.ItemId))
+                        {
+                            if (this.selectedItemIds.Remove(entry.ItemId))
+                            {
+                                this.selectionRevision++;
+                            }
+
+                            configChanged = true;
+                        }
+                    }
+
+                    ImGui.PopID();
                 }
-                else
-                {
-                    this.selectedItemIds.Remove(entry.ItemId);
-                }
             }
-
-            // 2. 物品图标 + 名称
-            ImGui.TableNextColumn();
-            UiFormat.DrawGameIcon(this.plugin.TextureProvider, row.Meta.IconId, false, 18f);
-            ImGui.SameLine(0f, 6f);
-            ImGui.AlignTextToFramePadding();
-            if (entry.IsProtected)
-            {
-                UiFormat.DrawColoredText(UiFormat.ColorGold, row.DisplayName);
-            }
-            else
-            {
-                ImGui.TextUnformatted(row.DisplayName);
-            }
-
-            if (ImGui.IsItemHovered())
-            {
-                var ownedText = ownedMap.TryGetValue(entry.ItemId, out var ownedQty) && ownedQty > 0
-                    ? $"持有 ×{ownedQty}"
-                    : "当前未持有（已提前锁定保护）";
-                ImGui.SetTooltip($"{row.DisplayName}\n物品 ID：{entry.ItemId}\n当前库存：{ownedText}\n更新时间：{UiFormat.FormatLocalTime(entry.UpdatedAtUtc)}");
-            }
-
-            // 3. 永久保护开关
-            ImGui.TableNextColumn();
-            var isProt = entry.IsProtected;
-            if (ImGui.Checkbox("##wlProt"u8, ref isProt))
-            {
-                if (store.SetProtected(entry.ItemId, isProt))
-                {
-                    configChanged = true;
-                }
-            }
-
-            // 4. 人工结论覆盖
-            ImGui.TableNextColumn();
-            ImGui.SetNextItemWidth(-1f);
-            if (ImGui.BeginCombo("##wlOv"u8, ManualOverrideEvaluator.GetOverrideDisplayName(entry.VerdictOverride)))
-            {
-                if (ImGui.Selectable("沿用自动规则"u8, entry.VerdictOverride == ManualVerdictOverride.None))
-                {
-                    configChanged |= store.SetVerdictOverride(entry.ItemId, ManualVerdictOverride.None);
-                }
-
-                ImGui.BeginDisabled(entry.IsProtected);
-                if (ImGui.Selectable("强制可精简"u8, entry.VerdictOverride == ManualVerdictOverride.ForceLowDifficulty))
-                {
-                    configChanged |= store.SetVerdictOverride(entry.ItemId, ManualVerdictOverride.ForceLowDifficulty);
-                }
-
-                if (entry.IsProtected && ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
-                {
-                    ImGui.SetTooltip("永久保护状态下不可设为“强制可精简”，请先取消保护。");
-                }
-
-                ImGui.EndDisabled();
-
-                if (ImGui.Selectable("强制建议保留"u8, entry.VerdictOverride == ManualVerdictOverride.ForceHighDifficulty))
-                {
-                    configChanged |= store.SetVerdictOverride(entry.ItemId, ManualVerdictOverride.ForceHighDifficulty);
-                }
-
-                ImGui.EndCombo();
-            }
-
-            // 5. 用途 / 版本（点击打开反查弹窗）
-            ImGui.TableNextColumn();
-            var usage = row.Profile.Usage;
-            var usageLabel = usage.FormatCompactLabel();
-            if (usage.HasUsage)
-            {
-                ImGui.PushStyleColor(ImGuiCol.Text, UiFormat.GetExpansionColor(usage.MaxExpansionBand));
-                if (ImGui.Selectable($"{usageLabel}##wlUsage", false, ImGuiSelectableFlags.None))
-                {
-                    this.usageModal.Open(entry.ItemId, row.Meta.IconId, false, row.DisplayName, usage);
-                }
-
-                ImGui.PopStyleColor();
-            }
-            else
-            {
-                UiFormat.DrawColoredText(UiFormat.ColorMuted, usageLabel);
-            }
-
-            if (ImGui.IsItemHovered())
-            {
-                ImGui.SetTooltip(row.UsageTooltip);
-            }
-
-            // 6. 自动规则对照
-            ImGui.TableNextColumn();
-            UiFormat.DrawColoredText(
-                UiFormat.GetVerdictColor(row.AutoEvaluation.Verdict.Verdict),
-                row.AutoCompactLabel);
-            if (ImGui.IsItemHovered())
-            {
-                ImGui.SetTooltip(row.AutoTooltip);
-            }
-
-            // 7. 个人备注
-            ImGui.TableNextColumn();
-            if (string.IsNullOrWhiteSpace(entry.Note))
-            {
-                UiFormat.DrawColoredText(UiFormat.ColorMuted, "-");
-            }
-            else
-            {
-                ImGui.TextUnformatted(entry.Note);
-                if (ImGui.IsItemHovered())
-                {
-                    ImGui.SetTooltip(entry.Note);
-                }
-            }
-
-            // 8. 操作
-            ImGui.TableNextColumn();
-            if (ImGui.SmallButton("编辑"u8))
-            {
-                this.manualNoteModal.Open(entry.ItemId, row.Meta.IconId, row.DisplayName);
-            }
-
-            ImGui.SameLine(0f, 6f);
-            if (ImGui.SmallButton("移除"u8))
-            {
-                if (store.Clear(entry.ItemId))
-                {
-                    this.selectedItemIds.Remove(entry.ItemId);
-                    configChanged = true;
-                }
-            }
-
-            ImGui.PopID();
+        }
+        finally
+        {
+            clipper.Destroy();
         }
 
         ImGui.EndTable();
@@ -727,7 +880,12 @@ internal sealed class WhitelistView
                 this.plugin.SaveConfiguration();
             }
 
-            this.selectedItemIds.Clear();
+            if (this.selectedItemIds.Count > 0)
+            {
+                this.selectedItemIds.Clear();
+                this.selectionRevision++;
+            }
+
             this.ShowToast($"已清空全部 {unlocked} 项永久保护白名单（保留其余备注/人工结论）。");
             this.clearAllPopupOpen = false;
             ImGui.CloseCurrentPopup();
@@ -746,7 +904,11 @@ internal sealed class WhitelistView
                 this.plugin.SaveConfiguration();
             }
 
-            this.selectedItemIds.Clear();
+            if (this.selectedItemIds.Count > 0)
+            {
+                this.selectedItemIds.Clear();
+                this.selectionRevision++;
+            }
             this.ShowToast($"已清空全部 {cleared} 条白名单与人工覆盖记录。");
             this.clearAllPopupOpen = false;
             ImGui.CloseCurrentPopup();
@@ -991,8 +1153,13 @@ internal sealed class WhitelistView
             return;
         }
 
+        var before = this.selectedItemIds.Count;
         var validIds = allRows.Select(static r => r.Entry.ItemId).ToHashSet();
         this.selectedItemIds.IntersectWith(validIds);
+        if (this.selectedItemIds.Count != before)
+        {
+            this.selectionRevision++;
+        }
     }
 
     private void ShowToast(string message)
