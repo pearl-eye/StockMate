@@ -6,6 +6,7 @@ using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using StockMate.Automation;
 using StockMate.Inventory;
+using StockMate.Knowledge;
 using StockMate.Rules;
 
 namespace StockMate.Windows;
@@ -16,6 +17,7 @@ namespace StockMate.Windows;
 internal sealed class FeaturesView
 {
     private const string ResetPopupId = "确认恢复默认策略？###StockMateResetPopup";
+    private const string LowerQualityConfirmPopupId = "确认降低品质并合并？###StockMateLowerQualityConfirmModal";
 
     private static readonly Vector2 CardHandleSize = new(32f, 0f);
     private static readonly Vector2 WeightInputWidth = new(96f, 0f);
@@ -32,11 +34,32 @@ internal sealed class FeaturesView
     private bool auditOnlyCraftingMaterials = true;
     private int auditSortField; // 0=可省格数, 1=分布处数, 2=总数量, 3=名称
     private bool auditSortDescending = true;
-    private readonly HashSet<(uint ItemId, bool IsHq)> selectedMergeKeys = [];
-    private readonly Dictionary<(uint ItemId, bool IsHq), string> targetLocationOverrides = [];
+    private readonly HashSet<(uint ItemId, bool? IsHq)> selectedMergeKeys = [];
+    private readonly Dictionary<(uint ItemId, bool? IsHq), string> targetLocationOverrides = [];
     private bool mergeIncludePlayerBagPartials = true;
     private bool mergeOpenTargetAfterRetrieve = true;
+    private bool allowLowerQualityMerge;
+    private LowerQualityExpansionScope lowerQualityScope = LowerQualityExpansionScope.LegacyUpTo6x;
+    private bool requestLowerQualityConfirmPopup;
+    private bool lowerQualityConfirmPopupOpen;
+    private bool lowerQualityConfirmAcknowledged;
+    private StackMergeMode pendingMergeMode;
+    private bool pendingOpenTargetAfterRetrieve;
+    private List<StackMergeItemRequest> pendingMergeRequests = [];
+    private List<LowerQualityConfirmPreviewRow> pendingLowerPreviewRows = [];
     private string? lastMergeError;
+
+    private sealed record LowerQualityConfirmPreviewRow(
+        uint ItemId,
+        uint IconId,
+        string DisplayName,
+        UsageExpansionBand MaxExpansionBand,
+        int HqQuantity,
+        int HqSlotCount,
+        int NqQuantity,
+        int NqSlotCount,
+        int TotalSaveableSlots,
+        string TargetDisplayName);
 
     public FeaturesView(Plugin plugin)
     {
@@ -411,7 +434,7 @@ internal sealed class FeaturesView
         var snapshot = inventory.CurrentSnapshot;
 
         ImGui.TextWrapped(
-            "扫描当前角色已缓存的全部雇员仓库、玩家背包、陆行鸟包与高级陆行鸟包，精确找出可合并省格的分散堆叠与 NQ+HQ 双占格物品；勾选可合并条目后可一键跨雇员自动合并，或仅取回零散堆叠到背包并打开主存雇员交由你核对（纯安全移动，绝不丢弃、卖店或降质）。");
+            "扫描当前角色已缓存的全部雇员仓库、玩家背包、陆行鸟包与高级陆行鸟包，精确找出可合并省格的分散堆叠与 NQ+HQ 双占格物品；勾选可合并条目后可一键跨雇员自动合并，或仅取回零散堆叠到背包并打开主存雇员交由你核对（默认纯无损移动；老版本 NQ+HQ 双占格可按需开启下方带二次确认的「降低品质后合并」）。");
 
         if (snapshot is null)
         {
@@ -420,11 +443,27 @@ internal sealed class FeaturesView
             return;
         }
 
-        // 实时清理已合并/不再存在的勾选项与自定义目标
-        var validMergeKeys = report.MergeableGroups
-            .Where(static g => g.IsAutoMergeSupported && g.IsHq.HasValue)
-            .Select(static g => (g.ItemId, g.IsHq!.Value))
-            .ToHashSet();
+        // 实时清理已合并/不再存在或已不再符合降质资格的勾选项与自定义目标
+        var validMergeKeys = new HashSet<(uint ItemId, bool? IsHq)>();
+        foreach (var g in report.MergeableGroups)
+        {
+            if (g.IsAutoMergeSupported && g.IsHq.HasValue)
+            {
+                validMergeKeys.Add((g.ItemId, g.IsHq.Value));
+            }
+        }
+
+        if (this.allowLowerQualityMerge)
+        {
+            foreach (var g in report.MixedQualityGroups)
+            {
+                if (this.IsMixedGroupEligibleForLowerQuality(g, out _, out _))
+                {
+                    validMergeKeys.Add((g.ItemId, null));
+                }
+            }
+        }
+
         this.selectedMergeKeys.RemoveWhere(k => !validMergeKeys.Contains(k));
         foreach (var staleKey in this.targetLocationOverrides.Keys.Where(k => !validMergeKeys.Contains(k)).ToList())
         {
@@ -650,9 +689,45 @@ internal sealed class FeaturesView
             return cmp != 0 ? cmp : StringComparer.CurrentCulture.Compare(a.DisplayName, b.DisplayName);
         });
 
-        // 构造当前勾选的待合并请求列表
+        // 构造当前勾选的待合并请求列表（若同物品已选降质合并，则由降质合并统一处理其 NQ+HQ，避免重复条目）
         var selectedRequests = new List<StackMergeItemRequest>();
+        var selectedLowerPreviewRows = new List<LowerQualityConfirmPreviewRow>();
+        var selectedMixedItemIds = new HashSet<uint>();
         var selectedSaveSlots = 0;
+
+        if (this.allowLowerQualityMerge)
+        {
+            foreach (var group in report.MixedQualityGroups)
+            {
+                if (!this.selectedMergeKeys.Contains((group.ItemId, null)))
+                {
+                    continue;
+                }
+
+                if (!this.IsMixedGroupEligibleForLowerQuality(group, out var usage, out _))
+                {
+                    continue;
+                }
+
+                var req = this.BuildMergeRequest(group, lowerQualityToNq: true);
+                var totalSave = Math.Max(group.SaveableSlots, group.CurrentSlotCount - group.MinSlotsNeeded);
+                selectedRequests.Add(req);
+                selectedMixedItemIds.Add(group.ItemId);
+                selectedSaveSlots += totalSave;
+                selectedLowerPreviewRows.Add(new LowerQualityConfirmPreviewRow(
+                    group.ItemId,
+                    group.IconId,
+                    group.DisplayName,
+                    usage.MaxExpansionBand,
+                    group.HqQuantity,
+                    group.HqSlotCount,
+                    group.NqQuantity,
+                    group.NqSlotCount,
+                    totalSave,
+                    req.Target.DisplayName));
+            }
+        }
+
         foreach (var group in report.MergeableGroups)
         {
             if (!group.IsAutoMergeSupported || !group.IsHq.HasValue)
@@ -660,21 +735,79 @@ internal sealed class FeaturesView
                 continue;
             }
 
-            var key = (group.ItemId, group.IsHq.Value);
+            if (selectedMixedItemIds.Contains(group.ItemId))
+            {
+                continue;
+            }
+
+            var key = (group.ItemId, (bool?)group.IsHq.Value);
             if (!this.selectedMergeKeys.Contains(key))
             {
                 continue;
             }
 
-            selectedRequests.Add(this.BuildMergeRequest(group));
+            selectedRequests.Add(this.BuildMergeRequest(group, lowerQualityToNq: false));
             selectedSaveSlots += group.SaveableSlots;
         }
 
         ImGui.Separator();
 
+        // 老版本降质合并可选开关行（默认关闭 + 强制二次确认）
+        ImGui.BeginDisabled(stackMerge.IsRunning);
+        if (ImGui.Checkbox("允许老版本材料降低品质后合并（不可逆，需二次确认）##mergeAllowLowerQ"u8, ref this.allowLowerQualityMerge))
+        {
+            if (!this.allowLowerQualityMerge)
+            {
+                this.selectedMergeKeys.RemoveWhere(static k => !k.IsHq.HasValue);
+            }
+        }
+
+        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+        {
+            ImGui.SetTooltip(
+                "默认关闭。开启后可勾选符合版本范围且未加入白名单永久保护的「NQ+HQ 双占格」老版本材料，\n"
+                + "将未满 HQ 堆叠降为 NQ 再合并，直接把双占格减半。\n"
+                + "• 永久保护白名单物品硬拦截禁止降质；\n"
+                + "• 单格已满 999 的 HQ 满组绝不降质；\n"
+                + "• 点击合并执行前必定弹出二次确认清单并要求手动勾选确认。");
+        }
+
+        if (this.allowLowerQualityMerge)
+        {
+            ImGui.SameLine(0f, 12f);
+            ImGui.AlignTextToFramePadding();
+            ImGui.TextUnformatted("降质范围：");
+            ImGui.SameLine(0f, 4f);
+            ImGui.SetNextItemWidth(178f);
+            if (ImGui.BeginCombo("##mergeLowerScope"u8, StackMergePlanner.GetLowerQualityScopeLabel(this.lowerQualityScope)))
+            {
+                foreach (var scopeOpt in Enum.GetValues<LowerQualityExpansionScope>())
+                {
+                    if (ImGui.Selectable(
+                            $"{StackMergePlanner.GetLowerQualityScopeLabel(scopeOpt)}###lqScope_{(int)scopeOpt}",
+                            this.lowerQualityScope == scopeOpt))
+                    {
+                        this.lowerQualityScope = scopeOpt;
+                    }
+                }
+
+                ImGui.EndCombo();
+            }
+
+            if (ImGui.IsItemHovered())
+            {
+                ImGui.SetTooltip("默认仅允许 2.x~6.x 老版本材料参与降质，排除当前 7.x 材料与无配方版本信息项。");
+            }
+        }
+
+        ImGui.EndDisabled();
+
         // 合并助手快捷勾选行
         var bagEmptySlots = stackMerge.GetLivePlayerBagEmptySlots();
         var visibleMergeable = visible.Where(static g => g.IsAutoMergeSupported && g.IsHq.HasValue).ToList();
+        var visibleEligibleMixed = this.allowLowerQualityMerge
+            ? visible.Where(g => g.IssueKind == StackAuditIssueKind.MixedQualitySplit && this.IsMixedGroupEligibleForLowerQuality(g, out _, out _)).ToList()
+            : [];
         ImGui.BeginDisabled(stackMerge.IsRunning);
         if (ImGui.SmallButton("全选当前可合并##mergeSelectAll"u8))
         {
@@ -704,6 +837,21 @@ internal sealed class FeaturesView
             }
         }
 
+        if (this.allowLowerQualityMerge)
+        {
+            ImGui.SameLine(0f, 6f);
+            ImGui.BeginDisabled(visibleEligibleMixed.Count == 0);
+            if (ImGui.SmallButton($"勾选可降质老材料 ({visibleEligibleMixed.Count})##mergeSelectMixed"))
+            {
+                foreach (var g in visibleEligibleMixed)
+                {
+                    this.selectedMergeKeys.Add((g.ItemId, null));
+                }
+            }
+
+            ImGui.EndDisabled();
+        }
+
         ImGui.SameLine(0f, 6f);
         if (ImGui.SmallButton("清空勾选##mergeClear"u8))
         {
@@ -713,9 +861,12 @@ internal sealed class FeaturesView
         ImGui.EndDisabled();
 
         ImGui.SameLine(0f, 12f);
+        var lowerCountText = selectedLowerPreviewRows.Count > 0
+            ? $"，含降质 {selectedLowerPreviewRows.Count} 种"
+            : string.Empty;
         UiFormat.DrawColoredText(
             selectedRequests.Count > 0 ? UiFormat.ColorGold : UiFormat.ColorMuted,
-            $"已选 {selectedRequests.Count} 项（预计立省 {selectedSaveSlots} 格） | 当前背包空位：{bagEmptySlots} 格");
+            $"已选 {selectedRequests.Count} 项（预计立省 {selectedSaveSlots} 格{lowerCountText}） | 当前背包空位：{bagEmptySlots} 格");
 
         // 合并助手执行按钮与半自动选项行
         var canStartMerge = stackMerge.CanStart(selectedRequests, out var mergeBlockedReason);
@@ -725,13 +876,11 @@ internal sealed class FeaturesView
         ImGui.PushStyleColor(ImGuiCol.ButtonActive, new Vector4(0.46f, 0.37f, 0.19f, 1.00f));
         if (ImGui.Button("一键自动合并选中项##mergeFullBtn"u8))
         {
-            this.lastMergeError = stackMerge.TryStart(
+            this.LaunchOrConfirmMerge(
                 StackMergeMode.FullConsolidate,
                 selectedRequests,
-                openTargetRetainerAfterRetrieve: false,
-                out var err)
-                ? null
-                : err;
+                selectedLowerPreviewRows,
+                openTargetRetainerAfterRetrieve: false);
         }
 
         ImGui.PopStyleColor(3);
@@ -739,7 +888,7 @@ internal sealed class FeaturesView
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
         {
             ImGui.SetTooltip(canStartMerge
-                ? "全自动安全合并：先原地整理背包碎格，再依次从源雇员取回零散未满堆叠并自动汇入所选目标雇员（背包满时自动分批中转，绝不触碰原有满组、绝不丢弃或降质）。"
+                ? "全自动合并：先原地整理背包碎格，再依次从源雇员取回零散未满堆叠并自动汇入目标雇员（背包满时自动分批中转；若勾选了降质项将先弹二次确认清单）。"
                 : mergeBlockedReason);
         }
 
@@ -747,20 +896,18 @@ internal sealed class FeaturesView
         ImGui.BeginDisabled(!canStartMerge);
         if (ImGui.Button("仅取回至背包（半自动）##mergeRetrieveBtn"u8))
         {
-            this.lastMergeError = stackMerge.TryStart(
+            this.LaunchOrConfirmMerge(
                 StackMergeMode.RetrieveToBagOnly,
                 selectedRequests,
-                this.mergeOpenTargetAfterRetrieve,
-                out var err)
-                ? null
-                : err;
+                selectedLowerPreviewRows,
+                this.mergeOpenTargetAfterRetrieve);
         }
 
         ImGui.EndDisabled();
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
         {
             ImGui.SetTooltip(canStartMerge
-                ? "半自动分步模式：只把各源雇员上的零散堆叠安全取回并合并到玩家背包，不自动存入目标雇员；适合亲自核对后再决定放入哪一页。"
+                ? "半自动分步模式：只把各源雇员上的零散堆叠取回并合并到玩家背包（若勾选降质项将先弹二次确认），不自动存入目标雇员。"
                 : mergeBlockedReason);
         }
 
@@ -798,10 +945,13 @@ internal sealed class FeaturesView
         if (stackMerge.IsRunning)
         {
             UiFormat.DrawColoredTextWrapped(UiFormat.ColorAccent, stackMerge.CurrentStepDescription);
+            var progressLabel = stackMerge.LoweredStacksCount > 0
+                ? $"已降质 {stackMerge.LoweredStacksCount} 组，已移动 {stackMerge.CompletedMoves} 次，已腾出 {stackMerge.ActualSlotsSaved} 格"
+                : $"已移动 {stackMerge.CompletedMoves} 次，已腾出 {stackMerge.ActualSlotsSaved} 格";
             ImGui.ProgressBar(
                 stackMerge.Progress,
                 new Vector2(-1f, 18f),
-                $"已移动 {stackMerge.CompletedMoves} 次，已腾出 {stackMerge.ActualSlotsSaved} 格");
+                progressLabel);
         }
         else if (stackMerge.Status != StackMergeStatus.Idle)
         {
@@ -830,6 +980,7 @@ internal sealed class FeaturesView
                 baseIssues.Count == 0
                     ? "太整洁了！当前范围内未发现可合并省格的分散堆叠或 NQ+HQ 双占格物品。"
                     : "当前筛选条件下没有匹配的分散堆叠体检项。");
+            this.DrawLowerQualityConfirmModal();
             return;
         }
 
@@ -868,9 +1019,12 @@ internal sealed class FeaturesView
 
             // 1. 勾选
             ImGui.TableNextColumn();
+            var mixedEligible = false;
+            var mixedBlockedReason = string.Empty;
+            var isItemProtected = this.plugin.ManualOverrides.IsProtected(group.ItemId);
             if (group.IsAutoMergeSupported && group.IsHq.HasValue)
             {
-                var key = (group.ItemId, group.IsHq.Value);
+                var key = (group.ItemId, (bool?)group.IsHq.Value);
                 var isChecked = this.selectedMergeKeys.Contains(key);
                 ImGui.BeginDisabled(stackMerge.IsRunning);
                 if (ImGui.Checkbox("##mergeSel"u8, ref isChecked))
@@ -887,12 +1041,55 @@ internal sealed class FeaturesView
 
                 ImGui.EndDisabled();
             }
+            else if (group.IssueKind == StackAuditIssueKind.MixedQualitySplit && this.allowLowerQualityMerge)
+            {
+                mixedEligible = this.IsMixedGroupEligibleForLowerQuality(group, out _, out mixedBlockedReason);
+                if (mixedEligible)
+                {
+                    var key = (group.ItemId, (bool?)null);
+                    var isChecked = this.selectedMergeKeys.Contains(key);
+                    ImGui.BeginDisabled(stackMerge.IsRunning);
+                    if (ImGui.Checkbox("##mergeSel"u8, ref isChecked))
+                    {
+                        if (isChecked)
+                        {
+                            this.selectedMergeKeys.Add(key);
+                        }
+                        else
+                        {
+                            this.selectedMergeKeys.Remove(key);
+                        }
+                    }
+
+                    ImGui.EndDisabled();
+                    if (ImGui.IsItemHovered())
+                    {
+                        ImGui.SetTooltip("勾选后将把该材料的未满 HQ 堆叠降低品质为 NQ 并合并（执行前需经二次确认弹窗）。");
+                    }
+                }
+                else if (isItemProtected)
+                {
+                    UiFormat.DrawColoredText(UiFormat.ColorGold, "保护");
+                    if (ImGui.IsItemHovered())
+                    {
+                        ImGui.SetTooltip(mixedBlockedReason);
+                    }
+                }
+                else
+                {
+                    UiFormat.DrawColoredText(UiFormat.ColorMuted, "留HQ");
+                    if (ImGui.IsItemHovered())
+                    {
+                        ImGui.SetTooltip(mixedBlockedReason);
+                    }
+                }
+            }
             else
             {
                 UiFormat.DrawColoredText(UiFormat.ColorMuted, "手动");
                 if (ImGui.IsItemHovered())
                 {
-                    ImGui.SetTooltip("NQ+HQ 双占格涉及不可逆的降品操作，合并助手绝不自动降质，请按需手动处理。");
+                    ImGui.SetTooltip("NQ+HQ 双占格默认不自动降质；如需对老版本材料降质合并，可开启上方“允许老版本材料降低品质后合并”开关。");
                 }
             }
 
@@ -938,11 +1135,54 @@ internal sealed class FeaturesView
                 : $"省 {group.SaveableSlots} 格";
             UiFormat.DrawColoredText(UiFormat.ColorGold, saveText);
 
-            // 7. 汇入目标（支持跨处分散自选目标位置）
+            // 7. 汇入目标（支持跨处分散与已启用降质的 NQ+HQ 双占格自选目标位置）
             ImGui.TableNextColumn();
             if (group.IssueKind == StackAuditIssueKind.MixedQualitySplit)
             {
-                UiFormat.DrawColoredText(UiFormat.ColorMuted, "按需手动降质");
+                if (this.allowLowerQualityMerge && mixedEligible)
+                {
+                    var key = (group.ItemId, (bool?)null);
+                    var currentTarget = this.ResolveTargetForGroup(group);
+                    var distinctLocations = group.Locations
+                        .GroupBy(static l => l.BaseLocationKey, StringComparer.Ordinal)
+                        .Select(static g => g.First())
+                        .ToList();
+                    ImGui.BeginDisabled(stackMerge.IsRunning);
+                    ImGui.SetNextItemWidth(-1f);
+                    if (ImGui.BeginCombo("##mergeTarget"u8, currentTarget.DisplayName))
+                    {
+                        foreach (var loc in distinctLocations)
+                        {
+                            var isSelected = string.Equals(currentTarget.LocationKey, loc.BaseLocationKey, StringComparison.Ordinal);
+                            var suffix = string.Equals(loc.BaseLocationKey, group.RecommendedTargetKey, StringComparison.Ordinal)
+                                ? "（推荐）"
+                                : string.Empty;
+                            if (ImGui.Selectable($"{loc.BaseLocationName}{suffix}##opt_{loc.BaseLocationKey}", isSelected))
+                            {
+                                this.targetLocationOverrides[key] = loc.BaseLocationKey;
+                            }
+                        }
+
+                        if (!distinctLocations.Any(static l => l.Scope == InventoryScope.PlayerBag))
+                        {
+                            var isBagSelected = string.Equals(currentTarget.LocationKey, "bag", StringComparison.Ordinal);
+                            if (ImGui.Selectable("背包（集中取回）##opt_bag", isBagSelected))
+                            {
+                                this.targetLocationOverrides[key] = "bag";
+                            }
+                        }
+
+                        ImGui.EndCombo();
+                    }
+
+                    ImGui.EndDisabled();
+                }
+                else
+                {
+                    UiFormat.DrawColoredText(
+                        UiFormat.ColorMuted,
+                        this.allowLowerQualityMerge ? (isItemProtected ? "白名单保护" : "保留 HQ") : "按需手动降质");
+                }
             }
             else if (group.IssueKind == StackAuditIssueKind.SameLocationFragmented)
             {
@@ -950,7 +1190,7 @@ internal sealed class FeaturesView
             }
             else if (group.IsHq.HasValue)
             {
-                var key = (group.ItemId, group.IsHq.Value);
+                var key = (group.ItemId, (bool?)group.IsHq.Value);
                 var currentTarget = this.ResolveTargetForGroup(group);
                 ImGui.BeginDisabled(stackMerge.IsRunning);
                 ImGui.SetNextItemWidth(-1f);
@@ -995,12 +1235,174 @@ internal sealed class FeaturesView
         }
 
         ImGui.EndTable();
+
+        this.DrawLowerQualityConfirmModal();
+    }
+
+    private bool IsMixedGroupEligibleForLowerQuality(
+        StackMergeGroup group,
+        out MaterialUsageSummary usage,
+        out string blockedReason)
+    {
+        var profile = this.plugin.Knowledge.GetProfile(group.ItemId);
+        usage = profile.Usage;
+        var isProtected = this.plugin.ManualOverrides.IsProtected(group.ItemId);
+        return StackMergePlanner.IsEligibleForLowerQuality(
+            usage.MaxExpansionBand,
+            this.lowerQualityScope,
+            isProtected,
+            this.plugin.Knowledge.IsReady,
+            out blockedReason);
+    }
+
+    private void LaunchOrConfirmMerge(
+        StackMergeMode mode,
+        List<StackMergeItemRequest> requests,
+        List<LowerQualityConfirmPreviewRow> lowerPreviewRows,
+        bool openTargetRetainerAfterRetrieve)
+    {
+        if (lowerPreviewRows.Count > 0)
+        {
+            this.pendingMergeMode = mode;
+            this.pendingOpenTargetAfterRetrieve = openTargetRetainerAfterRetrieve;
+            this.pendingMergeRequests = requests.ToList();
+            this.pendingLowerPreviewRows = lowerPreviewRows.ToList();
+            this.lowerQualityConfirmAcknowledged = false;
+            this.requestLowerQualityConfirmPopup = true;
+            this.lowerQualityConfirmPopupOpen = true;
+            return;
+        }
+
+        this.lastMergeError = this.plugin.StackMerge.TryStart(
+            mode,
+            requests,
+            openTargetRetainerAfterRetrieve,
+            out var err)
+            ? null
+            : err;
+    }
+
+    private void DrawLowerQualityConfirmModal()
+    {
+        if (this.requestLowerQualityConfirmPopup)
+        {
+            ImGui.OpenPopup(LowerQualityConfirmPopupId);
+            this.requestLowerQualityConfirmPopup = false;
+        }
+
+        ImGui.SetNextWindowSize(new Vector2(680f, 430f), ImGuiCond.Appearing);
+        if (!ImGui.BeginPopupModal(LowerQualityConfirmPopupId, ref this.lowerQualityConfirmPopupOpen, ImGuiWindowFlags.None))
+        {
+            return;
+        }
+
+        var lowerCount = this.pendingLowerPreviewRows.Count;
+        var normalCount = this.pendingMergeRequests.Count - lowerCount;
+        var totalHqQty = this.pendingLowerPreviewRows.Sum(static r => r.HqQuantity);
+        var totalSaveSlots = this.pendingLowerPreviewRows.Sum(static r => r.TotalSaveableSlots);
+
+        UiFormat.DrawColoredText(UiFormat.ColorDanger, "二次确认：即将对以下老版本材料的未满 HQ 堆叠执行「降低品质（HQ → NQ）」并合并");
+        ImGui.Separator();
+        ImGui.TextWrapped("• 降低品质为不可逆操作，HQ 降为 NQ 后无法恢复；请务必核对清单。");
+        ImGui.TextWrapped("• 已加入【白名单永久保护】的物品会被硬拦截跳过；单格已满 999 的 HQ 满组绝不降质。");
+        ImGui.TextWrapped("• 雇员/陆行鸟包中的未满 HQ 会先安全取出至玩家背包，在背包内调用游戏原生「降低品质」后再合并汇入目标。");
+        ImGui.Spacing();
+        UiFormat.DrawColoredText(
+            UiFormat.ColorGold,
+            $"本次降质合并 {lowerCount} 种材料（当前共 {totalHqQty} 件 HQ，降质合并预计省 {totalSaveSlots} 格）"
+            + (normalCount > 0 ? $"  |  同批另含普通无损合并 {normalCount} 项" : string.Empty));
+        ImGui.Spacing();
+
+        var tableHeight = MathF.Max(140f, ImGui.GetContentRegionAvail().Y - 76f);
+        if (ImGui.BeginTable(
+                "StockMateLowerQualityConfirmTable"u8,
+                6,
+                ImGuiTableFlags.BordersOuter
+                    | ImGuiTableFlags.BordersInnerV
+                    | ImGuiTableFlags.RowBg
+                    | ImGuiTableFlags.Resizable
+                    | ImGuiTableFlags.ScrollY
+                    | ImGuiTableFlags.SizingFixedFit,
+                new Vector2(0f, tableHeight)))
+        {
+            ImGui.TableSetupScrollFreeze(0, 1);
+            ImGui.TableSetupColumn("物品"u8, ImGuiTableColumnFlags.WidthFixed, 190f);
+            ImGui.TableSetupColumn("用途版本"u8, ImGuiTableColumnFlags.WidthFixed, 76f);
+            ImGui.TableSetupColumn("HQ 存量"u8, ImGuiTableColumnFlags.WidthFixed, 92f);
+            ImGui.TableSetupColumn("NQ 存量"u8, ImGuiTableColumnFlags.WidthFixed, 92f);
+            ImGui.TableSetupColumn("预计省格"u8, ImGuiTableColumnFlags.WidthFixed, 72f);
+            ImGui.TableSetupColumn("汇入目标"u8, ImGuiTableColumnFlags.WidthStretch, 110f);
+            ImGui.TableHeadersRow();
+
+            foreach (var row in this.pendingLowerPreviewRows)
+            {
+                ImGui.TableNextRow();
+                ImGui.TableNextColumn();
+                UiFormat.DrawGameIcon(this.plugin.TextureProvider, row.IconId, true, 16f);
+                ImGui.SameLine(0f, 5f);
+                ImGui.TextUnformatted(row.DisplayName);
+
+                ImGui.TableNextColumn();
+                UiFormat.DrawColoredText(
+                    UiFormat.GetExpansionColor(row.MaxExpansionBand),
+                    MaterialUsageSummary.GetExpansionShortLabel(row.MaxExpansionBand));
+
+                ImGui.TableNextColumn();
+                UiFormat.DrawColoredText(UiFormat.ColorHq, $"{row.HqQuantity}（{row.HqSlotCount}格）");
+
+                ImGui.TableNextColumn();
+                ImGui.TextUnformatted($"{row.NqQuantity}（{row.NqSlotCount}格）");
+
+                ImGui.TableNextColumn();
+                UiFormat.DrawColoredText(UiFormat.ColorGold, $"省 {row.TotalSaveableSlots} 格");
+
+                ImGui.TableNextColumn();
+                ImGui.TextUnformatted(row.TargetDisplayName);
+            }
+
+            ImGui.EndTable();
+        }
+
+        ImGui.Spacing();
+        ImGui.Checkbox("我已知晓降低品质为不可逆操作，且已核对上方清单，确认执行##confirmLowerAck"u8, ref this.lowerQualityConfirmAcknowledged);
+        ImGui.Spacing();
+
+        ImGui.BeginDisabled(!this.lowerQualityConfirmAcknowledged);
+        UiFormat.PushAmberButtonStyle();
+        if (ImGui.Button("确认降质并开始合并"u8, new Vector2(180f, 0f)))
+        {
+            this.lastMergeError = this.plugin.StackMerge.TryStart(
+                this.pendingMergeMode,
+                this.pendingMergeRequests,
+                this.pendingOpenTargetAfterRetrieve,
+                out var err)
+                ? null
+                : err;
+            this.lowerQualityConfirmPopupOpen = false;
+            this.pendingMergeRequests = [];
+            this.pendingLowerPreviewRows = [];
+            ImGui.CloseCurrentPopup();
+        }
+
+        UiFormat.PopButtonStyle();
+        ImGui.EndDisabled();
+
+        ImGui.SameLine(0f, 10f);
+        if (ImGui.Button("取消"u8, PopupButtonSize))
+        {
+            this.lowerQualityConfirmPopupOpen = false;
+            this.pendingMergeRequests = [];
+            this.pendingLowerPreviewRows = [];
+            ImGui.CloseCurrentPopup();
+        }
+
+        ImGui.EndPopup();
     }
 
     private StackMergeTarget ResolveTargetForGroup(StackMergeGroup group)
     {
-        if (group.IsHq.HasValue
-            && this.targetLocationOverrides.TryGetValue((group.ItemId, group.IsHq.Value), out var overrideKey))
+        var key = (group.ItemId, group.IsHq);
+        if (this.targetLocationOverrides.TryGetValue(key, out var overrideKey))
         {
             if (string.Equals(overrideKey, "bag", StringComparison.Ordinal))
             {
@@ -1008,31 +1410,35 @@ internal sealed class FeaturesView
             }
 
             var matched = group.Locations.FirstOrDefault(
-                l => string.Equals(l.LocationKey, overrideKey, StringComparison.Ordinal));
+                l => string.Equals(l.BaseLocationKey, overrideKey, StringComparison.Ordinal));
             if (matched is not null)
             {
-                return new StackMergeTarget(matched.Scope, matched.LocationKey, matched.RetainerKey, matched.LocationName);
+                return new StackMergeTarget(matched.Scope, matched.BaseLocationKey, matched.RetainerKey, matched.BaseLocationName);
             }
         }
 
         var recommended = group.Locations.FirstOrDefault(
-            l => string.Equals(l.LocationKey, group.RecommendedTargetKey, StringComparison.Ordinal))
+            l => string.Equals(l.BaseLocationKey, group.RecommendedTargetKey, StringComparison.Ordinal))
             ?? group.Locations[0];
-        return new StackMergeTarget(recommended.Scope, recommended.LocationKey, recommended.RetainerKey, recommended.LocationName);
+        return new StackMergeTarget(recommended.Scope, recommended.BaseLocationKey, recommended.RetainerKey, recommended.BaseLocationName);
     }
 
-    private StackMergeItemRequest BuildMergeRequest(StackMergeGroup group)
+    private StackMergeItemRequest BuildMergeRequest(StackMergeGroup group, bool lowerQualityToNq)
     {
         var target = this.ResolveTargetForGroup(group);
+        var saveSlots = lowerQualityToNq
+            ? Math.Max(group.SaveableSlots, group.CurrentSlotCount - group.MinSlotsNeeded)
+            : group.SaveableSlots;
         return new StackMergeItemRequest(
             group.ItemId,
             group.DisplayName,
-            group.IsHq == true,
+            lowerQualityToNq ? false : group.IsHq == true,
             group.StackSize,
             target,
             group.Locations,
-            group.SaveableSlots,
-            this.mergeIncludePlayerBagPartials);
+            saveSlots,
+            this.mergeIncludePlayerBagPartials,
+            lowerQualityToNq);
     }
 
     private void DrawBatchTaskStatusTab()

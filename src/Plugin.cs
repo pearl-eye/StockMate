@@ -99,7 +99,8 @@ public sealed class Plugin : IDalamudPlugin
             this.Inventory,
             () => this.RetainerAutoScan.IsRunning
                 || this.BatchDisposal.IsRunning
-                || (this.RetainerOrganization?.IsRunning ?? false));
+                || (this.RetainerOrganization?.IsRunning ?? false),
+            this.ManualOverrides.IsProtected);
         this.RetainerOrganization = new RetainerOrganizationService(
             framework,
             gameGui,
