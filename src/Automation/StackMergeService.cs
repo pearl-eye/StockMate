@@ -36,6 +36,7 @@ public sealed class StackMergeService : IDisposable
     private readonly IPluginLog log;
     private readonly InventoryScanService inventory;
     private readonly Func<bool> isOtherTaskRunning;
+    private readonly Func<uint, bool> isItemProtected;
     private readonly List<string> recentLogs = [];
     private readonly List<string> skippedDetails = [];
 
@@ -66,6 +67,7 @@ public sealed class StackMergeService : IDisposable
     private bool closePrimarySent;
     private bool closeFallbackSent;
     private ActiveMoveContext? activeMove;
+    private ActiveLowerQualityContext? activeLowerQuality;
 
     public StackMergeService(
         IFramework framework,
@@ -76,7 +78,8 @@ public sealed class StackMergeService : IDisposable
         IChatGui chatGui,
         IPluginLog log,
         InventoryScanService inventory,
-        Func<bool> isOtherTaskRunning)
+        Func<bool> isOtherTaskRunning,
+        Func<uint, bool>? isItemProtected = null)
     {
         this.framework = framework;
         this.gameGui = gameGui;
@@ -87,6 +90,7 @@ public sealed class StackMergeService : IDisposable
         this.log = log;
         this.inventory = inventory;
         this.isOtherTaskRunning = isOtherTaskRunning;
+        this.isItemProtected = isItemProtected ?? (static _ => false);
 
         this.framework.Update += this.OnFrameworkUpdate;
     }
@@ -96,14 +100,16 @@ public sealed class StackMergeService : IDisposable
         Idle = 0,
         DirectExecuteMove = 1,
         DirectWaitMoveVerified = 2,
-        ClosingUnrelatedRetainer = 3,
-        SelectingRetainer = 4,
-        WaitingForRetainerMenu = 5,
-        OpeningRetainerInventory = 6,
-        RetainerExecuteMove = 7,
-        RetainerWaitMoveVerified = 8,
-        RetainerSettleAndRefresh = 9,
-        ClosingRetainer = 10,
+        DirectWaitLowerQuality = 3,
+        ClosingUnrelatedRetainer = 4,
+        SelectingRetainer = 5,
+        WaitingForRetainerMenu = 6,
+        OpeningRetainerInventory = 7,
+        RetainerExecuteMove = 8,
+        RetainerWaitMoveVerified = 9,
+        RetainerWaitLowerQuality = 10,
+        RetainerSettleAndRefresh = 11,
+        ClosingRetainer = 12,
     }
 
     private enum RetainerVisitKind
@@ -136,11 +142,15 @@ public sealed class StackMergeService : IDisposable
 
         public bool TargetIntraMerged { get; set; }
 
+        public bool TargetHqLowered { get; set; }
+
         public bool TargetRetainerFull { get; set; }
 
         public bool TimedOutInCurrentStep { get; set; }
 
-        public string DisplayLabel => $"{this.Request.ItemName}[{(this.Request.IsHq ? "HQ" : "NQ")}]";
+        public string DisplayLabel => this.Request.LowerQualityToNq
+            ? $"{this.Request.ItemName}[降质→NQ]"
+            : $"{this.Request.ItemName}[{(this.Request.IsHq ? "HQ" : "NQ")}]";
     }
 
     private sealed record RetainerVisit(
@@ -149,6 +159,7 @@ public sealed class StackMergeService : IDisposable
 
     private sealed record ActiveMoveContext(
         MergeItemState Item,
+        bool MoveIsHq,
         MoveEffectKind EffectKind,
         InventoryType SrcContainer,
         int SrcSlot,
@@ -159,6 +170,25 @@ public sealed class StackMergeService : IDisposable
         int BeforeSrcQty,
         int BeforeDstQty,
         string Description);
+
+    private sealed class ActiveLowerQualityContext
+    {
+        public required MergeItemState Item { get; init; }
+
+        public required InventoryType BagContainer { get; init; }
+
+        public required int BagSlot { get; init; }
+
+        public required int BagPage { get; init; }
+
+        public required int BeforeQuantity { get; init; }
+
+        public required int BeforeTotalBagNqQuantity { get; init; }
+
+        public required string Description { get; init; }
+
+        public bool YesnoConfirmed { get; set; }
+    }
 
     public StackMergeStatus Status { get; private set; } = StackMergeStatus.Idle;
 
@@ -171,6 +201,8 @@ public sealed class StackMergeService : IDisposable
     public int EstimatedSaveableSlots { get; private set; }
 
     public int CompletedMoves { get; private set; }
+
+    public int LoweredStacksCount { get; private set; }
 
     public int ActualSlotsSaved { get; private set; }
 
@@ -307,6 +339,7 @@ public sealed class StackMergeService : IDisposable
         this.activeMode = mode;
         this.openTargetAfterRetrieve = openTargetRetainerAfterRetrieve;
         this.CompletedMoves = 0;
+        this.LoweredStacksCount = 0;
         this.ActualSlotsSaved = 0;
         this.CompletedVisits = 0;
         this.TotalPlannedVisits = 0;
@@ -319,6 +352,7 @@ public sealed class StackMergeService : IDisposable
         this.retrievedMovesThisRound = 0;
         this.depositedMovesThisRound = 0;
         this.activeMove = null;
+        this.activeLowerQuality = null;
 
         var atBell = this.IsBellInterfaceAvailable();
         var atSaddleBag = RetainerAddonHelper.IsAnySaddleBagOpen(this.gameGui);
@@ -336,6 +370,12 @@ public sealed class StackMergeService : IDisposable
         {
             if (req.ItemId == 0 || req.StackSize <= 1u)
             {
+                continue;
+            }
+
+            if (req.LowerQualityToNq && this.isItemProtected(req.ItemId))
+            {
+                this.RecordSkipped($"{req.ItemName}[NQ+HQ]", "已加入永久保护白名单，严格禁止降低品质，已自动跳过");
                 continue;
             }
 
@@ -369,7 +409,8 @@ public sealed class StackMergeService : IDisposable
 
                 if (!this.liveRetainerMap.TryGetValue(loc.RetainerKey, out var liveSource) || !liveSource.IsAvailable)
                 {
-                    this.RecordSkipped($"{req.ItemName}[{(req.IsHq ? "HQ" : "NQ")}]", $"源雇员“{loc.LocationName}”当前不可用，已跳过该雇员");
+                    var tag = req.LowerQualityToNq ? "NQ+HQ" : (req.IsHq ? "HQ" : "NQ");
+                    this.RecordSkipped($"{req.ItemName}[{tag}]", $"源雇员“{loc.BaseLocationName}”当前不可用，已跳过该雇员");
                     continue;
                 }
 
@@ -378,8 +419,9 @@ public sealed class StackMergeService : IDisposable
 
             if (this.useBellFlow && itemHasSaddleSlice)
             {
+                var tag = req.LowerQualityToNq ? "NQ+HQ" : (req.IsHq ? "HQ" : "NQ");
                 this.RecordSkipped(
-                    $"{req.ItemName}[{(req.IsHq ? "HQ" : "NQ")}]",
+                    $"{req.ItemName}[{tag}]",
                     "该项另有部分位于陆行鸟包，传唤铃与陆行鸟鞍囊无法同时打开，已先处理雇员与背包部分");
             }
 
@@ -388,7 +430,8 @@ public sealed class StackMergeService : IDisposable
                 && !string.IsNullOrEmpty(req.Target.RetainerKey)
                 && (!this.liveRetainerMap.TryGetValue(req.Target.RetainerKey, out var liveTarget) || !liveTarget.IsAvailable))
             {
-                this.RecordSkipped($"{req.ItemName}[{(req.IsHq ? "HQ" : "NQ")}]", $"目标雇员“{req.Target.DisplayName}”当前不可用，已跳过");
+                var tag = req.LowerQualityToNq ? "NQ+HQ" : (req.IsHq ? "HQ" : "NQ");
+                this.RecordSkipped($"{req.ItemName}[{tag}]", $"目标雇员“{req.Target.DisplayName}”当前不可用，已跳过");
                 continue;
             }
 
@@ -397,10 +440,12 @@ public sealed class StackMergeService : IDisposable
                 Request = req,
                 RemainingSourceRetainers = itemSources,
                 TargetIntraMerged = req.Target.Scope != InventoryScope.Retainer,
+                TargetHqLowered = !req.LowerQualityToNq || req.Target.Scope != InventoryScope.Retainer,
             };
 
-            // 扫描玩家背包当前槽位：保护原有满组不被误存入目标雇员，并按配置记录背包零散件数量。
-            var bagSlots = RetainerAddonHelper.FindLiveItemSlots(InventoryScope.PlayerBag, req.ItemId, req.IsHq);
+            // 扫描玩家背包当前槽位：保护原有满组不被误存入目标雇员（降质模式下满组 HQ 也绝不降质）。
+            var effectiveQuality = req.LowerQualityToNq ? false : req.IsHq;
+            var bagSlots = RetainerAddonHelper.FindLiveItemSlots(InventoryScope.PlayerBag, req.ItemId, effectiveQuality);
             foreach (var bagSlot in bagSlots)
             {
                 var isFull = bagSlot.Quantity >= req.StackSize;
@@ -417,6 +462,22 @@ public sealed class StackMergeService : IDisposable
                     else
                     {
                         itemState.ProtectedPlayerBagSlots.Add(((int)bagSlot.InventoryType, bagSlot.Slot));
+                    }
+                }
+            }
+
+            if (req.LowerQualityToNq)
+            {
+                var bagHqSlots = RetainerAddonHelper.FindLiveItemSlots(InventoryScope.PlayerBag, req.ItemId, isHq: true);
+                foreach (var hqSlot in bagHqSlots)
+                {
+                    if (hqSlot.Quantity >= req.StackSize)
+                    {
+                        itemState.ProtectedPlayerBagSlots.Add(((int)hqSlot.InventoryType, hqSlot.Slot));
+                    }
+                    else if (req.Target.Scope == InventoryScope.Retainer)
+                    {
+                        itemState.PendingDepositQuantity += hqSlot.Quantity;
                     }
                 }
             }
@@ -505,6 +566,10 @@ public sealed class StackMergeService : IDisposable
                 this.TickDirectWaitMoveVerified(now);
                 break;
 
+            case ExecState.DirectWaitLowerQuality:
+                this.TickWaitLowerQuality(now, isDirectState: true);
+                break;
+
             case ExecState.ClosingUnrelatedRetainer:
                 this.TickClosingUnrelatedRetainer(now);
                 break;
@@ -527,6 +592,10 @@ public sealed class StackMergeService : IDisposable
 
             case ExecState.RetainerWaitMoveVerified:
                 this.TickRetainerWaitMoveVerified(now);
+                break;
+
+            case ExecState.RetainerWaitLowerQuality:
+                this.TickWaitLowerQuality(now, isDirectState: false);
                 break;
 
             case ExecState.RetainerSettleAndRefresh:
@@ -593,7 +662,8 @@ public sealed class StackMergeService : IDisposable
 
             if ((now - this.stateEnteredAtUtc).TotalSeconds >= StepTimeoutSeconds
                 && this.state != ExecState.RetainerExecuteMove
-                && this.state != ExecState.RetainerWaitMoveVerified)
+                && this.state != ExecState.RetainerWaitMoveVerified
+                && this.state != ExecState.RetainerWaitLowerQuality)
             {
                 this.Finish(
                     StackMergeStatus.Aborted,
@@ -623,6 +693,13 @@ public sealed class StackMergeService : IDisposable
                 continue;
             }
 
+            // 0) 若允许降质合并，先把背包中未满的 HQ 槽位原地降质为 NQ（绝不触碰满组 HQ）
+            if (item.Request.LowerQualityToNq
+                && this.TryLaunchLowerPlayerBagQuality(item, now, isDirectState: true))
+            {
+                return;
+            }
+
             // 1) 始终优先原地整理玩家背包中未受保护的同物品碎格
             if (this.TryLaunchIntraScopeMerge(item, InventoryScope.PlayerBag, "背包", item.ProtectedPlayerBagSlots, now, isDirectState: true))
             {
@@ -640,6 +717,36 @@ public sealed class StackMergeService : IDisposable
                     if (!involved)
                     {
                         continue;
+                    }
+
+                    // 若为降质合并项，先将陆行鸟包中的未满 HQ 取回背包以便降质为 NQ
+                    if (item.Request.LowerQualityToNq)
+                    {
+                        var saddleHqToBag = this.TryLaunchCrossScopeTransfer(
+                            item,
+                            saddleScope,
+                            scopeTitle,
+                            InventoryScope.PlayerBag,
+                            "背包",
+                            MoveEffectKind.RetrieveToBag,
+                            partialSrcOnly: true,
+                            maxTransferQuantity: int.MaxValue,
+                            emptySlotReserve: BagEmptySlotReserve,
+                            excludedDstSlots: item.ProtectedPlayerBagSlots,
+                            excludedSrcSlots: null,
+                            now,
+                            isDirectState: true,
+                            out var hqNeedSpace,
+                            moveIsHqOverride: true);
+                        if (saddleHqToBag)
+                        {
+                            return;
+                        }
+
+                        if (hqNeedSpace)
+                        {
+                            this.RecordSkipped(item.DisplayLabel, $"背包空位不足（已保留 {BagEmptySlotReserve} 格安全余量），未能从{scopeTitle}取出待降质 HQ");
+                        }
                     }
 
                     if (this.TryLaunchIntraScopeMerge(item, saddleScope, scopeTitle, excludedSlots: null, now, isDirectState: true))
@@ -856,7 +963,8 @@ public sealed class StackMergeService : IDisposable
 
             var needsDeposit = item.PendingDepositQuantity > 0 && !item.TargetRetainerFull;
             var needsIntra = !item.TargetIntraMerged;
-            if (needsDeposit || needsIntra)
+            var needsTargetHqLower = item.Request.LowerQualityToNq && !item.TargetHqLowered;
+            if (needsDeposit || needsIntra || needsTargetHqLower)
             {
                 keys.Add(item.Request.Target.RetainerKey);
             }
@@ -886,7 +994,7 @@ public sealed class StackMergeService : IDisposable
         {
             if (item.Request.Target.Scope == InventoryScope.Retainer
                 && !string.IsNullOrEmpty(item.Request.Target.RetainerKey)
-                && !item.TargetIntraMerged)
+                && (!item.TargetIntraMerged || (item.Request.LowerQualityToNq && !item.TargetHqLowered)))
             {
                 if (!string.IsNullOrEmpty(handoffKey)
                     && string.Equals(item.Request.Target.RetainerKey, handoffKey, StringComparison.Ordinal))
@@ -894,10 +1002,11 @@ public sealed class StackMergeService : IDisposable
                     continue;
                 }
 
+                var needsTargetHqLower = item.Request.LowerQualityToNq && !item.TargetHqLowered;
                 var targetSlice = item.Request.KnownLocations.FirstOrDefault(
                     l => l.Scope == InventoryScope.Retainer
                         && string.Equals(l.RetainerKey, item.Request.Target.RetainerKey, StringComparison.Ordinal));
-                if (targetSlice is not null && targetSlice.PartialSlotCount >= 2)
+                if (needsTargetHqLower || (targetSlice is not null && targetSlice.PartialSlotCount >= 2))
                 {
                     keys.Add(item.Request.Target.RetainerKey);
                 }
@@ -927,7 +1036,9 @@ public sealed class StackMergeService : IDisposable
         var rankedKey = this.items
             .Where(static i => i.Request.Target.Scope == InventoryScope.Retainer
                 && !string.IsNullOrEmpty(i.Request.Target.RetainerKey)
-                && (i.RetrievedQuantity > 0 || i.PendingDepositQuantity > 0))
+                && (i.RetrievedQuantity > 0
+                    || i.PendingDepositQuantity > 0
+                    || (i.Request.LowerQualityToNq && !i.TargetHqLowered)))
             .GroupBy(static i => i.Request.Target.RetainerKey!, StringComparer.Ordinal)
             .OrderByDescending(static g => g.Count())
             .ThenBy(g => this.liveRetainerMap.TryGetValue(g.Key, out var t) ? t.SortOrder : int.MaxValue)
@@ -1163,7 +1274,7 @@ public sealed class StackMergeService : IDisposable
             return;
         }
 
-        // 半自动交接模式：目标雇员仓库已打开，顺便整理其内部碎格后直接把控制权交还给玩家！
+        // 半自动交接模式：目标雇员仓库已打开，顺便处理其待降质 HQ 与内部碎格后把控制权交还给玩家！
         if (visit.Kind == RetainerVisitKind.TargetHandoffOpen)
         {
             while (this.retainerItemIndex < this.items.Count)
@@ -1172,20 +1283,67 @@ public sealed class StackMergeService : IDisposable
                 if (item.TimedOutInCurrentStep)
                 {
                     item.TimedOutInCurrentStep = false;
+                    item.TargetHqLowered = true;
+                    item.TargetIntraMerged = true;
                     this.retainerItemIndex++;
                     continue;
                 }
 
-                if (item.Request.Target.Scope == InventoryScope.Retainer
-                    && string.Equals(item.Request.Target.RetainerKey, retainer.RetainerKey, StringComparison.Ordinal)
-                    && !item.TargetIntraMerged)
+                if (item.Request.LowerQualityToNq
+                    && this.TryLaunchLowerPlayerBagQuality(item, now, isDirectState: false))
                 {
-                    if (this.TryLaunchIntraScopeMerge(item, InventoryScope.Retainer, retainer.Name, excludedSlots: null, now, isDirectState: false))
+                    return;
+                }
+
+                if (item.Request.Target.Scope == InventoryScope.Retainer
+                    && string.Equals(item.Request.Target.RetainerKey, retainer.RetainerKey, StringComparison.Ordinal))
+                {
+                    if (item.Request.LowerQualityToNq && !item.TargetHqLowered)
+                    {
+                        var pulledHq = this.TryLaunchCrossScopeTransfer(
+                            item,
+                            InventoryScope.Retainer,
+                            retainer.Name,
+                            InventoryScope.PlayerBag,
+                            "背包",
+                            MoveEffectKind.RetrieveToBag,
+                            partialSrcOnly: true,
+                            maxTransferQuantity: int.MaxValue,
+                            emptySlotReserve: BagEmptySlotReserve,
+                            excludedDstSlots: item.ProtectedPlayerBagSlots,
+                            excludedSrcSlots: null,
+                            now,
+                            isDirectState: false,
+                            out var hqNeedSpace,
+                            moveIsHqOverride: true);
+                        if (pulledHq)
+                        {
+                            return;
+                        }
+
+                        if (hqNeedSpace)
+                        {
+                            this.RecordSkipped(item.DisplayLabel, $"背包空位不足（已保留 {BagEmptySlotReserve} 格），未能从“{retainer.Name}”取出待降质 HQ");
+                        }
+
+                        item.TargetHqLowered = true;
+                    }
+
+                    if (item.Request.LowerQualityToNq
+                        && this.TryLaunchIntraScopeMerge(item, InventoryScope.PlayerBag, "背包", item.ProtectedPlayerBagSlots, now, isDirectState: false))
                     {
                         return;
                     }
 
-                    item.TargetIntraMerged = true;
+                    if (!item.TargetIntraMerged)
+                    {
+                        if (this.TryLaunchIntraScopeMerge(item, InventoryScope.Retainer, retainer.Name, excludedSlots: null, now, isDirectState: false))
+                        {
+                            return;
+                        }
+
+                        item.TargetIntraMerged = true;
+                    }
                 }
 
                 this.retainerItemIndex++;
@@ -1202,7 +1360,8 @@ public sealed class StackMergeService : IDisposable
                     && (i.RetrievedQuantity > 0 || i.PendingDepositQuantity > 0))
                 .Count();
 
-            var summary = $"半自动取回完成：已执行 {this.CompletedMoves} 次移动（已省 {this.ActualSlotsSaved} 格），已为你打开主存雇员“{retainer.Name}”的仓库（待核对放入约 {pendingBagItems} 种材料）。";
+            var lowerNote = this.LoweredStacksCount > 0 ? $"（已降质 {this.LoweredStacksCount} 组）" : string.Empty;
+            var summary = $"半自动取回完成{lowerNote}：已执行 {this.CompletedMoves} 次移动（已省 {this.ActualSlotsSaved} 格），已为你打开主存雇员“{retainer.Name}”的仓库（待核对放入约 {pendingBagItems} 种材料）。";
             this.Finish(StackMergeStatus.Completed, summary, printChat: true);
             return;
         }
@@ -1219,11 +1378,26 @@ public sealed class StackMergeService : IDisposable
                 }
                 else
                 {
+                    item.TargetHqLowered = true;
                     item.TargetIntraMerged = true;
                 }
 
                 this.retainerItemIndex++;
                 continue;
+            }
+
+            // 若当前条目为降质合并项且背包已有未满 HQ，立刻先在背包完成降质与原地合并（尽早释放背包格位）
+            if (item.Request.LowerQualityToNq)
+            {
+                if (this.TryLaunchLowerPlayerBagQuality(item, now, isDirectState: false))
+                {
+                    return;
+                }
+
+                if (this.TryLaunchIntraScopeMerge(item, InventoryScope.PlayerBag, "背包", item.ProtectedPlayerBagSlots, now, isDirectState: false))
+                {
+                    return;
+                }
             }
 
             var isThisRetainerTarget = item.Request.Target.Scope == InventoryScope.Retainer
@@ -1244,6 +1418,39 @@ public sealed class StackMergeService : IDisposable
 
                 if (item.RemainingSourceRetainers.Contains(retainer.RetainerKey))
                 {
+                    // 降质合并项：先从源雇员取出未满 HQ 到背包（下一帧立刻降为 NQ），再取出未满 NQ
+                    if (item.Request.LowerQualityToNq)
+                    {
+                        var launchedHq = this.TryLaunchCrossScopeTransfer(
+                            item,
+                            InventoryScope.Retainer,
+                            retainer.Name,
+                            InventoryScope.PlayerBag,
+                            "背包",
+                            MoveEffectKind.RetrieveToBag,
+                            partialSrcOnly: true,
+                            maxTransferQuantity: int.MaxValue,
+                            emptySlotReserve: BagEmptySlotReserve,
+                            excludedDstSlots: item.ProtectedPlayerBagSlots,
+                            excludedSrcSlots: null,
+                            now,
+                            isDirectState: false,
+                            out var hqNeedSpace,
+                            moveIsHqOverride: true);
+                        if (launchedHq)
+                        {
+                            return;
+                        }
+
+                        if (hqNeedSpace)
+                        {
+                            this.hitBagSpaceReserve = true;
+                            this.AppendLog($"背包空位已达安全余量（保留 {BagEmptySlotReserve} 格），暂缓从“{retainer.Name}”继续取回待降质 HQ，先切去汇入目标雇员释放空位。");
+                            this.EnterState(ExecState.RetainerSettleAndRefresh, now);
+                            return;
+                        }
+                    }
+
                     var launched = this.TryLaunchCrossScopeTransfer(
                         item,
                         InventoryScope.Retainer,
@@ -1279,6 +1486,40 @@ public sealed class StackMergeService : IDisposable
             {
                 if (isThisRetainerTarget)
                 {
+                    // 0) 降质合并项：目标雇员自身若持有未满 HQ，先取到背包并降质为 NQ（后续同次访问直接存回 NQ 堆叠！）
+                    if (item.Request.LowerQualityToNq && !item.TargetHqLowered)
+                    {
+                        var pulledTargetHq = this.TryLaunchCrossScopeTransfer(
+                            item,
+                            InventoryScope.Retainer,
+                            retainer.Name,
+                            InventoryScope.PlayerBag,
+                            "背包",
+                            MoveEffectKind.RetrieveToBag,
+                            partialSrcOnly: true,
+                            maxTransferQuantity: int.MaxValue,
+                            emptySlotReserve: BagEmptySlotReserve,
+                            excludedDstSlots: item.ProtectedPlayerBagSlots,
+                            excludedSrcSlots: null,
+                            now,
+                            isDirectState: false,
+                            out var targetHqNeedSpace,
+                            moveIsHqOverride: true);
+                        if (pulledTargetHq)
+                        {
+                            return;
+                        }
+
+                        if (targetHqNeedSpace)
+                        {
+                            this.RecordSkipped(
+                                item.DisplayLabel,
+                                $"背包空位不足（已保留 {BagEmptySlotReserve} 格），暂未能从目标雇员“{retainer.Name}”取出待降质 HQ");
+                        }
+
+                        item.TargetHqLowered = true;
+                    }
+
                     // 1) 先把目标雇员自己内部的碎格合并，尽可能腾出空位
                     if (!item.TargetIntraMerged)
                     {
@@ -1423,6 +1664,117 @@ public sealed class StackMergeService : IDisposable
         this.BeginNextRetainerRound(now);
     }
 
+    private unsafe bool TryLaunchLowerPlayerBagQuality(
+        MergeItemState item,
+        DateTime now,
+        bool isDirectState)
+    {
+        if (!item.Request.LowerQualityToNq || this.isItemProtected(item.Request.ItemId))
+        {
+            return false;
+        }
+
+        // 仅降质背包中未受保护且未满组的 HQ 槽位（满组 999 HQ 降质不省格，始终保持不动）。
+        var hqSlots = RetainerAddonHelper.FindLiveItemSlots(InventoryScope.PlayerBag, item.Request.ItemId, isHq: true)
+            .Where(s => s.Quantity > 0
+                && s.Quantity < item.Request.StackSize
+                && !item.ProtectedPlayerBagSlots.Contains(((int)s.InventoryType, s.Slot)))
+            .OrderBy(static s => s.Quantity)
+            .ThenByDescending(static s => s.Page)
+            .ThenByDescending(static s => s.Slot)
+            .ToList();
+
+        if (hqSlots.Count == 0)
+        {
+            return false;
+        }
+
+        var target = hqSlots[0];
+        var beforeTotalNq = RetainerAddonHelper.FindLiveItemSlots(InventoryScope.PlayerBag, item.Request.ItemId, isHq: false)
+            .Sum(static s => s.Quantity);
+
+        if (!RetainerAddonHelper.TryLowerPlayerBagItemQuality(this.gameGui, target.InventoryType, target.Slot))
+        {
+            return false;
+        }
+
+        var desc = $"降低品质 {item.Request.ItemName}[HQ→NQ]（背包页{target.Page}×{target.Quantity}）";
+        this.CurrentStepDescription = $"正在{desc}";
+        this.activeLowerQuality = new ActiveLowerQualityContext
+        {
+            Item = item,
+            BagContainer = target.InventoryType,
+            BagSlot = target.Slot,
+            BagPage = target.Page,
+            BeforeQuantity = target.Quantity,
+            BeforeTotalBagNqQuantity = beforeTotalNq,
+            Description = desc,
+        };
+        this.lastActionAtUtc = now;
+        this.EnterState(isDirectState ? ExecState.DirectWaitLowerQuality : ExecState.RetainerWaitLowerQuality, now);
+        return true;
+    }
+
+    private unsafe void TickWaitLowerQuality(DateTime now, bool isDirectState)
+    {
+        var resumeState = isDirectState ? ExecState.DirectExecuteMove : ExecState.RetainerExecuteMove;
+        var ctx = this.activeLowerQuality;
+        if (ctx is null)
+        {
+            this.EnterState(resumeState, now);
+            return;
+        }
+
+        // 仅当 SelectYesno 严格为“降低品质”确认窗时自动确认一次。
+        if (!ctx.YesnoConfirmed
+            && RetainerAddonHelper.TryGetReadyAddon(this.gameGui, RetainerAddonHelper.SelectYesnoAddon, out var yesno)
+            && RetainerAddonHelper.IsLowerQualityYesnoPrompt(yesno)
+            && this.CanFireAction(now))
+        {
+            if (RetainerAddonHelper.ConfirmSelectYesno(yesno))
+            {
+                ctx.YesnoConfirmed = true;
+                this.lastActionAtUtc = now;
+            }
+
+            return;
+        }
+
+        if (RetainerAddonHelper.TryReadLiveSlotDetailed(
+                ctx.BagContainer,
+                ctx.BagSlot,
+                out var curItemId,
+                out var curIsHq,
+                out var curQty,
+                out _,
+                out _))
+        {
+            var loweredInPlace = curItemId == ctx.Item.Request.ItemId && !curIsHq && curQty > 0;
+            var emptiedIntoNq = (curItemId == 0 || curQty == 0)
+                && RetainerAddonHelper.FindLiveItemSlots(InventoryScope.PlayerBag, ctx.Item.Request.ItemId, isHq: false)
+                    .Sum(static s => s.Quantity) > ctx.BeforeTotalBagNqQuantity;
+
+            if (loweredInPlace || emptiedIntoNq)
+            {
+                this.LoweredStacksCount++;
+                this.AppendLog($"已降质：{ctx.Description}");
+                this.activeLowerQuality = null;
+                this.nextMoveReadyAtUtc = now.AddSeconds(MoveCooldownSeconds);
+                this.EnterState(resumeState, now);
+                return;
+            }
+        }
+
+        if ((now - this.stateEnteredAtUtc).TotalSeconds >= MoveVerifyTimeoutSeconds)
+        {
+            ctx.Item.TimedOutInCurrentStep = true;
+            this.RecordSkipped(ctx.Item.DisplayLabel, $"降低品质超时未生效（{ctx.Description}），物品安全保留在背包");
+            this.activeLowerQuality = null;
+            this.nextMoveReadyAtUtc = now.AddSeconds(MoveCooldownSeconds);
+            this.EnterState(resumeState, now);
+        }
+    }
+
     private unsafe bool TryLaunchIntraScopeMerge(
         MergeItemState item,
         InventoryScope scope,
@@ -1431,7 +1783,8 @@ public sealed class StackMergeService : IDisposable
         DateTime now,
         bool isDirectState)
     {
-        var liveSlots = RetainerAddonHelper.FindLiveItemSlots(scope, item.Request.ItemId, item.Request.IsHq)
+        var effectiveQuality = item.Request.LowerQualityToNq ? false : item.Request.IsHq;
+        var liveSlots = RetainerAddonHelper.FindLiveItemSlots(scope, item.Request.ItemId, effectiveQuality)
             .Where(s => excludedSlots is null || !excludedSlots.Contains(((int)s.InventoryType, s.Slot)))
             .Select(static s => new LiveSlotSpec((int)s.InventoryType, s.Page, s.Slot, s.Quantity))
             .ToList();
@@ -1454,6 +1807,7 @@ public sealed class StackMergeService : IDisposable
         this.CurrentStepDescription = $"正在{desc}";
         this.activeMove = new ActiveMoveContext(
             item,
+            effectiveQuality,
             MoveEffectKind.IntraMerge,
             srcInv,
             src.Slot,
@@ -1483,11 +1837,13 @@ public sealed class StackMergeService : IDisposable
         IReadOnlySet<(int ContainerKey, int Slot)>? excludedSrcSlots,
         DateTime now,
         bool isDirectState,
-        out bool needMoreSpace)
+        out bool needMoreSpace,
+        bool? moveIsHqOverride = null)
     {
         needMoreSpace = false;
 
-        var srcSpecs = RetainerAddonHelper.FindLiveItemSlots(srcScope, item.Request.ItemId, item.Request.IsHq)
+        var moveIsHq = moveIsHqOverride ?? (item.Request.LowerQualityToNq ? false : item.Request.IsHq);
+        var srcSpecs = RetainerAddonHelper.FindLiveItemSlots(srcScope, item.Request.ItemId, moveIsHq)
             .Select(static s => new LiveSlotSpec((int)s.InventoryType, s.Page, s.Slot, s.Quantity))
             .ToList();
         if (srcSpecs.Count == 0)
@@ -1495,7 +1851,7 @@ public sealed class StackMergeService : IDisposable
             return false;
         }
 
-        var dstSpecs = RetainerAddonHelper.FindLiveItemSlots(dstScope, item.Request.ItemId, item.Request.IsHq)
+        var dstSpecs = RetainerAddonHelper.FindLiveItemSlots(dstScope, item.Request.ItemId, moveIsHq)
             .Select(static s => new LiveSlotSpec((int)s.InventoryType, s.Page, s.Slot, s.Quantity))
             .ToList();
 
@@ -1537,10 +1893,12 @@ public sealed class StackMergeService : IDisposable
         }
 
         var dstDetail = dst.Quantity > 0 ? $"页{dst.Page}×{dst.Quantity}" : $"页{dst.Page}空格";
-        var desc = $"{srcLabel} → {dstLabel}：{item.DisplayLabel}（页{src.Page}×{src.Quantity} → {dstDetail}）";
+        var qTag = moveIsHq ? "HQ" : "NQ";
+        var desc = $"{srcLabel} → {dstLabel}：{item.Request.ItemName}[{qTag}]（页{src.Page}×{src.Quantity} → {dstDetail}）";
         this.CurrentStepDescription = $"正在移动：{desc}";
         this.activeMove = new ActiveMoveContext(
             item,
+            moveIsHq,
             effectKind,
             srcInv,
             src.Slot,
@@ -1587,7 +1945,7 @@ public sealed class StackMergeService : IDisposable
         }
 
         var itemId = move.Item.Request.ItemId;
-        var isHq = move.Item.Request.IsHq;
+        var isHq = move.MoveIsHq;
 
         var srcEmptied = srcItemId == 0 || srcQty == 0;
         var srcReduced = srcEmptied
@@ -1717,8 +2075,9 @@ public sealed class StackMergeService : IDisposable
 
     private void CompleteTask(string extraHint)
     {
-        var summary = this.CompletedMoves > 0
-            ? $"堆叠合并完成（{this.ModeDisplayName}）：共执行 {this.CompletedMoves} 次安全移动，实际腾出 {this.ActualSlotsSaved} 格。{extraHint}"
+        var lowerPart = this.LoweredStacksCount > 0 ? $"已降低品质 {this.LoweredStacksCount} 组，" : string.Empty;
+        var summary = (this.CompletedMoves > 0 || this.LoweredStacksCount > 0)
+            ? $"堆叠合并完成（{this.ModeDisplayName}）：{lowerPart}共执行 {this.CompletedMoves} 次移动，实际腾出 {this.ActualSlotsSaved} 格。{extraHint}"
             : $"堆叠合并检查完成：所选条目当前无需移动或均已达最优堆叠。{extraHint}";
         this.Finish(StackMergeStatus.Completed, summary.Trim(), printChat: true);
     }
@@ -1728,6 +2087,7 @@ public sealed class StackMergeService : IDisposable
         this.Status = finalStatus;
         this.state = ExecState.Idle;
         this.activeMove = null;
+        this.activeLowerQuality = null;
         this.CurrentStepDescription = "空闲";
         this.LastSummaryMessage = summary;
         this.inventory.SuspendPassiveRetainerScan = false;

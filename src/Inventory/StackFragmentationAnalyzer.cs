@@ -41,10 +41,50 @@ public sealed record StackLocationSlice(
     int PartialSlotCount = 0,
     int PartialQuantity = 0)
 {
-    public string? RetainerKey => this.Scope == InventoryScope.Retainer
-        && this.LocationKey.StartsWith("ret:", StringComparison.Ordinal)
-        ? this.LocationKey[4..]
-        : null;
+    public string BaseLocationKey
+    {
+        get
+        {
+            var sep = this.LocationKey.IndexOf('|');
+            return sep >= 0 ? this.LocationKey[..sep] : this.LocationKey;
+        }
+    }
+
+    public string BaseLocationName
+    {
+        get
+        {
+            if (this.LocationName.EndsWith("[HQ]", StringComparison.Ordinal)
+                || this.LocationName.EndsWith("[NQ]", StringComparison.Ordinal))
+            {
+                return this.LocationName[..^4];
+            }
+
+            return this.LocationName;
+        }
+    }
+
+    public bool? QualitySuffix => this.LocationKey.EndsWith("|HQ", StringComparison.Ordinal)
+        ? true
+        : this.LocationKey.EndsWith("|NQ", StringComparison.Ordinal)
+            ? false
+            : null;
+
+    public string? RetainerKey
+    {
+        get
+        {
+            if (this.Scope != InventoryScope.Retainer)
+            {
+                return null;
+            }
+
+            var baseKey = this.BaseLocationKey;
+            return baseKey.StartsWith("ret:", StringComparison.Ordinal)
+                ? baseKey[4..]
+                : null;
+        }
+    }
 }
 
 /// <summary>
@@ -381,6 +421,11 @@ public static class StackFragmentationAnalyzer
             }
 
             var slices = bucket.BuildSortedSlices(stackSize);
+            var recommendedBase = SelectRecommendedMixedTarget(slices);
+            var distinctBaseLocations = slices
+                .Select(static s => s.BaseLocationKey)
+                .Distinct(StringComparer.Ordinal)
+                .Count();
             var displayName = ResolveDisplayName(itemId, meta.Name, bucket.FallbackName);
 
             var group = new StackMergeGroup
@@ -395,10 +440,10 @@ public static class StackFragmentationAnalyzer
                 CurrentSlotCount = bucket.NqSlots + bucket.HqSlots,
                 MinSlotsNeeded = minCombined,
                 SaveableSlots = extraSave,
-                DistinctLocationCount = slices.Count,
-                RecommendedTargetKey = slices[0].LocationKey,
-                RecommendedTargetScope = slices[0].Scope,
-                RecommendedTargetName = slices[0].LocationName,
+                DistinctLocationCount = distinctBaseLocations,
+                RecommendedTargetKey = recommendedBase.BaseLocationKey,
+                RecommendedTargetScope = recommendedBase.Scope,
+                RecommendedTargetName = recommendedBase.BaseLocationName,
                 Locations = slices,
                 InvolvedScopes = slices.Select(static s => s.Scope).ToHashSet(),
                 NqQuantity = bucket.NqQuantity,
@@ -453,6 +498,30 @@ public static class StackFragmentationAnalyzer
             .ThenBy(static s => s.SortOrder)
             .ThenBy(static s => s.LocationName, StringComparer.CurrentCulture)
             .First();
+    }
+
+    private static StackLocationSlice SelectRecommendedMixedTarget(IReadOnlyList<StackLocationSlice> slices)
+    {
+        // NQ+HQ 降质合并优先选择已有 NQ 持仓的雇员，避免不必要地搬运 NQ 堆叠。
+        return slices
+            .GroupBy(static s => s.BaseLocationKey, StringComparer.Ordinal)
+            .Select(static g => new
+            {
+                Representative = g.First(),
+                Scope = g.First().Scope,
+                NqQuantity = g.Where(static s => s.QualitySuffix == false).Sum(static s => s.TotalQuantity),
+                TotalQuantity = g.Sum(static s => s.TotalQuantity),
+                SortOrder = g.Min(static s => s.SortOrder),
+                BaseName = g.First().BaseLocationName,
+            })
+            .OrderByDescending(static x => x.Scope == InventoryScope.Retainer)
+            .ThenByDescending(static x => x.NqQuantity > 0)
+            .ThenByDescending(static x => x.NqQuantity)
+            .ThenByDescending(static x => x.TotalQuantity)
+            .ThenBy(static x => x.SortOrder)
+            .ThenBy(static x => x.BaseName, StringComparer.CurrentCulture)
+            .First()
+            .Representative;
     }
 
     private static string ResolveDisplayName(uint itemId, string metaName, string fallbackName)

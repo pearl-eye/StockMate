@@ -2,8 +2,24 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using StockMate.Inventory;
+using StockMate.Knowledge;
 
 namespace StockMate.Automation;
+
+/// <summary>
+/// 允许「降低品质后合并」的老版本材料范围策略。
+/// </summary>
+public enum LowerQualityExpansionScope
+{
+    /// <summary>老版本材料（2.x ~ 6.x，排除当前 7.x 与无配方用途信息项）。</summary>
+    LegacyUpTo6x = 0,
+
+    /// <summary>早期版本材料（2.x ~ 5.x，排除 6.x / 7.x 与无配方用途信息项）。</summary>
+    EarlyUpTo5x = 1,
+
+    /// <summary>全部版本（含 7.x，慎用）。</summary>
+    AllExpansions = 2,
+}
 
 /// <summary>
 /// 半自动分散堆叠合并模式。
@@ -40,7 +56,8 @@ public sealed record StackMergeTarget(
     string DisplayName);
 
 /// <summary>
-/// 单条待合并物品请求（仅限同物品同品质，纯非破坏性移动，绝不丢弃、绝不卖店、绝不降质）。
+/// 单条待合并物品请求。默认仅执行同品质纯非破坏性移动；
+/// 仅当用户显式开启降质合并开关并通过二次确认弹窗时，LowerQualityToNq 才置为 true（将未满 HQ 降为 NQ 后合并）。
 /// </summary>
 public sealed record StackMergeItemRequest(
     uint ItemId,
@@ -50,7 +67,8 @@ public sealed record StackMergeItemRequest(
     StackMergeTarget Target,
     IReadOnlyList<StackLocationSlice> KnownLocations,
     int EstimatedSaveableSlots,
-    bool IncludePlayerBagPartials = true);
+    bool IncludePlayerBagPartials = true,
+    bool LowerQualityToNq = false);
 
 /// <summary>
 /// 纯数据实时槽位表示，解耦 FFXIVClientStructs 以便纯 C# 单测覆盖。
@@ -224,6 +242,81 @@ public static class StackMergePlanner
 
         return StackTransferDecision.NeedMoreSpace;
     }
+
+    /// <summary>
+    /// 判断指定物品在当前版本范围与白名单保护下是否允许参与「降低品质后合并」。
+    /// 永久保护白名单始终硬拦截；非 AllExpansions 模式下若知识索引未就绪或缺少版本信息也按保守策略排除。
+    /// </summary>
+    public static bool IsEligibleForLowerQuality(
+        UsageExpansionBand maxExpansionBand,
+        LowerQualityExpansionScope scope,
+        bool isProtected,
+        bool knowledgeReady,
+        out string blockedReason)
+    {
+        if (isProtected)
+        {
+            blockedReason = "已加入永久保护白名单，禁止降质。";
+            return false;
+        }
+
+        if (!knowledgeReady && scope != LowerQualityExpansionScope.AllExpansions)
+        {
+            blockedReason = "材料知识索引正在后台加载，暂不开放版本过滤降质。";
+            return false;
+        }
+
+        switch (scope)
+        {
+            case LowerQualityExpansionScope.LegacyUpTo6x:
+                if (maxExpansionBand == UsageExpansionBand.Dt7x)
+                {
+                    blockedReason = "当前 7.x 材料，默认保留 HQ。";
+                    return false;
+                }
+
+                if (maxExpansionBand == UsageExpansionBand.None)
+                {
+                    blockedReason = "无制作配方版本信息，按保守策略排除（仅“全部版本”可选）。";
+                    return false;
+                }
+
+                blockedReason = string.Empty;
+                return true;
+
+            case LowerQualityExpansionScope.EarlyUpTo5x:
+                if (maxExpansionBand is UsageExpansionBand.Ew6x or UsageExpansionBand.Dt7x)
+                {
+                    blockedReason = "6.x / 7.x 材料，超出早期版本降质范围。";
+                    return false;
+                }
+
+                if (maxExpansionBand == UsageExpansionBand.None)
+                {
+                    blockedReason = "无制作配方版本信息，按保守策略排除（仅“全部版本”可选）。";
+                    return false;
+                }
+
+                blockedReason = string.Empty;
+                return true;
+
+            case LowerQualityExpansionScope.AllExpansions:
+                blockedReason = string.Empty;
+                return true;
+
+            default:
+                blockedReason = "未知的降质范围配置。";
+                return false;
+        }
+    }
+
+    public static string GetLowerQualityScopeLabel(LowerQualityExpansionScope scope) => scope switch
+    {
+        LowerQualityExpansionScope.LegacyUpTo6x => "老版本 2.x~6.x（排除 7.x）",
+        LowerQualityExpansionScope.EarlyUpTo5x => "早期 2.x~5.x（排除 6.x/7.x）",
+        LowerQualityExpansionScope.AllExpansions => "全部版本（含 7.x，慎用）",
+        _ => "老版本 2.x~6.x（排除 7.x）",
+    };
 
     /// <summary>
     /// 按给定条目估算本次操作涉及的源雇员与目标雇员集合（去重且保序）。
