@@ -31,6 +31,8 @@ public sealed class RetainerOrganizationService : IDisposable
     private const double MoveVerifyTimeoutSeconds = 3.5d;
     private const double CloseFallbackTriggerSeconds = 0.75d;
     private const double RetainerMutationSettleSeconds = 0.40d;
+    private const double RetainerSortSettleSeconds = 0.80d;
+    private const double RetainerSortWaitTimeoutSeconds = 4.5d;
     private const double StepTimeoutSeconds = 12.0d;
     private const double BellLostGraceSeconds = 1.8d;
     private const int BagEmptySlotReserve = 1;
@@ -38,6 +40,7 @@ public sealed class RetainerOrganizationService : IDisposable
 
     private readonly IFramework framework;
     private readonly IGameGui gameGui;
+    private readonly IDataManager dataManager;
     private readonly ICondition condition;
     private readonly IClientState clientState;
     private readonly IPlayerState playerState;
@@ -47,6 +50,8 @@ public sealed class RetainerOrganizationService : IDisposable
     private readonly Func<bool> isOtherTaskRunning;
     private readonly List<string> recentLogs = [];
     private readonly List<string> skippedDetails = [];
+    private readonly HashSet<string> sortedRetainerKeys = new(StringComparer.Ordinal);
+    private readonly HashSet<string> retainersAwaitingSort = new(StringComparer.Ordinal);
 
     private OrganizationPlanMode activeMode;
     private ExecState state = ExecState.Idle;
@@ -70,11 +75,16 @@ public sealed class RetainerOrganizationService : IDisposable
     private bool openInventorySent;
     private bool closePrimarySent;
     private bool closeFallbackSent;
+    private bool autoSortRetainers;
+    private bool mutatedInCurrentVisit;
+    private DateTime sortSentAtUtc;
+    private string sortCommandSummary = string.Empty;
     private ActiveMoveContext? activeMove;
 
     public RetainerOrganizationService(
         IFramework framework,
         IGameGui gameGui,
+        IDataManager dataManager,
         ICondition condition,
         IClientState clientState,
         IPlayerState playerState,
@@ -85,6 +95,7 @@ public sealed class RetainerOrganizationService : IDisposable
     {
         this.framework = framework;
         this.gameGui = gameGui;
+        this.dataManager = dataManager;
         this.condition = condition;
         this.clientState = clientState;
         this.playerState = playerState;
@@ -107,12 +118,14 @@ public sealed class RetainerOrganizationService : IDisposable
         RetainerWaitMoveVerified = 6,
         RetainerSettleAndRefresh = 7,
         ClosingRetainer = 8,
+        RetainerSorting = 9,
     }
 
     private enum VisitKind
     {
         SourceRetrieve = 1,
         TargetDeposit = 2,
+        SortOnly = 3,
     }
 
     private enum MoveKind
@@ -178,6 +191,7 @@ public sealed class RetainerOrganizationService : IDisposable
     public int TotalPlannedEntries { get; private set; }
 
     public int CompletedMoves { get; private set; }
+    public int SortedRetainerCount => this.sortedRetainerKeys.Count;
 
     public int StackedSaves { get; private set; }
 
@@ -264,7 +278,8 @@ public sealed class RetainerOrganizationService : IDisposable
     public unsafe bool TryStart(
         OrganizationPlanMode mode,
         IReadOnlyList<OrganizationMoveEntry> selectedEntries,
-        out string message)
+        out string message,
+        bool autoSortRetainers = true)
     {
         if (!this.CanStart(selectedEntries, out message))
         {
@@ -272,6 +287,9 @@ public sealed class RetainerOrganizationService : IDisposable
         }
 
         this.skippedDetails.Clear();
+        this.sortedRetainerKeys.Clear();
+        this.retainersAwaitingSort.Clear();
+        this.autoSortRetainers = autoSortRetainers;
         this.activeMode = mode;
         this.CompletedMoves = 0;
         this.StackedSaves = 0;
@@ -470,6 +488,10 @@ public sealed class RetainerOrganizationService : IDisposable
                 this.TickRetainerWaitMoveVerified(now);
                 break;
 
+            case ExecState.RetainerSorting:
+                this.TickRetainerSorting(now);
+                break;
+
             case ExecState.RetainerSettleAndRefresh:
                 this.TickRetainerSettleAndRefresh(now);
                 break;
@@ -577,6 +599,24 @@ public sealed class RetainerOrganizationService : IDisposable
             return;
         }
 
+        // 备用目标可能始终未被使用，收尾时补整理因此延后的仓库。
+        if (this.retainersAwaitingSort.Count > 0)
+        {
+            var sortVisits = this.liveRetainerMap.Values
+                .Where(retainer => this.retainersAwaitingSort.Contains(retainer.RetainerKey))
+                .OrderBy(static retainer => retainer.SortOrder)
+                .Select(static retainer => new RetainerVisit(VisitKind.SortOnly, retainer))
+                .ToList();
+            if (sortVisits.Count > 0)
+            {
+                this.currentRoundVisits = sortVisits;
+                this.currentVisitIndex = 0;
+                this.TotalPlannedVisits = Math.Max(this.TotalPlannedVisits, this.CompletedVisits + sortVisits.Count);
+                this.StartCurrentVisit(now);
+                return;
+            }
+        }
+
         if (this.hitBagSpaceReserve && this.HasPendingSourceRetainers())
         {
             this.Finish(
@@ -663,6 +703,7 @@ public sealed class RetainerOrganizationService : IDisposable
 
     private unsafe void StartCurrentVisit(DateTime now)
     {
+        this.mutatedInCurrentVisit = false;
         var visit = this.currentRoundVisits[this.currentVisitIndex];
         this.retainerTaskIndex = 0;
 
@@ -704,7 +745,12 @@ public sealed class RetainerOrganizationService : IDisposable
     private unsafe void TickSelectingRetainer(DateTime now)
     {
         var visit = this.currentRoundVisits[this.currentVisitIndex];
-        var label = visit.Kind == VisitKind.SourceRetrieve ? "取出错位材料" : "归位存入材料";
+        var label = visit.Kind switch
+        {
+            VisitKind.SourceRetrieve => "取出错位材料",
+            VisitKind.SortOnly => "自动整理仓库",
+            _ => "归位存入材料",
+        };
         this.CurrentStepDescription = $"正在打开雇员（{label}）：{visit.Retainer.Name}";
 
         if (this.inventory.ActiveRetainerId == visit.Retainer.RetainerId
@@ -849,8 +895,24 @@ public sealed class RetainerOrganizationService : IDisposable
             return;
         }
 
+        if (RetainerAddonHelper.HasPendingInventoryOperations())
+        {
+            if ((now - this.stateEnteredAtUtc).TotalSeconds >= StepTimeoutSeconds)
+            {
+                this.Finish(OrganizationExecStatus.Aborted, "库存操作长时间未完成，已中止分仓整理。", printChat: true);
+            }
+
+            return;
+        }
+
         if (now < this.nextMoveReadyAtUtc)
         {
+            return;
+        }
+
+        if (visit.Kind == VisitKind.SortOnly)
+        {
+            this.EndRetainerVisit(now, retainer, allowSort: true);
             return;
         }
 
@@ -905,7 +967,7 @@ public sealed class RetainerOrganizationService : IDisposable
                     {
                         this.hitBagSpaceReserve = true;
                         this.AppendLog($"背包空位已达安全余量（保留 {BagEmptySlotReserve} 格），暂缓从“{retainer.Name}”取出，先切去目标雇员存入腾出空间。");
-                        this.EnterState(ExecState.RetainerSettleAndRefresh, now);
+                        this.EndRetainerVisit(now, retainer, allowSort: false);
                         return;
                     }
 
@@ -963,7 +1025,86 @@ public sealed class RetainerOrganizationService : IDisposable
             this.retainerTaskIndex++;
         }
 
+        this.EndRetainerVisit(now, retainer, allowSort: !this.hitBagSpaceReserve && !this.HasFutureWorkForRetainer(retainer.RetainerKey));
+    }
+
+    private bool HasFutureWorkForRetainer(string retainerKey)
+    {
+        return this.tasks.Any(task => !task.AllTargetsFull
+            && (task.RemainingSourceRetainers.Contains(retainerKey)
+                || ((task.PendingDepositQuantity > 0 || task.RemainingSourceRetainers.Count > 0)
+                    && task.CandidateTargetKeys.IndexOf(retainerKey) >= task.ActiveTargetIndex)));
+    }
+
+    private void EndRetainerVisit(DateTime now, AutoScanRetainerTarget retainer, bool allowSort)
+    {
+        var key = retainer.RetainerKey;
+        if (this.autoSortRetainers && this.mutatedInCurrentVisit)
+        {
+            this.retainersAwaitingSort.Add(key);
+        }
+
+        if (allowSort && this.retainersAwaitingSort.Remove(key) && !this.sortedRetainerKeys.Contains(key)
+            && RetainerAddonHelper.CountEmptySlotsInScope(InventoryScope.Retainer, out _) < RetainerSwapPlanner.RetainerTotalSlots)
+        {
+            this.EnterState(ExecState.RetainerSorting, now);
+            return;
+        }
+
         this.EnterState(ExecState.RetainerSettleAndRefresh, now);
+    }
+
+    private unsafe void TickRetainerSorting(DateTime now)
+    {
+        var retainer = this.currentRoundVisits[this.currentVisitIndex].Retainer;
+        this.CurrentStepDescription = $"正在自动整理雇员仓库：{retainer.Name}";
+        if (this.sortSentAtUtc == default)
+        {
+            var elapsed = (now - this.stateEnteredAtUtc).TotalSeconds;
+            if (elapsed < RetainerMutationSettleSeconds)
+            {
+                return;
+            }
+
+            if (elapsed < RetainerSortWaitTimeoutSeconds
+                && this.inventory.ActiveRetainerId == retainer.RetainerId
+                && !RetainerAddonHelper.HasPendingInventoryOperations()
+                && !RetainerAddonHelper.IsActiveRetainerSorting()
+                && RetainerAddonHelper.TryGetReadyRetainerInventoryAddon(this.gameGui, out _))
+            {
+                if (RetainerAddonHelper.TryExecuteNativeRetainerSort(this.gameGui, this.dataManager, out this.sortCommandSummary))
+                {
+                    this.sortSentAtUtc = now;
+                    this.lastActionAtUtc = now;
+                    this.sortedRetainerKeys.Add(retainer.RetainerKey);
+                    var started = $"已触发游戏自带整理：{retainer.Name}。";
+                    this.AppendLog(started);
+                    RetainerAddonHelper.TryGetActiveRetainerSorterProgress(out var startIdx, out var startPct);
+                    this.log.Debug($"[StockMate] {started} {this.sortCommandSummary}，sortIdx={startIdx}，pct={startPct}。");
+                    return;
+                }
+            }
+            else if (elapsed < RetainerSortWaitTimeoutSeconds)
+            {
+                return;
+            }
+
+            var message = $"未能触发自动整理：{retainer.Name}，已跳过并继续。";
+            this.AppendLog(message);
+            this.log.Debug($"[StockMate] {message} {this.sortCommandSummary}");
+            this.EnterState(ExecState.RetainerSettleAndRefresh, now);
+            return;
+        }
+
+        var sinceSent = (now - this.sortSentAtUtc).TotalSeconds;
+        if (sinceSent >= RetainerSortWaitTimeoutSeconds
+            || (sinceSent >= RetainerSortSettleSeconds && !RetainerAddonHelper.IsActiveRetainerSorting()
+                && !RetainerAddonHelper.HasPendingInventoryOperations()))
+        {
+            RetainerAddonHelper.TryGetActiveRetainerSorterProgress(out var sortIdx, out var sortPct);
+            this.log.Debug($"[StockMate] 分仓整理等待结束：{retainer.Name}，{this.sortCommandSummary}，elapsedMs={sinceSent * 1000:F0}，sortIdx={sortIdx}，pct={sortPct}。");
+            this.EnterState(ExecState.RetainerSettleAndRefresh, now);
+        }
     }
 
     private void TickRetainerWaitMoveVerified(DateTime now)
@@ -983,6 +1124,12 @@ public sealed class RetainerOrganizationService : IDisposable
 
         if (timedOut)
         {
+            if (RetainerAddonHelper.HasPendingInventoryOperations())
+            {
+                this.Finish(OrganizationExecStatus.Aborted, "库存操作超时，移动结果尚未核实，已中止分仓整理。", printChat: true);
+                return;
+            }
+
             this.activeMove.Task.TimedOutInCurrentStep = true;
             this.RecordSkipped(this.activeMove.Task.DisplayLabel, $"移动超时未生效（{this.activeMove.Description}），已安全跳过");
             this.activeMove = null;
@@ -996,7 +1143,8 @@ public sealed class RetainerOrganizationService : IDisposable
         var visit = this.currentRoundVisits[this.currentVisitIndex];
         this.CurrentStepDescription = $"正在刷新雇员仓库缓存：{visit.Retainer.Name}";
 
-        if ((now - this.stateEnteredAtUtc).TotalSeconds < RetainerMutationSettleSeconds)
+        if ((now - this.stateEnteredAtUtc).TotalSeconds < RetainerMutationSettleSeconds
+            || RetainerAddonHelper.HasPendingInventoryOperations())
         {
             return;
         }
@@ -1022,7 +1170,7 @@ public sealed class RetainerOrganizationService : IDisposable
 
         this.retainerListReadySinceUtc = now;
 
-        if (!this.isDepositPhase && this.hitBagSpaceReserve)
+        if (visit.Kind != VisitKind.SortOnly && !this.isDepositPhase && this.hitBagSpaceReserve)
         {
             this.BeginNextRound(now);
             return;
@@ -1035,7 +1183,7 @@ public sealed class RetainerOrganizationService : IDisposable
             return;
         }
 
-        if (this.isDepositPhase && this.hitBagSpaceReserve && this.HasPendingSourceRetainers() && this.depositedMovesThisRound > 0)
+        if (visit.Kind != VisitKind.SortOnly && this.isDepositPhase && this.hitBagSpaceReserve && this.HasPendingSourceRetainers() && this.depositedMovesThisRound > 0)
         {
             this.hitBagSpaceReserve = false;
             this.AppendLog($"已完成一批目标归位（{this.depositedMovesThisRound} 次存入），自动继续拉取剩余错位材料……");
@@ -1137,7 +1285,7 @@ public sealed class RetainerOrganizationService : IDisposable
             return true;
         }
 
-        if (!RetainerAddonHelper.TryReadLiveSlotDetailed(
+        if (RetainerAddonHelper.HasPendingInventoryOperations() || !RetainerAddonHelper.TryReadLiveSlotDetailed(
                 move.SrcContainer,
                 move.SrcSlot,
                 out var srcItemId,
@@ -1168,6 +1316,7 @@ public sealed class RetainerOrganizationService : IDisposable
         {
             var actualMoved = srcEmptied ? move.BeforeSrcQty : Math.Max(0, move.BeforeSrcQty - srcQty);
             this.CompletedMoves++;
+            this.mutatedInCurrentVisit = true;
             if (srcEmptied && move.BeforeDstQty > 0)
             {
                 this.StackedSaves++;
@@ -1278,6 +1427,11 @@ public sealed class RetainerOrganizationService : IDisposable
 
     private void Finish(OrganizationExecStatus finalStatus, string summary, bool printChat)
     {
+        if (finalStatus == OrganizationExecStatus.Completed && this.SortedRetainerCount > 0)
+        {
+            summary += $"已自动整理 {this.SortedRetainerCount} 名雇员仓库。";
+        }
+
         this.Status = finalStatus;
         this.state = ExecState.Idle;
         this.activeMove = null;
@@ -1299,6 +1453,8 @@ public sealed class RetainerOrganizationService : IDisposable
     {
         this.state = nextState;
         this.stateEnteredAtUtc = now;
+        this.sortSentAtUtc = default;
+        this.sortCommandSummary = string.Empty;
         this.selectRetainerSent = false;
         this.openInventorySent = false;
         this.closePrimarySent = false;

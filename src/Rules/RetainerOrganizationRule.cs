@@ -426,6 +426,45 @@ public sealed class RetainerOrganizationStore
         return list.FirstOrDefault(r => r.AssignedRetainerKeys.Any(k => string.Equals(k, retainerKey, StringComparison.Ordinal)));
     }
 
+    /// <summary>对换两名雇员的规则归属，保留各自原有的分配位置。</summary>
+    public bool SwapRetainerAssignments(string characterKey, string retainerKeyA, string retainerKeyB)
+    {
+        if (string.IsNullOrWhiteSpace(characterKey)
+            || string.IsNullOrWhiteSpace(retainerKeyA)
+            || string.IsNullOrWhiteSpace(retainerKeyB)
+            || string.Equals(retainerKeyA, retainerKeyB, StringComparison.Ordinal)
+            || !this.rulesByCharacter.TryGetValue(characterKey, out var list))
+        {
+            return false;
+        }
+
+        var replaced = false;
+        foreach (var rule in list)
+        {
+            var keys = rule.AssignedRetainerKeys;
+            for (var i = 0; i < keys.Count; i++)
+            {
+                if (string.Equals(keys[i], retainerKeyA, StringComparison.Ordinal))
+                {
+                    keys[i] = retainerKeyB;
+                    replaced = true;
+                }
+                else if (string.Equals(keys[i], retainerKeyB, StringComparison.Ordinal))
+                {
+                    keys[i] = retainerKeyA;
+                    replaced = true;
+                }
+            }
+        }
+
+        if (replaced)
+        {
+            this.Revision++;
+        }
+
+        return replaced;
+    }
+
     public void TouchRevision()
     {
         this.Revision++;
