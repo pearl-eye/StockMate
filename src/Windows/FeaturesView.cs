@@ -1447,8 +1447,9 @@ internal sealed class FeaturesView
         var disposal = this.plugin.BatchDisposal;
         var stackMerge = this.plugin.StackMerge;
         var orgExec = this.plugin.RetainerOrganization;
+        var swapExec = this.plugin.RetainerSwap;
 
-        ImGui.TextWrapped("本页用于监控正在运行的自动全量扫描雇员、分仓归位整理、分散堆叠合并与跨雇员批量卖店/丢弃任务，并提供随时中止入口与跳过项明细。");
+        ImGui.TextWrapped("本页用于监控雇员自动扫描、分仓整理、整仓对换、堆叠合并与批量处置任务，并提供停止入口与跳过项明细。");
         ImGui.Separator();
         ImGui.Spacing();
 
@@ -1498,6 +1499,17 @@ internal sealed class FeaturesView
                 orgExec.Stop();
             }
         }
+        else if (swapExec.IsRunning)
+        {
+            UiFormat.DrawColoredText(UiFormat.ColorGold, "当前运行任务：雇员整仓对换");
+            ImGui.TextWrapped($"当前步骤：{swapExec.CurrentStepDescription}");
+            ImGui.ProgressBar(swapExec.Progress, new Vector2(-1f, 20f),
+                $"已完成 {swapExec.CompletedMoves} / {swapExec.TotalPlannedMoves} 次移动（已访问 {swapExec.CompletedVisits} 次）");
+            if (ImGui.Button("立即停止当前整仓对换任务"u8))
+            {
+                swapExec.Stop();
+            }
+        }
         else if (autoScan.IsRunning)
         {
             UiFormat.DrawColoredText(UiFormat.ColorAccent, "当前运行任务：传唤铃全量扫描全部雇员");
@@ -1517,6 +1529,7 @@ internal sealed class FeaturesView
             UiFormat.DrawColoredText(UiFormat.ColorMuted, "当前任务状态：空闲（无正在执行的自动化任务）");
             ImGui.TextWrapped($"最近扫描：{autoScan.LastSummaryMessage}");
             ImGui.TextWrapped($"最近分仓：{orgExec.LastSummaryMessage}");
+            ImGui.TextWrapped($"最近对换：{swapExec.LastSummaryMessage}");
             ImGui.TextWrapped($"最近合并：{stackMerge.LastSummaryMessage}");
             ImGui.TextWrapped($"最近处置：{disposal.LastSummaryMessage}");
         }
@@ -1578,9 +1591,39 @@ internal sealed class FeaturesView
             ImGui.EndChild();
         }
 
+        if (swapExec.SkippedDetails.Count > 0)
+        {
+            ImGui.Spacing();
+            ImGui.Separator();
+            UiFormat.DrawColoredText(UiFormat.ColorWarning, $"最近一次整仓对换跳过明细（{swapExec.SkippedDetails.Count} 项）");
+            var height = MathF.Min(110f, (swapExec.SkippedDetails.Count * 20f) + 14f);
+            if (ImGui.BeginChild("StockMateSwapStatusSkipped"u8, new Vector2(0f, height), true, ImGuiWindowFlags.None))
+            {
+                foreach (var detail in swapExec.SkippedDetails)
+                {
+                    ImGui.Bullet();
+                    ImGui.SameLine();
+                    ImGui.TextWrapped(detail);
+                }
+            }
+
+            ImGui.EndChild();
+        }
+
         ImGui.Spacing();
         ImGui.Separator();
         UiFormat.DrawColoredText(UiFormat.ColorAccent, "最近执行记录");
+        if (swapExec.RecentLogs.Count > 0 && ImGui.CollapsingHeader("雇员整仓对换记录###FeaturesSwapLogs"u8))
+        {
+            var height = MathF.Min(140f, (swapExec.RecentLogs.Count * 20f) + 14f);
+            if (ImGui.BeginChild("StockMateSwapStatusLogs"u8, new Vector2(0f, height), true, ImGuiWindowFlags.None))
+            {
+                DrawLogList(swapExec.RecentLogs, "暂无整仓对换记录。");
+            }
+
+            ImGui.EndChild();
+        }
+
         ImGui.Spacing();
 
         var logHeight = MathF.Max(140f, ImGui.GetContentRegionAvail().Y);

@@ -9,7 +9,8 @@ public readonly record struct ItemMetadata(
     uint IconId,
     uint NpcSellPrice,
     bool IsIndisposable,
-    uint StackSize = 1u)
+    uint StackSize = 1u,
+    bool IsUnique = false)
 {
     public bool CanSellToNpc => this.NpcSellPrice > 0;
 }

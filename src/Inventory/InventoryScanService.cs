@@ -4,6 +4,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using Dalamud.Game.Inventory;
 using Dalamud.Game.Inventory.InventoryEventArgTypes;
+using Dalamud.Memory;
 using Dalamud.Plugin.Services;
 using FFXIVClientStructs.FFXIV.Client.Game;
 using FFXIVClientStructs.FFXIV.Client.UI.Misc;
@@ -159,7 +160,7 @@ public sealed class InventoryScanService : IDisposable
             return cached;
         }
 
-        var metadata = new ItemMetadata(itemId, string.Empty, 0u, 0u, false, 1u);
+        var metadata = new ItemMetadata(itemId, string.Empty, 0u, 0u, false, 1u, IsUnique: false);
         try
         {
             this.itemSheet ??= this.dataManager.GetExcelSheet<Item>();
@@ -171,7 +172,8 @@ public sealed class InventoryScanService : IDisposable
                     row.Icon,
                     row.PriceLow,
                     row.IsIndisposable,
-                    Math.Max(1u, row.StackSize));
+                    Math.Max(1u, row.StackSize),
+                    IsUnique: row.IsUnique);
             }
         }
         catch (Exception ex)
@@ -294,10 +296,24 @@ public sealed class InventoryScanService : IDisposable
                 string.Equals(this.ActiveRetainerKey, key, StringComparison.Ordinal),
                 scannedThisSession,
                 lastScanned,
-                cachedItemCount));
+                cachedItemCount,
+                ReadRetainerComment(retainer->RetainerId)));
         }
 
         return result;
+    }
+
+    /// <summary>读取游戏原生雇员备注，保留原文中的空格与标点。</summary>
+    internal static unsafe string ReadRetainerComment(ulong retainerId)
+    {
+        var module = RetainerCommentModule.Instance();
+        if (module is null || retainerId == 0)
+        {
+            return string.Empty;
+        }
+
+        var comment = module->GetComment(retainerId);
+        return comment.HasValue ? MemoryHelper.ReadStringNullTerminated((nint)comment.Value) : string.Empty;
     }
 
     /// <summary>

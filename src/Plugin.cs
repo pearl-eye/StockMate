@@ -86,7 +86,8 @@ public sealed class Plugin : IDalamudPlugin
             this.Inventory,
             () => this.RetainerAutoScan.IsRunning
                 || (this.StackMerge?.IsRunning ?? false)
-                || (this.RetainerOrganization?.IsRunning ?? false),
+                || (this.RetainerOrganization?.IsRunning ?? false)
+                || (this.RetainerSwap?.IsRunning ?? false),
             this.ManualOverrides.IsProtected);
         this.StackMerge = new StackMergeService(
             framework,
@@ -99,11 +100,13 @@ public sealed class Plugin : IDalamudPlugin
             this.Inventory,
             () => this.RetainerAutoScan.IsRunning
                 || this.BatchDisposal.IsRunning
-                || (this.RetainerOrganization?.IsRunning ?? false),
+                || (this.RetainerOrganization?.IsRunning ?? false)
+                || (this.RetainerSwap?.IsRunning ?? false),
             this.ManualOverrides.IsProtected);
         this.RetainerOrganization = new RetainerOrganizationService(
             framework,
             gameGui,
+            dataManager,
             condition,
             clientState,
             playerState,
@@ -112,11 +115,29 @@ public sealed class Plugin : IDalamudPlugin
             this.Inventory,
             () => this.RetainerAutoScan.IsRunning
                 || this.BatchDisposal.IsRunning
-                || this.StackMerge.IsRunning);
+                || this.StackMerge.IsRunning
+                || (this.RetainerSwap?.IsRunning ?? false));
+        this.RetainerSwap = new RetainerSwapService(
+            framework,
+            gameGui,
+            dataManager,
+            condition,
+            clientState,
+            playerState,
+            chatGui,
+            log,
+            this.Inventory,
+            this.OrganizationRules,
+            this.SaveConfiguration,
+            () => this.RetainerAutoScan.IsRunning
+                || this.BatchDisposal.IsRunning
+                || this.StackMerge.IsRunning
+                || this.RetainerOrganization.IsRunning);
         this.RetainerAutoScan.IsOtherTaskRunning = () =>
             this.BatchDisposal.IsRunning
             || this.StackMerge.IsRunning
-            || this.RetainerOrganization.IsRunning;
+            || this.RetainerOrganization.IsRunning
+            || (this.RetainerSwap?.IsRunning ?? false);
 
         this.mainWindow = new MainWindow(this);
         this.windowSystem.AddWindow(this.mainWindow);
@@ -154,6 +175,8 @@ public sealed class Plugin : IDalamudPlugin
 
     public RetainerOrganizationService RetainerOrganization { get; }
 
+    public RetainerSwapService RetainerSwap { get; }
+
     public ITextureProvider TextureProvider { get; }
 
     public string VersionText { get; }
@@ -185,6 +208,7 @@ public sealed class Plugin : IDalamudPlugin
         this.pluginInterface.UiBuilder.OpenConfigUi -= this.OpenMainWindow;
         this.pluginInterface.UiBuilder.OpenMainUi -= this.OpenMainWindow;
         this.windowSystem.RemoveAllWindows();
+        this.RetainerSwap.Dispose();
         this.RetainerOrganization.Dispose();
         this.StackMerge.Dispose();
         this.BatchDisposal.Dispose();

@@ -13,4 +13,5 @@ public sealed record RetainerScanInfo(
     bool IsActive,
     bool IsScannedThisSession,
     DateTime? LastScannedAtUtc,
-    int CachedItemCount);
+    int CachedItemCount,
+    string Comment = "");

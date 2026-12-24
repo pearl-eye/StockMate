@@ -122,7 +122,8 @@ public sealed class MainWindow : Window
             var disposal = this.plugin.BatchDisposal;
             var stackMerge = this.plugin.StackMerge;
             var orgExec = this.plugin.RetainerOrganization;
-            var anyRunning = autoScan.IsRunning || disposal.IsRunning || stackMerge.IsRunning || orgExec.IsRunning;
+            var swapExec = this.plugin.RetainerSwap;
+            var anyRunning = autoScan.IsRunning || disposal.IsRunning || stackMerge.IsRunning || orgExec.IsRunning || swapExec.IsRunning;
             var footerHeight = anyRunning ? 104f : 76f;
             var remainingY = ImGui.GetContentRegionAvail().Y - footerHeight;
             if (remainingY > 0f)
@@ -183,6 +184,14 @@ public sealed class MainWindow : Window
                 if (ImGui.Button("停止整理###SidebarStopOrg"u8, new Vector2(-1f, 0f)))
                 {
                     orgExec.Stop();
+                }
+            }
+            else if (swapExec.IsRunning)
+            {
+                UiFormat.DrawColoredText(UiFormat.ColorGold, $"整仓对换：{swapExec.CompletedMoves}/{swapExec.TotalPlannedMoves}");
+                if (ImGui.Button("停止对换###SidebarStopSwap"u8, new Vector2(-1f, 0f)))
+                {
+                    swapExec.Stop();
                 }
             }
             else if (autoScan.IsRunning)
