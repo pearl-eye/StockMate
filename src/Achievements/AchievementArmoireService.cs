@@ -622,7 +622,39 @@ public sealed class AchievementArmoireService
                 }
             }
 
-            // 2) 背包 / 陆行鸟包 / 已缓存的雇员仓库（复用库存快照）。
+            // 1.5) 实时当前打开雇员的装备栏（若当前正打开雇员，实时优先于本地缓存）。
+            string? liveRetainerEquippedKey = null;
+            if (this.inventory.ActiveRetainerId != 0)
+            {
+                var invManager = InventoryManager.Instance();
+                var retEqContainer = invManager != null
+                    ? invManager->GetInventoryContainer((InventoryType)GameInventoryType.RetainerEquippedItems)
+                    : null;
+                if (retEqContainer != null && (retEqContainer->IsLoaded || (retEqContainer->Items != null && retEqContainer->Size > 0)))
+                {
+                    liveRetainerEquippedKey = this.inventory.ActiveRetainerKey;
+                    var activeRetName = this.inventory.ActiveRetainerName;
+                    var eqLabel = string.IsNullOrWhiteSpace(activeRetName)
+                        ? "当前雇员装备中"
+                        : $"雇员「{activeRetName}」装备中";
+                    var eqItems = this.gameInventory.GetInventoryItems(GameInventoryType.RetainerEquippedItems);
+                    foreach (var item in eqItems)
+                    {
+                        if (item.IsEmpty || item.Quantity <= 0)
+                        {
+                            continue;
+                        }
+
+                        var itemId = item.BaseItemId;
+                        if (data.ItemIds.Contains(itemId))
+                        {
+                            AddLocation(liveHeld, itemId, eqLabel);
+                        }
+                    }
+                }
+            }
+
+            // 2) 背包 / 陆行鸟包 / 已缓存的雇员仓库与雇员装备栏（复用库存快照）。
             if (snapshot is not null)
             {
                 foreach (var container in snapshot.Containers)
@@ -633,6 +665,25 @@ public sealed class AchievementArmoireService
                         if (stack.Quantity > 0 && data.ItemIds.Contains(stack.ItemId))
                         {
                             AddLocation(snapshotHeld, stack.ItemId, label);
+                        }
+                    }
+                }
+
+                foreach (var (retKey, equippedSnap) in snapshot.RetainerEquippedByKey)
+                {
+                    if (string.Equals(retKey, liveRetainerEquippedKey, StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+
+                    var eqLabel = string.IsNullOrWhiteSpace(equippedSnap.RetainerName)
+                        ? "雇员装备中"
+                        : $"雇员「{equippedSnap.RetainerName}」装备中";
+                    foreach (var itemId in equippedSnap.ItemIds)
+                    {
+                        if (data.ItemIds.Contains(itemId))
+                        {
+                            AddLocation(snapshotHeld, itemId, eqLabel);
                         }
                     }
                 }

@@ -119,7 +119,7 @@ public sealed class AchievementRewardStatus
     /// <summary>是否当前在投影台（幻化柜）中发现该道具。</summary>
     public bool HeldInGlamourDresser { get; init; }
 
-    /// <summary>当前找到的持有位置文案（背包 / 陆行鸟包 / 雇员 / 兵装库 / 已装备 / 投影台）。</summary>
+    /// <summary>当前找到的持有位置文案（背包 / 陆行鸟包 / 雇员仓库 / 雇员装备栏 / 兵装库 / 已装备 / 投影台）。</summary>
     public IReadOnlyList<string> HeldLocations { get; init; } = [];
 }
 
@@ -175,8 +175,14 @@ public sealed class AchievementArmoireReport
         this.Entries = entries;
         this.KindOptions = kindOptions;
 
+        var shopSet = new HashSet<string>(StringComparer.Ordinal);
         foreach (var item in entries)
         {
+            if (!string.IsNullOrEmpty(item.Entry.RepurchaseShopName))
+            {
+                shopSet.Add(item.Entry.RepurchaseShopName);
+            }
+
             if (item.Entry.CanStoreInArmoire)
             {
                 this.ArmoireCatalogCount++;
@@ -242,6 +248,10 @@ public sealed class AchievementArmoireReport
                     break;
             }
         }
+
+        var shopOptions = new List<string>(shopSet);
+        shopOptions.Sort(StringComparer.CurrentCulture);
+        this.RepurchaseShopOptions = shopOptions;
     }
 
     public bool CatalogReady { get; }
@@ -272,6 +282,9 @@ public sealed class AchievementArmoireReport
     public IReadOnlyList<AchievementRewardStatus> Entries { get; }
 
     public IReadOnlyList<AchievementKindOption> KindOptions { get; }
+
+    /// <summary>目录中涉及的失物管理人回购商店名称列表（升序去重，如「再次购买成就报酬1/2/3」）。</summary>
+    public IReadOnlyList<string> RepurchaseShopOptions { get; }
 
     public int TotalCount => this.Entries.Count;
 

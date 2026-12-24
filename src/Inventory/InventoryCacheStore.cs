@@ -41,6 +41,12 @@ public sealed class InventoryCacheStore
                 snapshot.Containers ??= [];
                 snapshot.ArmoireCabinetRowIds ??= [];
                 snapshot.GlamourDresserItemIds ??= [];
+                snapshot.RetainerEquippedByKey ??= new(StringComparer.Ordinal);
+                foreach (var equipped in snapshot.RetainerEquippedByKey.Values)
+                {
+                    equipped.ItemIds ??= [];
+                }
+
                 foreach (var container in snapshot.Containers)
                 {
                     container.Items ??= [];

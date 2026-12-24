@@ -452,6 +452,8 @@ public sealed class InventoryScanService : IDisposable
                 now);
         }
 
+        this.CaptureActiveRetainerEquipped(retainerKey, retainerName, now, requireLoadedFlag: allPagesLoaded);
+
         this.lastScannedRetainerId = currentRetainerId;
         this.retainerRefreshRequested = false;
         this.MarkDirty(now);
@@ -865,8 +867,56 @@ public sealed class InventoryScanService : IDisposable
                 now);
         }
 
+        this.CaptureActiveRetainerEquipped(retainerKey, retainerName, now, requireLoadedFlag);
+
         this.MarkDirty(now);
         return true;
+    }
+
+    private void CaptureActiveRetainerEquipped(
+        string retainerKey,
+        string retainerName,
+        DateTime now,
+        bool requireLoadedFlag)
+    {
+        if (this.currentSnapshot is null)
+        {
+            return;
+        }
+
+        var readable = requireLoadedFlag
+            ? IsContainerLoaded(GameInventoryType.RetainerEquippedItems)
+            : IsContainerAvailable(GameInventoryType.RetainerEquippedItems);
+        if (!readable)
+        {
+            return;
+        }
+
+        var uniqueIds = new HashSet<uint>();
+        var items = this.gameInventory.GetInventoryItems(GameInventoryType.RetainerEquippedItems);
+        foreach (var item in items)
+        {
+            if (item.IsEmpty || item.Quantity <= 0)
+            {
+                continue;
+            }
+
+            var baseItemId = item.BaseItemId;
+            if (baseItemId != 0)
+            {
+                uniqueIds.Add(baseItemId);
+            }
+        }
+
+        var sortedIds = uniqueIds.ToList();
+        sortedIds.Sort();
+
+        this.currentSnapshot.RetainerEquippedByKey[retainerKey] = new RetainerEquippedSnapshot
+        {
+            RetainerName = retainerName,
+            ScannedAtUtc = now,
+            ItemIds = sortedIds,
+        };
     }
 
     private bool TryUpdateContainer(
