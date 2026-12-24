@@ -73,6 +73,7 @@ internal sealed class OrganizationView
     private long cachedPolicyRev = -1;
     private long cachedOverrideRev = -1;
     private long cachedOrgRev = -1;
+    private long cachedKnowledgeRev = -1;
     private OrganizationPlanMode cachedPlanMode;
     private bool cachedIncludeBag;
     private OrganizationPlanResult cachedFullPlan = OrganizationPlanResult.Empty;
@@ -115,6 +116,11 @@ internal sealed class OrganizationView
             ImGui.Separator();
             ImGui.TextWrapped("尚未读取到当前角色的雇员列表。请先与传唤铃交互一次（或执行雇员全量扫描），即可在此分配雇员与规划分仓。");
             return;
+        }
+
+        if (!this.plugin.Knowledge.IsReady)
+        {
+            UiFormat.DrawColoredText(UiFormat.ColorAccent, "提示：制作材料知识索引正在后台构建，完成后将自动刷新规则匹配结果……");
         }
 
         this.EnsurePlansFresh(charKey, snapshot, retainers, rules);
@@ -904,6 +910,11 @@ internal sealed class OrganizationView
         }
 
         // 确保按最新模式更新基础计划
+        if (!this.plugin.Knowledge.IsReady)
+        {
+            UiFormat.DrawColoredText(UiFormat.ColorAccent, "提示：制作材料知识索引正在后台构建，完成后将自动刷新规则匹配结果……");
+        }
+
         this.EnsurePlansFresh(charKey, snapshot, retainers, rules);
 
         // 计算当前勾选后的搬家项集合与实时预期占位
@@ -1273,12 +1284,14 @@ internal sealed class OrganizationView
         var policyRev = this.plugin.Policy.Revision;
         var overrideRev = this.plugin.ManualOverrides.Revision;
         var orgRev = this.plugin.OrganizationRules.Revision;
+        var knowledgeRev = this.plugin.Knowledge.IndexRevision;
 
         var baseChanged = !string.Equals(this.cachedCharKey, charKey, StringComparison.Ordinal)
             || this.cachedSnapshotRev != snapRev
             || this.cachedPolicyRev != policyRev
             || this.cachedOverrideRev != overrideRev
-            || this.cachedOrgRev != orgRev;
+            || this.cachedOrgRev != orgRev
+            || this.cachedKnowledgeRev != knowledgeRev;
 
         if (baseChanged || this.cachedPlanMode != this.activeMode || this.cachedIncludeBag != this.includeBagInCrossRetainer)
         {
@@ -1310,6 +1323,7 @@ internal sealed class OrganizationView
         this.cachedPolicyRev = policyRev;
         this.cachedOverrideRev = overrideRev;
         this.cachedOrgRev = orgRev;
+        this.cachedKnowledgeRev = knowledgeRev;
     }
 
     private OrganizationItemFact ResolveItemFact(uint itemId)

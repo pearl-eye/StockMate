@@ -189,6 +189,7 @@ public sealed class Plugin : IDalamudPlugin
         this.BatchDisposal.Dispose();
         this.RetainerAutoScan.Dispose();
         this.Inventory.Dispose();
+        this.Knowledge.Dispose();
         this.commandManager.RemoveHandler(CommandName);
         this.log.Information("[StockMate] 已卸载。");
     }

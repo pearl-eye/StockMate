@@ -283,10 +283,19 @@ internal sealed class FeaturesView
             "把来源卡片拖到不同档位。低难度捷径命中即判低难度，无视其他来源和权重；高难度加权按权重计分，0 表示不参与判定。");
         ImGui.TextWrapped(
             "同一物品命中多个高难度来源时，难度分取命中的最小权重。拖动卡片的上半部插到前面，下半部插到后面；改动会自动保存并实时重算全部库存结论。");
-        var stats = this.plugin.Knowledge.Stats;
-        UiFormat.DrawColoredTextWrapped(
-            UiFormat.ColorMuted,
-            $"本地知识库已就绪（{stats.BuildElapsedMs} ms）：制作材料 {stats.MaterialInScopeCount} 种（可递归子配方 {stats.CraftableRecipeItemCount}）  |  金币 {stats.GilShopItemCount}、随时采集 {stats.AnyTimeGatheringItemCount}、限时采集 {stats.TimedGatheringItemCount}、特殊货币 {stats.SpecialCurrencyItemCount}、怪物掉落 {stats.MonsterDropItemCount}、潜水艇/飞空艇 {stats.SubmarineAirshipItemCount}、雇员18h探索 {stats.RetainerVentureItemCount}、副本 {stats.DungeonDropItemCount}、分解/精选 {stats.DesynthOrReductionItemCount}、园艺 {stats.GardeningItemCount}。");
+        if (!this.plugin.Knowledge.IsReady)
+        {
+            UiFormat.DrawColoredTextWrapped(
+                UiFormat.ColorWarning,
+                "本地知识库正在后台异步构建中，完成后将自动显示统计并刷新结论…");
+        }
+        else
+        {
+            var stats = this.plugin.Knowledge.Stats;
+            UiFormat.DrawColoredTextWrapped(
+                UiFormat.ColorMuted,
+                $"本地知识库已就绪（{stats.BuildElapsedMs} ms）：制作材料 {stats.MaterialInScopeCount} 种（可递归子配方 {stats.CraftableRecipeItemCount}）  |  金币 {stats.GilShopItemCount}、随时采集 {stats.AnyTimeGatheringItemCount}、限时采集 {stats.TimedGatheringItemCount}、特殊货币 {stats.SpecialCurrencyItemCount}、怪物掉落 {stats.MonsterDropItemCount}、潜水艇/飞空艇 {stats.SubmarineAirshipItemCount}、雇员18h探索 {stats.RetainerVentureItemCount}、副本 {stats.DungeonDropItemCount}、分解/精选 {stats.DesynthOrReductionItemCount}、园艺 {stats.GardeningItemCount}。");
+        }
         ImGui.Separator();
 
         var unconfigured = this.plugin.Policy.UnconfiguredRules;

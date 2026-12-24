@@ -17,6 +17,8 @@ namespace StockMate.Windows;
 /// </summary>
 internal sealed class InventoryView
 {
+    private const string RowContextPopupId = "StockMateInvRowCtx";
+
     private readonly Plugin plugin;
     private readonly InventoryScope scope;
     private readonly DisposalConfirmModal confirmModal;
@@ -41,6 +43,66 @@ internal sealed class InventoryView
     private bool sortDescending;
     private string? actionToastMessage;
     private long actionToastTick;
+
+    // 1 级缓存：随快照/规则/白名单/知识索引版本变更才重建全量行与统计
+    private string? cachedCharKey;
+    private long cachedSnapshotRev = -1;
+    private int cachedPolicyRev = -1;
+    private long cachedOverrideRev = -1;
+    private long cachedKnowledgeRev = -1;
+    private long cachedAllRowsVersion;
+    private List<ContainerSnapshot> cachedScopeContainers = [];
+    private List<InventoryRowViewModel> cachedAllRows = [];
+    private List<(string Key, string Name, int Order)> cachedRetainerOptions = [];
+    private int cachedTotalStacks;
+    private int cachedTotalQuantity;
+    private int cachedFreshContainers;
+    private int cachedStaleContainers;
+    private int cachedMaterialCount;
+    private int cachedNonMaterialCount;
+    private int cachedMatLowCount;
+    private int cachedMatHighCount;
+    private int cachedMatPendingCount;
+    private int cachedAllLowCount;
+    private int cachedAllHighCount;
+    private int cachedAllPendingCount;
+
+    // 2 级缓存：随筛选条件/排序签名变更才重算可见行
+    private long selectionRevision;
+    private bool hasVisibleCache;
+    private InventoryFilterSignature cachedFilterSig;
+    private List<InventoryRowViewModel> cachedVisibleRows = [];
+
+    // 选中摘要缓存：随全量行或勾选变化才重算
+    private long cachedSelectionSummaryRowsVersion = -1;
+    private long cachedSelectionSummaryRev = -1;
+    private List<InventoryRowViewModel> cachedSelectedRows = [];
+    private int cachedSelectedQty;
+    private long cachedEstimatedGil;
+    private int cachedSelectedRetainers;
+
+    // 右键菜单提升到 Clipper 循环外，避免滚动裁切关闭弹窗
+    private InventoryRowViewModel? contextMenuRow;
+    private bool openContextMenuPopup;
+
+    private readonly record struct InventoryFilterSignature(
+        long AllRowsVersion,
+        string SearchText,
+        string SelectedRetainerKey,
+        QualityFilter QualityFilter,
+        VerdictFilter VerdictFilter,
+        int SourceFilterCode,
+        int ExpansionsMask,
+        string UsageLevelMinText,
+        string UsageLevelMaxText,
+        RecipeFeatureFilter RecipeFeatureFilter,
+        ManualMarkFilter ManualMarkFilter,
+        StackStatusFilter StackStatusFilter,
+        bool OnlyCraftingMaterials,
+        bool OnlySelected,
+        long SelectionRevision,
+        InventorySortField SortField,
+        bool SortDescending);
 
     public InventoryView(
         Plugin plugin,
@@ -80,27 +142,19 @@ internal sealed class InventoryView
             return;
         }
 
-        var scopeContainers = snapshot.Containers
-            .Where(container => container.Scope == this.scope)
-            .OrderBy(static container => container.RetainerOrder ?? int.MaxValue)
-            .ThenBy(static container => container.RetainerName ?? string.Empty, StringComparer.CurrentCulture)
-            .ThenBy(static container => container.Page)
-            .ToList();
+        this.EnsureRowsCache(snapshot, inventory);
 
-        var allRows = this.BuildRows(scopeContainers, inventory, out var totalStacks, out var totalQuantity);
-        this.PruneSelection(allRows);
-
-        this.DrawHeaderSummary(snapshot, scopeContainers, allRows, totalStacks, totalQuantity);
-        this.DrawCoverageHeader(scopeContainers, inventory);
+        this.DrawHeaderSummary(snapshot);
+        this.DrawCoverageHeader(this.cachedScopeContainers, inventory);
         ImGui.Separator();
 
-        this.DrawFilterAndSortBar(allRows);
-        var visibleRows = this.ApplyFilterAndSort(allRows);
+        this.DrawFilterAndSortBar();
+        var visibleRows = this.GetVisibleRows();
 
-        this.DrawSelectionAndActionBar(allRows, visibleRows);
+        this.DrawSelectionAndActionBar(visibleRows);
         ImGui.Separator();
 
-        if (allRows.Count == 0)
+        if (this.cachedAllRows.Count == 0)
         {
             ImGui.TextWrapped(this.scope == InventoryScope.Retainer
                 ? "当前尚无已缓存的雇员仓库物品。请手动打开雇员，或前往【功能】页扫描全部雇员。"
@@ -115,7 +169,7 @@ internal sealed class InventoryView
             {
                 ImGui.TextWrapped("当前没有已勾选的物品。取消勾选“仅看已勾选”即可返回浏览全部条目。");
             }
-            else if (this.onlyCraftingMaterials && allRows.All(static r => !r.IsMaterialInScope))
+            else if (this.onlyCraftingMaterials && this.cachedMaterialCount == 0)
             {
                 ImGui.TextWrapped("当前容器中没有识别为制作配方材料的物品。如需查看非材料杂项，可取消勾选“仅显示制作材料”。");
             }
@@ -132,32 +186,236 @@ internal sealed class InventoryView
         ImGui.PopID();
     }
 
-    private void DrawHeaderSummary(
-        CharacterInventorySnapshot snapshot,
-        IReadOnlyList<ContainerSnapshot> scopeContainers,
-        IReadOnlyList<InventoryRowViewModel> allRows,
-        int totalStacks,
-        int totalQuantity)
+    private void EnsureRowsCache(CharacterInventorySnapshot snapshot, InventoryScanService inventory)
     {
-        var inventory = this.plugin.Inventory;
+        var charKey = snapshot.CharacterKey;
+        var snapRev = inventory.SnapshotRevision;
+        var policyRev = this.plugin.Policy.Revision;
+        var overrideRev = this.plugin.ManualOverrides.Revision;
+        var knowledgeRev = this.plugin.Knowledge.IndexRevision;
+
+        if (string.Equals(this.cachedCharKey, charKey, StringComparison.Ordinal)
+            && this.cachedSnapshotRev == snapRev
+            && this.cachedPolicyRev == policyRev
+            && this.cachedOverrideRev == overrideRev
+            && this.cachedKnowledgeRev == knowledgeRev)
+        {
+            return;
+        }
+
+        var scopeContainers = snapshot.Containers
+            .Where(container => container.Scope == this.scope)
+            .OrderBy(static container => container.RetainerOrder ?? int.MaxValue)
+            .ThenBy(static container => container.RetainerName ?? string.Empty, StringComparer.CurrentCulture)
+            .ThenBy(static container => container.Page)
+            .ToList();
+
+        var allRows = this.BuildRows(scopeContainers, inventory, out var totalStacks, out var totalQuantity);
+
         var freshContainers = scopeContainers.Count(c => c.LastScannedAtUtc >= inventory.SessionStartedAtUtc);
         var staleContainers = scopeContainers.Count - freshContainers;
-        var materialRows = allRows.Where(static r => r.IsMaterialInScope).ToList();
-        var filteredNonMaterials = allRows.Count - materialRows.Count;
-        var statSource = this.onlyCraftingMaterials ? materialRows : allRows;
-        var lowCount = statSource.Count(static r => r.Verdict.Verdict == RuleVerdict.LowDifficulty);
-        var highCount = statSource.Count(static r => r.Verdict.Verdict == RuleVerdict.HighDifficulty);
-        var pendingCount = statSource.Count - lowCount - highCount;
+
+        var matCount = 0;
+        var matLow = 0;
+        var matHigh = 0;
+        var matPending = 0;
+        var allLow = 0;
+        var allHigh = 0;
+        var allPending = 0;
+        foreach (var row in allRows)
+        {
+            var verdict = row.Verdict.Verdict;
+            if (verdict == RuleVerdict.LowDifficulty)
+            {
+                allLow++;
+            }
+            else if (verdict == RuleVerdict.HighDifficulty)
+            {
+                allHigh++;
+            }
+            else
+            {
+                allPending++;
+            }
+
+            if (row.IsMaterialInScope)
+            {
+                matCount++;
+                if (verdict == RuleVerdict.LowDifficulty)
+                {
+                    matLow++;
+                }
+                else if (verdict == RuleVerdict.HighDifficulty)
+                {
+                    matHigh++;
+                }
+                else
+                {
+                    matPending++;
+                }
+            }
+        }
+
+        this.cachedScopeContainers = scopeContainers;
+        this.cachedAllRows = allRows;
+        this.cachedTotalStacks = totalStacks;
+        this.cachedTotalQuantity = totalQuantity;
+        this.cachedFreshContainers = freshContainers;
+        this.cachedStaleContainers = staleContainers;
+        this.cachedMaterialCount = matCount;
+        this.cachedNonMaterialCount = allRows.Count - matCount;
+        this.cachedMatLowCount = matLow;
+        this.cachedMatHighCount = matHigh;
+        this.cachedMatPendingCount = matPending;
+        this.cachedAllLowCount = allLow;
+        this.cachedAllHighCount = allHigh;
+        this.cachedAllPendingCount = allPending;
+
+        this.cachedRetainerOptions = this.scope == InventoryScope.Retainer
+            ? allRows
+                .Where(static row => !string.IsNullOrEmpty(row.RetainerKey))
+                .GroupBy(static row => row.RetainerKey!, StringComparer.Ordinal)
+                .Select(static group => (
+                    Key: group.Key,
+                    Name: group.First().RetainerName,
+                    Order: group.Min(static r => r.RetainerOrder)))
+                .OrderBy(static item => item.Order)
+                .ThenBy(static item => item.Name, StringComparer.CurrentCulture)
+                .ToList()
+            : [];
+
+        this.cachedCharKey = charKey;
+        this.cachedSnapshotRev = snapRev;
+        this.cachedPolicyRev = policyRev;
+        this.cachedOverrideRev = overrideRev;
+        this.cachedKnowledgeRev = knowledgeRev;
+        this.cachedAllRowsVersion++;
+        this.hasVisibleCache = false;
+        this.cachedSelectionSummaryRowsVersion = -1;
+
+        this.PruneSelection(allRows);
+    }
+
+    private List<InventoryRowViewModel> GetVisibleRows()
+    {
+        var signature = new InventoryFilterSignature(
+            this.cachedAllRowsVersion,
+            this.searchText,
+            this.selectedRetainerKey,
+            this.qualityFilter,
+            this.verdictFilter,
+            this.sourceFilterCode,
+            ComputeExpansionsMask(this.selectedExpansions),
+            this.usageLevelMinText,
+            this.usageLevelMaxText,
+            this.recipeFeatureFilter,
+            this.manualMarkFilter,
+            this.stackStatusFilter,
+            this.onlyCraftingMaterials,
+            this.onlySelected,
+            this.onlySelected ? this.selectionRevision : 0L,
+            this.sortField,
+            this.sortDescending);
+
+        if (this.hasVisibleCache && this.cachedFilterSig.Equals(signature))
+        {
+            return this.cachedVisibleRows;
+        }
+
+        this.cachedVisibleRows = this.ApplyFilterAndSort(this.cachedAllRows);
+        this.cachedFilterSig = signature;
+        this.hasVisibleCache = true;
+        return this.cachedVisibleRows;
+    }
+
+    private void EnsureSelectionSummaryCache()
+    {
+        if (this.cachedSelectionSummaryRowsVersion == this.cachedAllRowsVersion
+            && this.cachedSelectionSummaryRev == this.selectionRevision)
+        {
+            return;
+        }
+
+        if (this.selectedKeys.Count == 0)
+        {
+            this.cachedSelectedRows = [];
+            this.cachedSelectedQty = 0;
+            this.cachedEstimatedGil = 0;
+            this.cachedSelectedRetainers = 0;
+        }
+        else
+        {
+            var selectedRows = new List<InventoryRowViewModel>(this.selectedKeys.Count);
+            var selectedQty = 0;
+            long estimatedGil = 0;
+            HashSet<string>? retainerKeys = this.scope == InventoryScope.Retainer
+                ? new HashSet<string>(StringComparer.Ordinal)
+                : null;
+
+            foreach (var row in this.cachedAllRows)
+            {
+                if (!this.selectedKeys.Contains(row.SelectionKey))
+                {
+                    continue;
+                }
+
+                selectedRows.Add(row);
+                selectedQty += row.TotalQuantity;
+                if (row.CanSellToNpc)
+                {
+                    estimatedGil += row.EstimatedNpcGil;
+                }
+
+                if (retainerKeys is not null && !string.IsNullOrEmpty(row.RetainerKey))
+                {
+                    retainerKeys.Add(row.RetainerKey);
+                }
+            }
+
+            this.cachedSelectedRows = selectedRows;
+            this.cachedSelectedQty = selectedQty;
+            this.cachedEstimatedGil = estimatedGil;
+            this.cachedSelectedRetainers = retainerKeys?.Count ?? 0;
+        }
+
+        this.cachedSelectionSummaryRowsVersion = this.cachedAllRowsVersion;
+        this.cachedSelectionSummaryRev = this.selectionRevision;
+    }
+
+    private static int ComputeExpansionsMask(HashSet<UsageExpansionBand> bands)
+    {
+        var mask = 0;
+        foreach (var band in bands)
+        {
+            mask |= 1 << (int)band;
+        }
+
+        return mask;
+    }
+
+    private void DrawHeaderSummary(CharacterInventorySnapshot snapshot)
+    {
+        var inventory = this.plugin.Inventory;
+        var lowCount = this.onlyCraftingMaterials ? this.cachedMatLowCount : this.cachedAllLowCount;
+        var highCount = this.onlyCraftingMaterials ? this.cachedMatHighCount : this.cachedAllHighCount;
+        var pendingCount = this.onlyCraftingMaterials ? this.cachedMatPendingCount : this.cachedAllPendingCount;
 
         ImGui.SameLine(0f, 14f);
         UiFormat.DrawColoredText(
             UiFormat.ColorMuted,
-            $"角色：{snapshot.CharacterName}  |  已缓存 {scopeContainers.Count} 页（本次已读 {freshContainers} / 旧快照 {staleContainers}）  |  {totalStacks} 格 / {totalQuantity} 件");
+            $"角色：{snapshot.CharacterName}  |  已缓存 {this.cachedScopeContainers.Count} 页（本次已读 {this.cachedFreshContainers} / 旧快照 {this.cachedStaleContainers}）  |  {this.cachedTotalStacks} 格 / {this.cachedTotalQuantity} 件");
 
         ImGui.SameLine();
         if (ImGui.SmallButton("重新扫描"u8))
         {
             inventory.RequestImmediateRefresh();
+        }
+
+        if (!this.plugin.Knowledge.IsReady)
+        {
+            UiFormat.DrawColoredText(
+                UiFormat.ColorWarning,
+                "材料知识索引正在后台加载，完成后将自动刷新材料归类、结论与用途…");
         }
 
         if (this.scope == InventoryScope.Retainer && !string.IsNullOrEmpty(inventory.ActiveRetainerName))
@@ -168,8 +426,8 @@ internal sealed class InventoryView
         }
 
         var scopeLabel = this.onlyCraftingMaterials
-            ? $"制作材料 {materialRows.Count} 条（已隐藏 {filteredNonMaterials} 条非材料）"
-            : $"全部物品 {allRows.Count} 条（含 {materialRows.Count} 条制作材料、{filteredNonMaterials} 条非材料）";
+            ? $"制作材料 {this.cachedMaterialCount} 条（已隐藏 {this.cachedNonMaterialCount} 条非材料）"
+            : $"全部物品 {this.cachedAllRows.Count} 条（含 {this.cachedMaterialCount} 条制作材料、{this.cachedNonMaterialCount} 条非材料）";
         UiFormat.DrawColoredText(
             UiFormat.ColorMuted,
             $"{scopeLabel}  |  可精简 {lowCount}  /  建议保留 {highCount}  /  待人工确认 {pendingCount}（右键物品或结论可设永久保护 / 人工覆盖）");
@@ -206,7 +464,7 @@ internal sealed class InventoryView
         ImGui.EndChild();
     }
 
-    private void DrawFilterAndSortBar(IReadOnlyList<InventoryRowViewModel> allRows)
+    private void DrawFilterAndSortBar()
     {
         // 第 1 行：基础筛选（统一带中文标签）
         ImGui.AlignTextToFramePadding();
@@ -217,16 +475,7 @@ internal sealed class InventoryView
 
         if (this.scope == InventoryScope.Retainer)
         {
-            var retainers = allRows
-                .Where(static row => !string.IsNullOrEmpty(row.RetainerKey))
-                .GroupBy(static row => row.RetainerKey!, StringComparer.Ordinal)
-                .Select(static group => (
-                    Key: group.Key,
-                    Name: group.First().RetainerName,
-                    Order: group.Min(static r => r.RetainerOrder)))
-                .OrderBy(static item => item.Order)
-                .ThenBy(static item => item.Name, StringComparer.CurrentCulture)
-                .ToList();
+            var retainers = this.cachedRetainerOptions;
 
             var currentRetainerLabel = string.IsNullOrEmpty(this.selectedRetainerKey)
                 ? "全部雇员"
@@ -638,30 +887,40 @@ internal sealed class InventoryView
         _ => "默认排序",
     };
 
-    private void DrawSelectionAndActionBar(
-        IReadOnlyList<InventoryRowViewModel> allRows,
-        IReadOnlyList<InventoryRowViewModel> visibleRows)
+    private void DrawSelectionAndActionBar(IReadOnlyList<InventoryRowViewModel> visibleRows)
     {
         if (ImGui.SmallButton("全选当前"u8))
         {
+            var changed = false;
             foreach (var row in visibleRows)
             {
                 if (!row.IsProtected)
                 {
-                    this.selectedKeys.Add(row.SelectionKey);
+                    changed |= this.selectedKeys.Add(row.SelectionKey);
                 }
+            }
+
+            if (changed)
+            {
+                this.selectionRevision++;
             }
         }
 
         ImGui.SameLine();
         if (ImGui.SmallButton("一键勾选【可精简】"u8))
         {
+            var changed = false;
             foreach (var row in visibleRows)
             {
                 if (!row.IsProtected && row.Verdict.Verdict == RuleVerdict.LowDifficulty)
                 {
-                    this.selectedKeys.Add(row.SelectionKey);
+                    changed |= this.selectedKeys.Add(row.SelectionKey);
                 }
+            }
+
+            if (changed)
+            {
+                this.selectionRevision++;
             }
         }
 
@@ -673,11 +932,12 @@ internal sealed class InventoryView
         ImGui.SameLine();
         if (ImGui.SmallButton("反选"u8))
         {
+            var changed = false;
             foreach (var row in visibleRows)
             {
                 if (row.IsProtected)
                 {
-                    this.selectedKeys.Remove(row.SelectionKey);
+                    changed |= this.selectedKeys.Remove(row.SelectionKey);
                     continue;
                 }
 
@@ -685,30 +945,37 @@ internal sealed class InventoryView
                 {
                     this.selectedKeys.Remove(row.SelectionKey);
                 }
+
+                changed = true;
+            }
+
+            if (changed)
+            {
+                this.selectionRevision++;
             }
         }
 
         ImGui.SameLine();
         if (ImGui.SmallButton("清空勾选"u8))
         {
-            this.selectedKeys.Clear();
+            if (this.selectedKeys.Count > 0)
+            {
+                this.selectedKeys.Clear();
+                this.selectionRevision++;
+            }
         }
 
-        var selectedRows = allRows.Where(row => this.selectedKeys.Contains(row.SelectionKey)).ToList();
-        var selectedQty = selectedRows.Sum(static row => row.TotalQuantity);
-        var estimatedGil = selectedRows.Where(static r => r.CanSellToNpc).Sum(static r => r.EstimatedNpcGil);
+        this.EnsureSelectionSummaryCache();
+        var selectedRows = this.cachedSelectedRows;
+        var selectedQty = this.cachedSelectedQty;
+        var estimatedGil = this.cachedEstimatedGil;
 
         ImGui.SameLine(0f, 16f);
         if (this.scope == InventoryScope.Retainer)
         {
-            var selectedRetainers = selectedRows
-                .Select(static row => row.RetainerKey)
-                .Where(static key => !string.IsNullOrEmpty(key))
-                .Distinct(StringComparer.Ordinal)
-                .Count();
             UiFormat.DrawColoredText(
                 selectedRows.Count > 0 ? UiFormat.ColorAccent : UiFormat.ColorMuted,
-                $"已选 {selectedRows.Count} 项（{selectedQty} 件，跨 {selectedRetainers} 名雇员，卖店预计 {UiFormat.FormatGil(estimatedGil)}）");
+                $"已选 {selectedRows.Count} 项（{selectedQty} 件，跨 {this.cachedSelectedRetainers} 名雇员，卖店预计 {UiFormat.FormatGil(estimatedGil)}）");
         }
         else
         {
@@ -731,9 +998,15 @@ internal sealed class InventoryView
                 this.plugin.SaveConfiguration();
             }
 
+            var removedSelection = false;
             foreach (var row in selectedRows)
             {
-                this.selectedKeys.Remove(row.SelectionKey);
+                removedSelection |= this.selectedKeys.Remove(row.SelectionKey);
+            }
+
+            if (removedSelection)
+            {
+                this.selectionRevision++;
             }
 
             this.actionToastMessage = added > 0
@@ -765,8 +1038,12 @@ internal sealed class InventoryView
                 this.confirmModal.Open(
                     this.scope,
                     DisposalActionKind.SellToNpcForGil,
-                    selectedRows,
-                    () => this.selectedKeys.Clear());
+                    selectedRows.ToList(),
+                    () =>
+                    {
+                        this.selectedKeys.Clear();
+                        this.selectionRevision++;
+                    });
             }
 
             UiFormat.PopButtonStyle();
@@ -786,8 +1063,12 @@ internal sealed class InventoryView
             this.confirmModal.Open(
                 this.scope,
                 DisposalActionKind.Discard,
-                selectedRows,
-                () => this.selectedKeys.Clear());
+                selectedRows.ToList(),
+                () =>
+                {
+                    this.selectedKeys.Clear();
+                    this.selectionRevision++;
+                });
         }
 
         UiFormat.PopButtonStyle();
@@ -865,205 +1146,235 @@ internal sealed class InventoryView
         ImGui.TableSetupColumn("重要度 / 结论"u8, ImGuiTableColumnFlags.WidthFixed, 244f);
         ImGui.TableHeadersRow();
 
-        foreach (var row in rows)
+        var clipper = ImGui.ImGuiListClipper();
+        try
         {
-            ImGui.TableNextRow();
-            ImGui.PushID(row.SelectionKey);
-
-            // 1. 复选框（已加入永久保护名单的物品锁定不可勾选）
-            ImGui.TableNextColumn();
-            if (row.IsProtected)
+            clipper.Begin(rows.Count);
+            while (clipper.Step())
             {
-                ImGui.AlignTextToFramePadding();
-                UiFormat.DrawColoredText(UiFormat.ColorGold, "保护");
-                if (ImGui.IsItemHovered())
+                for (var i = clipper.DisplayStart; i < clipper.DisplayEnd; i++)
                 {
-                    ImGui.SetTooltip("已加入个人永久保护名单，禁止勾选、卖店与丢弃。\n右键此行的物品或结论列可取消保护或编辑备注。");
-                }
+                    var row = rows[i];
+                    ImGui.TableNextRow();
+                    ImGui.PushID(row.SelectionKey);
 
-                if (ImGui.IsItemClicked(ImGuiMouseButton.Right))
-                {
-                    ImGui.OpenPopup("rowCtx"u8);
-                }
-            }
-            else
-            {
-                var isSelected = this.selectedKeys.Contains(row.SelectionKey);
-                if (ImGui.Checkbox("##chk"u8, ref isSelected))
-                {
-                    if (isSelected)
+                    // 1. 复选框（已加入永久保护名单的物品锁定不可勾选）
+                    ImGui.TableNextColumn();
+                    if (row.IsProtected)
                     {
-                        this.selectedKeys.Add(row.SelectionKey);
+                        ImGui.AlignTextToFramePadding();
+                        UiFormat.DrawColoredText(UiFormat.ColorGold, "保护");
+                        if (ImGui.IsItemHovered())
+                        {
+                            ImGui.SetTooltip("已加入个人永久保护名单，禁止勾选、卖店与丢弃。\n右键此行的物品或结论列可取消保护或编辑备注。");
+                        }
+
+                        if (ImGui.IsItemClicked(ImGuiMouseButton.Right))
+                        {
+                            this.contextMenuRow = row;
+                            this.openContextMenuPopup = true;
+                        }
                     }
                     else
                     {
-                        this.selectedKeys.Remove(row.SelectionKey);
+                        var isSelected = this.selectedKeys.Contains(row.SelectionKey);
+                        if (ImGui.Checkbox("##chk"u8, ref isSelected))
+                        {
+                            if (isSelected)
+                            {
+                                this.selectedKeys.Add(row.SelectionKey);
+                            }
+                            else
+                            {
+                                this.selectedKeys.Remove(row.SelectionKey);
+                            }
+
+                            this.selectionRevision++;
+                        }
                     }
+
+                    // 2. 物品图标 + 名称（支持右键快捷设置白名单/覆盖）
+                    ImGui.TableNextColumn();
+                    UiFormat.DrawGameIcon(this.plugin.TextureProvider, row.IconId, row.IsHq, 20f);
+                    ImGui.SameLine(0f, 6f);
+                    ImGui.AlignTextToFramePadding();
+                    if (row.IsProtected)
+                    {
+                        UiFormat.DrawColoredText(UiFormat.ColorGold, row.DisplayName);
+                    }
+                    else
+                    {
+                        ImGui.TextUnformatted(row.DisplayName);
+                    }
+
+                    if (ImGui.IsItemClicked(ImGuiMouseButton.Right))
+                    {
+                        this.contextMenuRow = row;
+                        this.openContextMenuPopup = true;
+                    }
+
+                    if (ImGui.IsItemHovered())
+                    {
+                        var indisposableNote = row.IsIndisposable ? "\n状态：不可丢弃物品" : string.Empty;
+                        var priceNote = row.CanSellToNpc
+                            ? $"NPC 回收单价：{UiFormat.FormatGil(row.NpcSellPrice)}（整行约 {UiFormat.FormatGil(row.EstimatedNpcGil)}）"
+                            : "NPC 回收：不可卖店";
+                        var usageBrief = row.Usage.HasUsage
+                            ? $"\n制作用途：{row.Usage.FormatCompactLabel()}（点击“用途 / 版本”列查看全部配方）"
+                            : "\n制作用途：无制作配方用途";
+                        ImGui.SetTooltip(
+                            $"{row.DisplayName} [{row.QualityLabel}]\n物品 ID：{row.ItemId}\n{priceNote}{indisposableNote}{usageBrief}\n提示：右键可设永久保护 / 人工覆盖 / 个人备注\n\n{row.SourceSummary}");
+                    }
+
+                    // 3. 品质 NQ / HQ
+                    ImGui.TableNextColumn();
+                    UiFormat.DrawColoredText(row.IsHq ? UiFormat.ColorHq : UiFormat.ColorMuted, row.QualityLabel);
+
+                    // 4. 数量
+                    ImGui.TableNextColumn();
+                    ImGui.TextUnformatted(row.TotalQuantity.ToString(CultureInfo.InvariantCulture));
+                    if (row.Slots.Count > 1 && ImGui.IsItemHovered())
+                    {
+                        ImGui.SetTooltip($"分布在 {row.Slots.Count} 个格子：{row.FormatPageSummary()}");
+                    }
+
+                    // 5. 来源（雇员 / 页）+ 分散堆叠省格角标
+                    ImGui.TableNextColumn();
+                    var locationText = row.FormatLocation();
+                    ImGui.TextUnformatted(locationText);
+                    var locationHovered = ImGui.IsItemHovered();
+                    if (row.MergeGroup is { SaveableSlots: > 0 } mg)
+                    {
+                        ImGui.SameLine(0f, 6f);
+                        var badgeText = mg.IssueKind == StackAuditIssueKind.CrossLocationFragmented
+                            ? $"[跨{mg.DistinctLocationCount}处·省{mg.SaveableSlots}格]"
+                            : $"[碎格·省{mg.SaveableSlots}格]";
+                        var badgeColor = mg.IssueKind == StackAuditIssueKind.CrossLocationFragmented
+                            ? UiFormat.ColorAccent
+                            : UiFormat.ColorWarning;
+                        UiFormat.DrawColoredText(badgeColor, badgeText);
+                        locationHovered |= ImGui.IsItemHovered();
+                    }
+                    else if (row.MixedQualityGroup is not null)
+                    {
+                        ImGui.SameLine(0f, 6f);
+                        UiFormat.DrawColoredText(UiFormat.ColorGoldMuted, "[NQ+HQ]");
+                        locationHovered |= ImGui.IsItemHovered();
+                    }
+
+                    if (locationHovered)
+                    {
+                        var freshness = row.IsFreshThisSession ? "本次会话已读取" : "旧快照";
+                        var tip = $"{locationText}\n上次读取：{UiFormat.FormatLocalTime(row.LastScannedAtUtc)}（{freshness}）";
+                        if (row.MergeGroup is not null)
+                        {
+                            tip += $"\n\n{row.MergeGroup.FormatTooltip()}";
+                        }
+
+                        if (row.MixedQualityGroup is not null)
+                        {
+                            tip += $"\n\n{row.MixedQualityGroup.FormatTooltip()}";
+                        }
+
+                        ImGui.SetTooltip(tip);
+                    }
+
+                    // 6. 卖店单价
+                    ImGui.TableNextColumn();
+                    if (row.CanSellToNpc)
+                    {
+                        ImGui.TextUnformatted(row.FormatNpcPriceLabel());
+                    }
+                    else
+                    {
+                        UiFormat.DrawColoredText(UiFormat.ColorMuted, "不可卖店");
+                    }
+
+                    // 7. 用途 / 版本（悬停看前 10 种代表成品，点击打开完整反查弹窗）
+                    ImGui.TableNextColumn();
+                    var usageLabel = row.Usage.FormatCompactLabel();
+                    if (row.Usage.HasUsage)
+                    {
+                        ImGui.PushStyleColor(ImGuiCol.Text, UiFormat.GetExpansionColor(row.Usage.MaxExpansionBand));
+                        if (ImGui.Selectable($"{usageLabel}##usageBtn", false, ImGuiSelectableFlags.None))
+                        {
+                            this.usageModal.Open(row.ItemId, row.IconId, row.IsHq, row.DisplayName, row.Usage);
+                        }
+
+                        ImGui.PopStyleColor();
+                    }
+                    else
+                    {
+                        UiFormat.DrawColoredText(UiFormat.ColorMuted, usageLabel);
+                    }
+
+                    if (ImGui.IsItemHovered())
+                    {
+                        ImGui.SetTooltip(row.UsageTooltip);
+                    }
+
+                    // 8. 重要度 / 结论（支持右键快捷设置白名单/覆盖）
+                    ImGui.TableNextColumn();
+                    var verdictColor = row.IsProtected
+                        ? UiFormat.ColorGold
+                        : UiFormat.GetVerdictColor(row.Verdict.Verdict);
+                    UiFormat.DrawColoredText(verdictColor, row.FormatCompactVerdictLabel());
+                    if (ImGui.IsItemClicked(ImGuiMouseButton.Right))
+                    {
+                        this.contextMenuRow = row;
+                        this.openContextMenuPopup = true;
+                    }
+
+                    if (ImGui.IsItemHovered())
+                    {
+                        ImGui.SetTooltip(row.SourceSummary);
+                    }
+
+                    ImGui.PopID();
                 }
             }
-
-            // 2. 物品图标 + 名称（支持右键快捷设置白名单/覆盖）
-            ImGui.TableNextColumn();
-            UiFormat.DrawGameIcon(this.plugin.TextureProvider, row.IconId, row.IsHq, 20f);
-            ImGui.SameLine(0f, 6f);
-            ImGui.AlignTextToFramePadding();
-            if (row.IsProtected)
-            {
-                UiFormat.DrawColoredText(UiFormat.ColorGold, row.DisplayName);
-            }
-            else
-            {
-                ImGui.TextUnformatted(row.DisplayName);
-            }
-
-            if (ImGui.IsItemClicked(ImGuiMouseButton.Right))
-            {
-                ImGui.OpenPopup("rowCtx"u8);
-            }
-
-            if (ImGui.IsItemHovered())
-            {
-                var indisposableNote = row.IsIndisposable ? "\n状态：不可丢弃物品" : string.Empty;
-                var priceNote = row.CanSellToNpc
-                    ? $"NPC 回收单价：{UiFormat.FormatGil(row.NpcSellPrice)}（整行约 {UiFormat.FormatGil(row.EstimatedNpcGil)}）"
-                    : "NPC 回收：不可卖店";
-                var usageBrief = row.Usage.HasUsage
-                    ? $"\n制作用途：{row.Usage.FormatCompactLabel()}（点击“用途 / 版本”列查看全部配方）"
-                    : "\n制作用途：无制作配方用途";
-                ImGui.SetTooltip(
-                    $"{row.DisplayName} [{row.QualityLabel}]\n物品 ID：{row.ItemId}\n{priceNote}{indisposableNote}{usageBrief}\n提示：右键可设永久保护 / 人工覆盖 / 个人备注\n\n{row.SourceSummary}");
-            }
-
-            // 3. 品质 NQ / HQ
-            ImGui.TableNextColumn();
-            UiFormat.DrawColoredText(row.IsHq ? UiFormat.ColorHq : UiFormat.ColorMuted, row.QualityLabel);
-
-            // 4. 数量
-            ImGui.TableNextColumn();
-            ImGui.TextUnformatted(row.TotalQuantity.ToString(CultureInfo.InvariantCulture));
-            if (row.Slots.Count > 1 && ImGui.IsItemHovered())
-            {
-                ImGui.SetTooltip($"分布在 {row.Slots.Count} 个格子：{row.FormatPageSummary()}");
-            }
-
-            // 5. 来源（雇员 / 页）+ 分散堆叠省格角标
-            ImGui.TableNextColumn();
-            var locationText = row.FormatLocation();
-            ImGui.TextUnformatted(locationText);
-            var locationHovered = ImGui.IsItemHovered();
-            if (row.MergeGroup is { SaveableSlots: > 0 } mg)
-            {
-                ImGui.SameLine(0f, 6f);
-                var badgeText = mg.IssueKind == StackAuditIssueKind.CrossLocationFragmented
-                    ? $"[跨{mg.DistinctLocationCount}处·省{mg.SaveableSlots}格]"
-                    : $"[碎格·省{mg.SaveableSlots}格]";
-                var badgeColor = mg.IssueKind == StackAuditIssueKind.CrossLocationFragmented
-                    ? UiFormat.ColorAccent
-                    : UiFormat.ColorWarning;
-                UiFormat.DrawColoredText(badgeColor, badgeText);
-                locationHovered |= ImGui.IsItemHovered();
-            }
-            else if (row.MixedQualityGroup is not null)
-            {
-                ImGui.SameLine(0f, 6f);
-                UiFormat.DrawColoredText(UiFormat.ColorGoldMuted, "[NQ+HQ]");
-                locationHovered |= ImGui.IsItemHovered();
-            }
-
-            if (locationHovered)
-            {
-                var freshness = row.IsFreshThisSession ? "本次会话已读取" : "旧快照";
-                var tip = $"{locationText}\n上次读取：{UiFormat.FormatLocalTime(row.LastScannedAtUtc)}（{freshness}）";
-                if (row.MergeGroup is not null)
-                {
-                    tip += $"\n\n{row.MergeGroup.FormatTooltip()}";
-                }
-
-                if (row.MixedQualityGroup is not null)
-                {
-                    tip += $"\n\n{row.MixedQualityGroup.FormatTooltip()}";
-                }
-
-                ImGui.SetTooltip(tip);
-            }
-
-            // 6. 卖店单价
-            ImGui.TableNextColumn();
-            if (row.CanSellToNpc)
-            {
-                ImGui.TextUnformatted(row.FormatNpcPriceLabel());
-            }
-            else
-            {
-                UiFormat.DrawColoredText(UiFormat.ColorMuted, "不可卖店");
-            }
-
-            // 7. 用途 / 版本（悬停看前 10 种代表成品，点击打开完整反查弹窗）
-            ImGui.TableNextColumn();
-            var usageLabel = row.Usage.FormatCompactLabel();
-            if (row.Usage.HasUsage)
-            {
-                ImGui.PushStyleColor(ImGuiCol.Text, UiFormat.GetExpansionColor(row.Usage.MaxExpansionBand));
-                if (ImGui.Selectable($"{usageLabel}##usageBtn", false, ImGuiSelectableFlags.None))
-                {
-                    this.usageModal.Open(row.ItemId, row.IconId, row.IsHq, row.DisplayName, row.Usage);
-                }
-
-                ImGui.PopStyleColor();
-            }
-            else
-            {
-                UiFormat.DrawColoredText(UiFormat.ColorMuted, usageLabel);
-            }
-
-            if (ImGui.IsItemHovered())
-            {
-                ImGui.SetTooltip(row.UsageTooltip);
-            }
-
-            // 8. 重要度 / 结论（支持右键快捷设置白名单/覆盖）
-            ImGui.TableNextColumn();
-            var verdictColor = row.IsProtected
-                ? UiFormat.ColorGold
-                : UiFormat.GetVerdictColor(row.Verdict.Verdict);
-            UiFormat.DrawColoredText(verdictColor, row.FormatCompactVerdictLabel());
-            if (ImGui.IsItemClicked(ImGuiMouseButton.Right))
-            {
-                ImGui.OpenPopup("rowCtx"u8);
-            }
-
-            if (ImGui.IsItemHovered())
-            {
-                ImGui.SetTooltip(row.SourceSummary);
-            }
-
-            this.DrawRowContextMenu(row);
-
-            ImGui.PopID();
+        }
+        finally
+        {
+            clipper.Destroy();
         }
 
         ImGui.EndTable();
+
+        if (this.openContextMenuPopup && this.contextMenuRow is not null)
+        {
+            ImGui.OpenPopup(RowContextPopupId);
+            this.openContextMenuPopup = false;
+        }
+
+        this.DrawRowContextMenu();
     }
 
-    private void DrawRowContextMenu(InventoryRowViewModel row)
+    private void DrawRowContextMenu()
     {
-        if (!ImGui.BeginPopup("rowCtx"u8))
+        var row = this.contextMenuRow;
+        if (row is null || !ImGui.BeginPopup(RowContextPopupId))
         {
             return;
         }
 
         var store = this.plugin.ManualOverrides;
+        var currentEntry = store.Get(row.ItemId);
+        var isProtected = currentEntry?.IsProtected == true;
+        var manualVerdict = currentEntry?.VerdictOverride ?? ManualVerdictOverride.None;
+        var hasAnyManualMark = currentEntry is not null && !currentEntry.IsEmpty;
+
         UiFormat.DrawColoredText(UiFormat.ColorGold, $"{row.DisplayName}（ID：{row.ItemId}）");
         ImGui.Separator();
 
-        var protLabel = row.IsProtected ? "取消永久保护白名单" : "加入永久保护白名单（禁卖禁丢）";
+        var protLabel = isProtected ? "取消永久保护白名单" : "加入永久保护白名单（禁卖禁丢）";
         if (ImGui.MenuItem(protLabel))
         {
-            if (store.SetProtected(row.ItemId, !row.IsProtected))
+            if (store.SetProtected(row.ItemId, !isProtected))
             {
-                if (!row.IsProtected)
+                if (!isProtected && this.selectedKeys.Remove(row.SelectionKey))
                 {
-                    this.selectedKeys.Remove(row.SelectionKey);
+                    this.selectionRevision++;
                 }
 
                 this.plugin.SaveConfiguration();
@@ -1072,8 +1383,8 @@ internal sealed class InventoryView
 
         ImGui.Separator();
 
-        ImGui.BeginDisabled(row.IsProtected);
-        if (ImGui.MenuItem("人工覆盖：强制设为【可精简】"u8, string.Empty, row.ManualVerdict == ManualVerdictOverride.ForceLowDifficulty))
+        ImGui.BeginDisabled(isProtected);
+        if (ImGui.MenuItem("人工覆盖：强制设为【可精简】"u8, string.Empty, manualVerdict == ManualVerdictOverride.ForceLowDifficulty))
         {
             if (store.SetVerdictOverride(row.ItemId, ManualVerdictOverride.ForceLowDifficulty))
             {
@@ -1081,14 +1392,14 @@ internal sealed class InventoryView
             }
         }
 
-        if (row.IsProtected && ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+        if (isProtected && ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
         {
             ImGui.SetTooltip("该物品已加入永久保护名单，请先取消保护再设为“可精简”。");
         }
 
         ImGui.EndDisabled();
 
-        if (ImGui.MenuItem("人工覆盖：强制设为【建议保留】"u8, string.Empty, row.ManualVerdict == ManualVerdictOverride.ForceHighDifficulty))
+        if (ImGui.MenuItem("人工覆盖：强制设为【建议保留】"u8, string.Empty, manualVerdict == ManualVerdictOverride.ForceHighDifficulty))
         {
             if (store.SetVerdictOverride(row.ItemId, ManualVerdictOverride.ForceHighDifficulty))
             {
@@ -1096,7 +1407,7 @@ internal sealed class InventoryView
             }
         }
 
-        ImGui.BeginDisabled(row.ManualVerdict == ManualVerdictOverride.None);
+        ImGui.BeginDisabled(manualVerdict == ManualVerdictOverride.None);
         if (ImGui.MenuItem("恢复自动规则判定"u8))
         {
             if (store.SetVerdictOverride(row.ItemId, ManualVerdictOverride.None))
@@ -1114,7 +1425,7 @@ internal sealed class InventoryView
             this.manualNoteModal.Open(row.ItemId, row.IconId, row.DisplayName);
         }
 
-        ImGui.BeginDisabled(!row.HasAnyManualMark);
+        ImGui.BeginDisabled(!hasAnyManualMark);
         if (ImGui.MenuItem("清除该物品全部人工标记"u8))
         {
             if (store.Clear(row.ItemId))
@@ -1467,10 +1778,15 @@ internal sealed class InventoryView
             return;
         }
 
+        var before = this.selectedKeys.Count;
         var validKeys = allRows
             .Where(static row => !row.IsProtected)
             .Select(static row => row.SelectionKey)
             .ToHashSet(StringComparer.Ordinal);
         this.selectedKeys.IntersectWith(validKeys);
+        if (this.selectedKeys.Count != before)
+        {
+            this.selectionRevision++;
+        }
     }
 }
