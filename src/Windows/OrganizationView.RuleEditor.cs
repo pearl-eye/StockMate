@@ -21,7 +21,7 @@ internal sealed partial class OrganizationView
         UiFormat.DrawColoredText(UiFormat.ColorMuted, "版本：");
         foreach (var band in ExpansionButtons)
         {
-            ImGui.SameLine(0f, 4f);
+            ImGui.SameLine(0f, UiTheme.Scaled(4f));
             var active = rule.ExpansionBands.Contains(band);
             if (DrawToggleChip($"{MaterialUsageSummary.GetExpansionShortLabel(band)}##exp_{(int)band}", active))
             {
@@ -40,7 +40,7 @@ internal sealed partial class OrganizationView
 
         if (rule.ExpansionBands.Count > 0)
         {
-            ImGui.SameLine(0f, 10f);
+            ImGui.SameLine(0f, UiTheme.Scaled(10f));
             var isIntro = rule.ExpansionMode == ExpansionMatchMode.IntroducedInBand;
             if (ImGui.SmallButton(isIntro ? "口径：仅该版新增##expMode"u8 : "口径：含老材复用##expMode"u8))
             {
@@ -64,12 +64,12 @@ internal sealed partial class OrganizationView
             var src = SourceButtons[idx];
             if (idx == 5)
             {
-                ImGui.Dummy(new Vector2(40f, 0f));
-                ImGui.SameLine(0f, 4f);
+                ImGui.Dummy(new Vector2(UiTheme.Scaled(40f), 0f));
+                ImGui.SameLine(0f, UiTheme.Scaled(4f));
             }
             else
             {
-                ImGui.SameLine(0f, 4f);
+                ImGui.SameLine(0f, UiTheme.Scaled(4f));
             }
 
             var active = rule.Sources.Contains(src);
@@ -98,7 +98,7 @@ internal sealed partial class OrganizationView
         UiFormat.DrawColoredText(UiFormat.ColorMuted, "分类：");
         foreach (var cat in CategoryButtons)
         {
-            ImGui.SameLine(0f, 4f);
+            ImGui.SameLine(0f, UiTheme.Scaled(4f));
             var active = rule.MaterialCategories.Contains(cat);
             if (DrawToggleChip($"{RetainerOrganizationRule.GetMaterialCategoryDisplayName(cat)}##cat_{(int)cat}", active))
             {
@@ -118,22 +118,22 @@ internal sealed partial class OrganizationView
         // 4. 状态与白名单块
         ImGui.AlignTextToFramePadding();
         UiFormat.DrawColoredText(UiFormat.ColorMuted, "标签：");
-        ImGui.SameLine(0f, 4f);
+        ImGui.SameLine(0f, UiTheme.Scaled(4f));
         if (DrawToggleChip("白名单##tagWl", rule.RequireWhitelisted))
         {
             rule.RequireWhitelisted = !rule.RequireWhitelisted;
             changed = true;
         }
 
-        ImGui.SameLine(0f, 4f);
+        ImGui.SameLine(0f, UiTheme.Scaled(4f));
         if (DrawToggleChip("秘籍/高难##tagMaster", rule.RequireMasterOrExpert))
         {
             rule.RequireMasterOrExpert = !rule.RequireMasterOrExpert;
             changed = true;
         }
 
-        ImGui.SameLine(0f, 8f);
-        ImGui.SetNextItemWidth(104f);
+        ImGui.SameLine(0f, UiTheme.Scaled(8f));
+        ImGui.SetNextItemWidth(UiTheme.Scaled(104f));
         var verdictLabel = rule.VerdictFilter switch
         {
             OrganizationVerdictFilter.LowDifficultyOnly => "仅可精简",
@@ -163,9 +163,9 @@ internal sealed partial class OrganizationView
             ImGui.EndCombo();
         }
 
-        ImGui.SameLine(0f, 8f);
+        ImGui.SameLine(0f, UiTheme.Scaled(8f));
         var noteKw = rule.WhitelistNoteKeyword;
-        ImGui.SetNextItemWidth(136f);
+        ImGui.SetNextItemWidth(UiTheme.Scaled(136f));
         if (ImGui.InputTextWithHint("##rNoteKw"u8, "备注关键词(如 宫廷)"u8, ref noteKw, 48))
         {
             rule.WhitelistNoteKeyword = noteKw;
@@ -193,9 +193,10 @@ internal sealed partial class OrganizationView
         }
         else
         {
-            ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.18f, 0.19f, 0.22f, 0.85f));
-            ImGui.PushStyleColor(ImGuiCol.ButtonHovered, new Vector4(0.26f, 0.28f, 0.32f, 0.95f));
-            ImGui.PushStyleColor(ImGuiCol.ButtonActive, new Vector4(0.22f, 0.24f, 0.28f, 1.0f));
+            var palette = UiTheme.Current;
+            ImGui.PushStyleColor(ImGuiCol.Button, palette.Field);
+            ImGui.PushStyleColor(ImGuiCol.ButtonHovered, palette.Edge);
+            ImGui.PushStyleColor(ImGuiCol.ButtonActive, palette.Active);
         }
 
         var clicked = ImGui.SmallButton(label);

@@ -56,6 +56,8 @@ internal sealed partial class OrganizationView
     ];
 
     private readonly Plugin plugin;
+    private readonly AutoBellButton autoBell = new();
+    private int requestedSubTab = -1;
 
     private OrganizationPlanMode activeMode = OrganizationPlanMode.BagToRetainers;
     private bool includeBagInCrossRetainer = true;
@@ -114,6 +116,13 @@ internal sealed partial class OrganizationView
         this.plugin = plugin;
     }
 
+    public void SelectBagReturnTab()
+    {
+        this.activeMode = OrganizationPlanMode.BagToRetainers;
+        this.ResetSelection();
+        this.requestedSubTab = 1;
+    }
+
     public void Draw()
     {
         var snapshot = this.plugin.Inventory.CurrentSnapshot;
@@ -136,16 +145,17 @@ internal sealed partial class OrganizationView
 
         var assignedRetainerCount = retainers.Count == 0 ? 0 : this.cachedAssignedCount;
 
-        ImGui.SameLine(0f, 14f);
+        ImGui.SameLine(0f, UiTheme.Scaled(14f));
         UiFormat.DrawColoredText(
             UiFormat.ColorMuted,
-            $"角色：{snapshot.CharacterName}（规则按角色隔离）  |  已建 {rules.Count} 条规则  |  已分配雇员 {assignedRetainerCount} / {retainers.Count}");
+            $"规则按当前角色隔离  |  已建 {rules.Count} 条规则  |  已分配雇员 {assignedRetainerCount} / {retainers.Count}");
         ImGui.Spacing();
 
         if (retainers.Count == 0)
         {
             ImGui.Separator();
-            ImGui.TextWrapped("尚未读取到当前角色的雇员列表。请先与传唤铃交互一次（或执行雇员全量扫描），即可在此分配雇员与规划分仓。");
+            ImGui.TextWrapped("尚未读取到当前角色的雇员列表。请打开传唤铃，或在功能页点击“一键扫描全部雇员”。");
+            this.autoBell.Draw(this.plugin);
             return;
         }
 
@@ -166,7 +176,9 @@ internal sealed partial class OrganizationView
             ImGui.EndTabItem();
         }
 
-        if (ImGui.BeginTabItem(this.cachedExecTabLabel))
+        var flags = this.requestedSubTab == 1 ? ImGuiTabItemFlags.SetSelected : ImGuiTabItemFlags.None;
+        this.requestedSubTab = -1;
+        if (ImGui.BeginTabItem(this.cachedExecTabLabel, flags))
         {
             ImGui.Spacing();
             this.DrawExecutionTab(charKey, snapshot, retainers, rules);

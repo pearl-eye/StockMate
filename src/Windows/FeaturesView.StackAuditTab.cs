@@ -75,7 +75,7 @@ internal sealed partial class FeaturesView
         UiFormat.DrawColoredText(
             mergeSaveSlots > 0 ? UiFormat.ColorGold : UiFormat.ColorSuccess,
             $"体检汇总（{scopeLabel}）：跨处分散 {crossGroups} 组 + 同容器碎格 {sameGroups} 组，合并预计立省 {mergeSaveSlots} 格；另有 NQ+HQ 双占格 {mixedGroups} 种（降质合并可再省 {mixedExtraSlots} 格）。");
-        ImGui.SameLine(0f, 12f);
+        ImGui.SameLine(0f, UiTheme.Scaled(12f));
         ImGui.BeginDisabled(stackMerge.IsRunning);
         if (ImGui.SmallButton("重新扫描##auditRefresh"u8))
         {
@@ -89,15 +89,15 @@ internal sealed partial class FeaturesView
         // 第 1 行独立筛选：搜索 / 体检类型 / 涉及范围
         ImGui.AlignTextToFramePadding();
         ImGui.TextUnformatted("搜索：");
-        ImGui.SameLine(0f, 4f);
-        ImGui.SetNextItemWidth(176f);
+        ImGui.SameLine(0f, UiTheme.Scaled(4f));
+        ImGui.SetNextItemWidth(UiTheme.Scaled(176f));
         ImGui.InputTextWithHint("##auditSearch"u8, "名称或 ID..."u8, ref this.auditSearchText, 128);
 
-        ImGui.SameLine(0f, 10f);
+        ImGui.SameLine(0f, UiTheme.Scaled(10f));
         ImGui.AlignTextToFramePadding();
         ImGui.TextUnformatted("体检类型：");
-        ImGui.SameLine(0f, 4f);
-        ImGui.SetNextItemWidth(146f);
+        ImGui.SameLine(0f, UiTheme.Scaled(4f));
+        ImGui.SetNextItemWidth(UiTheme.Scaled(146f));
         var kindLabel = this.auditKindFilter switch
         {
             1 => "跨容器/跨雇员分散",
@@ -130,11 +130,11 @@ internal sealed partial class FeaturesView
             ImGui.EndCombo();
         }
 
-        ImGui.SameLine(0f, 10f);
+        ImGui.SameLine(0f, UiTheme.Scaled(10f));
         ImGui.AlignTextToFramePadding();
         ImGui.TextUnformatted("涉及范围：");
-        ImGui.SameLine(0f, 4f);
-        ImGui.SetNextItemWidth(128f);
+        ImGui.SameLine(0f, UiTheme.Scaled(4f));
+        ImGui.SetNextItemWidth(UiTheme.Scaled(128f));
         var scopeFilterLabel = this.auditScopeFilter switch
         {
             (int)InventoryScope.Retainer => "含雇员仓库",
@@ -176,8 +176,8 @@ internal sealed partial class FeaturesView
         // 第 2 行：排序 / 仅显示制作材料 / 重置筛选
         ImGui.AlignTextToFramePadding();
         ImGui.TextUnformatted("排序：");
-        ImGui.SameLine(0f, 4f);
-        ImGui.SetNextItemWidth(132f);
+        ImGui.SameLine(0f, UiTheme.Scaled(4f));
+        ImGui.SetNextItemWidth(UiTheme.Scaled(132f));
         var sortLabel = this.auditSortField switch
         {
             1 => "按分布处数",
@@ -220,10 +220,10 @@ internal sealed partial class FeaturesView
             this.auditSortDescending = !this.auditSortDescending;
         }
 
-        ImGui.SameLine(0f, 14f);
+        ImGui.SameLine(0f, UiTheme.Scaled(14f));
         ImGui.Checkbox("仅显示制作材料##auditOnlyMat"u8, ref this.auditOnlyCraftingMaterials);
 
-        ImGui.SameLine(0f, 14f);
+        ImGui.SameLine(0f, UiTheme.Scaled(14f));
         if (ImGui.Button("重置筛选##auditReset"u8))
         {
             this.auditSearchText = string.Empty;
@@ -360,11 +360,11 @@ internal sealed partial class FeaturesView
 
         if (this.allowLowerQualityMerge)
         {
-            ImGui.SameLine(0f, 12f);
+            ImGui.SameLine(0f, UiTheme.Scaled(12f));
             ImGui.AlignTextToFramePadding();
             ImGui.TextUnformatted("降质范围：");
-            ImGui.SameLine(0f, 4f);
-            ImGui.SetNextItemWidth(178f);
+            ImGui.SameLine(0f, UiTheme.Scaled(4f));
+            ImGui.SetNextItemWidth(UiTheme.Scaled(178f));
             if (ImGui.BeginCombo("##mergeLowerScope"u8, StackMergePlanner.GetLowerQualityScopeLabel(this.lowerQualityScope)))
             {
                 foreach (var scopeOpt in Enum.GetValues<LowerQualityExpansionScope>())
@@ -403,7 +403,7 @@ internal sealed partial class FeaturesView
             }
         }
 
-        ImGui.SameLine(0f, 6f);
+        ImGui.SameLine(0f, UiTheme.Scaled(6f));
         if (ImGui.SmallButton("仅选跨处分散##mergeSelectCross"u8))
         {
             this.selectedMergeKeys.Clear();
@@ -413,7 +413,7 @@ internal sealed partial class FeaturesView
             }
         }
 
-        ImGui.SameLine(0f, 6f);
+        ImGui.SameLine(0f, UiTheme.Scaled(6f));
         if (ImGui.SmallButton("仅选同容器碎格##mergeSelectSame"u8))
         {
             this.selectedMergeKeys.Clear();
@@ -425,7 +425,7 @@ internal sealed partial class FeaturesView
 
         if (this.allowLowerQualityMerge)
         {
-            ImGui.SameLine(0f, 6f);
+            ImGui.SameLine(0f, UiTheme.Scaled(6f));
             ImGui.BeginDisabled(visibleEligibleMixed.Count == 0);
             if (ImGui.SmallButton($"勾选可降质老材料 ({visibleEligibleMixed.Count})##mergeSelectMixed"))
             {
@@ -438,7 +438,7 @@ internal sealed partial class FeaturesView
             ImGui.EndDisabled();
         }
 
-        ImGui.SameLine(0f, 6f);
+        ImGui.SameLine(0f, UiTheme.Scaled(6f));
         if (ImGui.SmallButton("清空勾选##mergeClear"u8))
         {
             this.selectedMergeKeys.Clear();
@@ -446,7 +446,7 @@ internal sealed partial class FeaturesView
 
         ImGui.EndDisabled();
 
-        ImGui.SameLine(0f, 12f);
+        ImGui.SameLine(0f, UiTheme.Scaled(12f));
         var lowerCountText = selectedLowerPreviewRows.Count > 0
             ? $"，含降质 {selectedLowerPreviewRows.Count} 种"
             : string.Empty;
@@ -457,9 +457,7 @@ internal sealed partial class FeaturesView
         // 合并助手执行按钮与半自动选项行
         var canStartMerge = stackMerge.CanStart(selectedRequests, out var mergeBlockedReason);
         ImGui.BeginDisabled(!canStartMerge);
-        ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.56f, 0.45f, 0.24f, 0.90f));
-        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, new Vector4(0.68f, 0.56f, 0.30f, 0.96f));
-        ImGui.PushStyleColor(ImGuiCol.ButtonActive, new Vector4(0.46f, 0.37f, 0.19f, 1.00f));
+        UiFormat.PushGoldButtonStyle();
         if (ImGui.Button("一键自动合并选中项##mergeFullBtn"u8))
         {
             this.LaunchOrConfirmMerge(
@@ -469,7 +467,7 @@ internal sealed partial class FeaturesView
                 openTargetRetainerAfterRetrieve: false);
         }
 
-        ImGui.PopStyleColor(3);
+        UiFormat.PopButtonStyle();
         ImGui.EndDisabled();
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
         {
@@ -478,7 +476,7 @@ internal sealed partial class FeaturesView
                 : mergeBlockedReason);
         }
 
-        ImGui.SameLine(0f, 8f);
+        ImGui.SameLine(0f, UiTheme.Scaled(8f));
         ImGui.BeginDisabled(!canStartMerge);
         if (ImGui.Button("仅取回至背包（半自动）##mergeRetrieveBtn"u8))
         {
@@ -486,7 +484,7 @@ internal sealed partial class FeaturesView
                 StackMergeMode.RetrieveToBagOnly,
                 selectedRequests,
                 selectedLowerPreviewRows,
-                this.mergeOpenTargetAfterRetrieve);
+                this.plugin.Configuration.MergeOpenTargetAfterRetrieve);
         }
 
         ImGui.EndDisabled();
@@ -497,7 +495,7 @@ internal sealed partial class FeaturesView
                 : mergeBlockedReason);
         }
 
-        ImGui.SameLine(0f, 8f);
+        ImGui.SameLine(0f, UiTheme.Scaled(8f));
         ImGui.BeginDisabled(!stackMerge.IsRunning);
         if (ImGui.Button("停止合并##mergeStopBtn"u8))
         {
@@ -506,16 +504,28 @@ internal sealed partial class FeaturesView
 
         ImGui.EndDisabled();
 
-        ImGui.SameLine(0f, 12f);
+        ImGui.SameLine(0f, UiTheme.Scaled(12f));
         ImGui.BeginDisabled(stackMerge.IsRunning);
-        ImGui.Checkbox("取回后打开主存雇员##mergeOpenTarget"u8, ref this.mergeOpenTargetAfterRetrieve);
+        var openTarget = this.plugin.Configuration.MergeOpenTargetAfterRetrieve;
+        if (ImGui.Checkbox("取回后打开主存雇员##mergeOpenTarget"u8, ref openTarget))
+        {
+            this.plugin.Configuration.MergeOpenTargetAfterRetrieve = openTarget;
+            this.plugin.SaveConfiguration();
+        }
+
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
         {
             ImGui.SetTooltip("仅在“仅取回至背包（半自动）”模式下生效：取回完成后自动打开待存入材料最多的主存雇员仓库并停在那里由你核对。");
         }
 
-        ImGui.SameLine(0f, 10f);
-        ImGui.Checkbox("同步汇入背包碎格##mergeIncludeBag"u8, ref this.mergeIncludePlayerBagPartials);
+        ImGui.SameLine(0f, UiTheme.Scaled(10f));
+        var includeBag = this.plugin.Configuration.MergeIncludePlayerBagPartials;
+        if (ImGui.Checkbox("同步汇入背包碎格##mergeIncludeBag"u8, ref includeBag))
+        {
+            this.plugin.Configuration.MergeIncludePlayerBagPartials = includeBag;
+            this.plugin.SaveConfiguration();
+        }
+
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
         {
             ImGui.SetTooltip("当目标为雇员且玩家背包中也持有该材料的未满零散堆叠时，一并汇入目标雇员（背包原有满组始终受保护不会被误存）。");
@@ -536,7 +546,7 @@ internal sealed partial class FeaturesView
                 : $"已移动 {stackMerge.CompletedMoves} 次，已腾出 {stackMerge.ActualSlotsSaved} 格";
             ImGui.ProgressBar(
                 stackMerge.Progress,
-                new Vector2(-1f, 18f),
+                new Vector2(-1f, UiTheme.Scaled(18f)),
                 progressLabel);
         }
         else if (stackMerge.Status != StackMergeStatus.Idle)
@@ -648,7 +658,7 @@ internal sealed partial class FeaturesView
             target,
             group.Locations,
             saveSlots,
-            this.mergeIncludePlayerBagPartials,
+            this.plugin.Configuration.MergeIncludePlayerBagPartials,
             lowerQualityToNq);
     }
 }
