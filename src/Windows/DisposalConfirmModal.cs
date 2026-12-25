@@ -16,7 +16,7 @@ namespace StockMate.Windows;
 /// </summary>
 internal sealed class DisposalConfirmModal
 {
-    private const string PopupId = "确认批量处置清单###StockMateDisposalConfirm";
+    private const string PopupId = "核对物品清单###StockMateDisposalConfirm";
 
     private static Vector2 ModalButtonSize => new(UiTheme.Scaled(168f), 0f);
     private static Vector2 TableSize => new(UiTheme.Scaled(820f), UiTheme.Scaled(260f));
@@ -71,8 +71,8 @@ internal sealed class DisposalConfirmModal
         var isSell = this.action == DisposalActionKind.SellToNpcForGil;
         var batchAction = isSell ? BatchDisposalAction.SellToNpcForGil : BatchDisposalAction.Discard;
         var title = isSell
-            ? "确认操作：委托雇员卖店换金币（NPC 回收价）"
-            : $"确认操作：永久丢弃【{UiFormat.GetScopeTitle(this.scope)}】选中材料";
+            ? "确认 npc商店售卖"
+            : $"确认永久丢弃{UiFormat.GetScopeTitle(this.scope)}中的所选物品";
 
         UiFormat.DrawColoredText(isSell ? UiFormat.ColorWarning : UiFormat.ColorDanger, title);
         ImGui.Separator();
@@ -96,47 +96,47 @@ internal sealed class DisposalConfirmModal
         if (isSell)
         {
             ImGui.TextWrapped(
-                "重要说明：此功能会委托雇员把以下材料【直接卖给商店换取金币（NPC 回收价）】，不是上架市场板。");
+                "委托雇员将下列物品直接卖给 NPC 商店换取金币。");
             ImGui.TextWrapped(
-                $"预计卖店：{actionableRows.Count} 项（{totalActionableSlots} 格，共 {totalActionableQuantity} 件，涉及 {retainerCount} 个雇员），按基础回收价预计获得约 {UiFormat.FormatGil(estimatedGil)}。");
+                $"将售卖 {actionableRows.Count} 项物品（占用 {totalActionableSlots} 格，共 {totalActionableQuantity} 件，涉及 {retainerCount} 名雇员），预计获得 {UiFormat.FormatGil(estimatedGil)}。");
             if (retainerCount > 1)
             {
                 UiFormat.DrawColoredTextWrapped(
                     UiFormat.ColorAccent,
-                    "跨雇员模式（方案 B）：将在传唤铃界面按雇员顺序自动依次打开对应雇员并完成卖店，全程可随时点击“停止”。");
+                    "系统会通过传唤铃依次切换雇员。售卖期间可随时停止任务。");
             }
 
             if (skippedCount > 0)
             {
-                var protectedNote = protectedSkippedCount > 0 ? $"（其中 {protectedSkippedCount} 项在个人永久保护名单中）" : string.Empty;
+                var protectedNote = protectedSkippedCount > 0 ? $"（其中 {protectedSkippedCount} 项已加入白名单）" : string.Empty;
                 UiFormat.DrawColoredTextWrapped(
                     UiFormat.ColorWarning,
-                    $"自动跳过提示：清单中有 {skippedCount} 项不可卖店或已受永久保护{protectedNote}，执行时会自动跳过并在完成后汇总。");
+                    $"将跳过 {skippedCount} 项无法售卖或受保护的物品{protectedNote}。");
             }
         }
         else
         {
             UiFormat.DrawColoredTextWrapped(
                 UiFormat.ColorDanger,
-                "重要说明：丢弃操作不可逆，物品将永久消失且无法找回，请仔细核对下方清单。");
+                "丢弃后物品将永久消失，请仔细核对清单。");
             var scopeDetail = this.scope == InventoryScope.Retainer
-                ? $"涉及 {retainerCount} 个雇员（跨雇员时自动按顺序切换）"
-                : $"位于 {UiFormat.GetScopeTitle(this.scope)}";
+                ? $"涉及 {retainerCount} 名雇员，系统会依次切换雇员"
+                : $"存放在{UiFormat.GetScopeTitle(this.scope)}";
             ImGui.TextWrapped(
-                $"预计丢弃：{actionableRows.Count} 项（{totalActionableSlots} 格，共 {totalActionableQuantity} 件，{scopeDetail}）。");
+                $"将丢弃 {actionableRows.Count} 项物品（占用 {totalActionableSlots} 格，共 {totalActionableQuantity} 件，{scopeDetail}）。");
             if (this.scope is InventoryScope.SaddleBag or InventoryScope.PremiumSaddleBag)
             {
                 UiFormat.DrawColoredTextWrapped(
                     UiFormat.ColorMuted,
-                    "提示：对陆行鸟包/高级陆行鸟包执行丢弃时，请先在游戏内打开陆行鸟鞍囊窗口。");
+                    "丢弃前请在游戏中打开陆行鸟鞍囊。");
             }
 
             if (skippedCount > 0)
             {
-                var protectedNote = protectedSkippedCount > 0 ? $"（其中 {protectedSkippedCount} 项在个人永久保护名单中）" : string.Empty;
+                var protectedNote = protectedSkippedCount > 0 ? $"（其中 {protectedSkippedCount} 项已加入白名单）" : string.Empty;
                 UiFormat.DrawColoredTextWrapped(
                     UiFormat.ColorWarning,
-                    $"自动跳过提示：清单中有 {skippedCount} 项不可丢弃或已受永久保护{protectedNote}，执行时会自动跳过。");
+                    $"将跳过 {skippedCount} 项无法丢弃或受保护的物品{protectedNote}。");
             }
         }
 
@@ -148,7 +148,7 @@ internal sealed class DisposalConfirmModal
             ImGui.Spacing();
             UiFormat.DrawColoredTextWrapped(
                 UiFormat.ColorDanger,
-                $"高危提醒：待处理项中包含 {highCount} 项【建议保留】与 {pendingCount} 项【待人工确认】材料，请确认这些材料确实要{(isSell ? "卖店换金币" : "永久丢弃")}！");
+                $"清单中有 {highCount} 项“建议保留”和 {pendingCount} 项“待确认”的物品。确定要{(isSell ? "售卖" : "永久丢弃")}这些物品吗？");
         }
 
         ImGui.Spacing();
@@ -162,8 +162,8 @@ internal sealed class DisposalConfirmModal
         {
             canStart = false;
             blockedReason = isSell
-                ? "当前清单中没有可卖给商店的物品（NPC 回收价均为 0）。"
-                : "当前清单中没有可丢弃的物品。";
+                ? "清单中没有可售卖的物品。"
+                : "清单中没有可丢弃的物品。";
         }
         else
         {
@@ -172,7 +172,7 @@ internal sealed class DisposalConfirmModal
 
         if (!string.IsNullOrEmpty(blockedReason))
         {
-            UiFormat.DrawColoredTextWrapped(UiFormat.ColorWarning, $"前置条件未满足：{blockedReason}");
+            UiFormat.DrawColoredTextWrapped(UiFormat.ColorWarning, $"暂时无法开始：{blockedReason}");
         }
 
         if (!string.IsNullOrEmpty(this.startError))
@@ -191,12 +191,12 @@ internal sealed class DisposalConfirmModal
         }
 
         var confirmLabel = isSell
-            ? "长按确认npc商店售卖（开始执行）##confirmDisposal"
-            : "长按确认永久丢弃（开始执行）##confirmDisposal";
+            ? "长按确认 npc商店售卖##confirmDisposal"
+            : "长按确认永久丢弃##confirmDisposal";
         var holdDuration = isSell ? 0.85f : 1.0f;
         var holdHint = isSell
-            ? "按住鼠标左键约 0.85 秒蓄力确认（雇员返回后无法回购），松手即取消。"
-            : "按住鼠标左键约 1 秒蓄力确认（永久丢弃不可恢复），松手即取消。";
+            ? "按住鼠标左键约 0.85 秒确认售卖，提前松开可取消。雇员返回后无法回购。"
+            : "按住鼠标左键约 1 秒确认永久丢弃，提前松开可取消。";
         if (UiControls.HoldButton(confirmLabel, new Vector2(UiTheme.Scaled(256f), 0f), holdDuration, holdTooltip: holdHint))
         {
             var slotRequests = BuildSlotRequests(this.rows);
@@ -216,7 +216,7 @@ internal sealed class DisposalConfirmModal
         ImGui.EndDisabled();
 
         ImGui.SameLine();
-        if (ImGui.Button("取消 / 返回"u8, ModalButtonSize))
+        if (ImGui.Button("取消"u8, ModalButtonSize))
         {
             this.isOpen = false;
             ImGui.CloseCurrentPopup();
@@ -275,7 +275,7 @@ internal sealed class DisposalConfirmModal
         ImGui.TableSetupColumn("品质"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(54f));
         ImGui.TableSetupColumn("数量"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(62f));
         ImGui.TableSetupColumn("所在位置"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(180f));
-        ImGui.TableSetupColumn("判定结论"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(148f));
+        ImGui.TableSetupColumn("整理建议"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(148f));
         ImGui.TableSetupColumn("处理状态"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(152f));
         ImGui.TableHeadersRow();
 
@@ -319,15 +319,15 @@ internal sealed class DisposalConfirmModal
             ImGui.TableNextColumn();
             if (row.IsProtected)
             {
-                UiFormat.DrawColoredText(UiFormat.ColorGold, "永久保护（跳过）");
+                UiFormat.DrawColoredText(UiFormat.ColorGold, "已保护，跳过");
             }
             else if (willSkip)
             {
-                UiFormat.DrawColoredText(UiFormat.ColorWarning, isSell ? "不可卖店（跳过）" : "不可丢弃（跳过）");
+                UiFormat.DrawColoredText(UiFormat.ColorWarning, isSell ? "无法售卖，跳过" : "无法丢弃，跳过");
             }
             else if (isSell)
             {
-                ImGui.TextUnformatted($"卖店约 {UiFormat.FormatGil(row.EstimatedNpcGil)}");
+                ImGui.TextUnformatted($"预计获得 {UiFormat.FormatGil(row.EstimatedNpcGil)}");
             }
             else
             {

@@ -12,7 +12,7 @@ namespace StockMate.Windows;
 /// </summary>
 internal sealed class UsageDetailModal
 {
-    private const string PopupId = "材料制作用途反查###StockMateUsageDetailModal";
+    private const string PopupId = "材料用途与配方###StockMateUsageDetailModal";
 
     private static Vector2 TableSize => new(UiTheme.Scaled(760f), UiTheme.Scaled(340f));
     private static Vector2 CloseButtonSize => new(UiTheme.Scaled(120f), 0f);
@@ -73,7 +73,7 @@ internal sealed class UsageDetailModal
         }
         else
         {
-            UiFormat.DrawColoredText(UiFormat.ColorTextSoft, "该物品暂未作为任何制作配方的直接原料。");
+            UiFormat.DrawColoredText(UiFormat.ColorTextSoft, "暂未找到直接使用该物品的配方。");
         }
 
         ImGui.EndGroup();
@@ -103,12 +103,12 @@ internal sealed class UsageDetailModal
             ? $"Lv.{this.usage.DirectMinLevel}～Lv.{this.usage.DirectMaxLevel}"
             : this.usage.DirectMaxLevel > 0
                 ? $"Lv.{this.usage.DirectMaxLevel}"
-                : "未知等级";
-        var summaryLine = $"共直接用于 {this.usage.DirectRecipeCount} 种成品（{levelRange}，最高属 {bandLabel}）";
+                : "等级未知";
+        var summaryLine = $"可直接制作 {this.usage.DirectRecipeCount} 种成品（{levelRange}，最高等级配方属于 {bandLabel}）";
         if (this.usage.TransitiveMaxLevel > this.usage.DirectMaxLevel)
         {
             var transBand = MaterialUsageSummary.GetExpansionShortLabel(MaterialUsageSummary.GetExpansionBand(this.usage.TransitiveMaxLevel));
-            summaryLine += $"  |  经半成品最高延伸至 Lv.{this.usage.TransitiveMaxLevel}（{transBand}）";
+            summaryLine += $"  |  制成半成品后，可用于最高 Lv.{this.usage.TransitiveMaxLevel} 的配方（{transBand}）";
         }
 
         UiFormat.DrawColoredText(UiFormat.ColorMuted, summaryLine);
@@ -118,10 +118,10 @@ internal sealed class UsageDetailModal
     {
         // 弹窗内搜索与特殊配方筛选
         ImGui.SetNextItemWidth(UiTheme.Scaled(260f));
-        ImGui.InputTextWithHint("##usageSearch"u8, "搜索成品名称、职业或 ID..."u8, ref this.searchText, 128);
+        ImGui.InputTextWithHint("##usageSearch"u8, "输入成品名称、制作职业或物品 ID…"u8, ref this.searchText, 128);
 
         ImGui.SameLine(0f, UiTheme.Scaled(12f));
-        ImGui.Checkbox("仅看秘籍 / 高难配方##onlyMasterExpert"u8, ref this.onlyMasterOrExpert);
+        ImGui.Checkbox("仅看秘籍或高难配方##onlyMasterExpert"u8, ref this.onlyMasterOrExpert);
 
         var term = this.searchText.Trim();
         var filtered = this.usage.Usages
@@ -182,7 +182,7 @@ internal sealed class UsageDetailModal
                 UiFormat.TryCopyItemNameOnClick(entry.ResultItemName);
                 if (iconHovered || ImGui.IsItemHovered())
                 {
-                    ImGui.SetTooltip($"{entry.ResultItemName}\n成品物品 ID：{entry.ResultItemId}\n左键点击复制成品全称");
+                    ImGui.SetTooltip($"{entry.ResultItemName}\n物品 ID：{entry.ResultItemId}\n左键点击复制成品名称");
                 }
 
                 // 2. 等级 / 版本
@@ -205,7 +205,7 @@ internal sealed class UsageDetailModal
                 ImGui.TableNextColumn();
                 if (entry.IsExpert)
                 {
-                    UiFormat.DrawColoredText(UiFormat.ColorDanger, entry.RequiresMasterBook ? "高难 · 秘籍" : "高难配方");
+                    UiFormat.DrawColoredText(UiFormat.ColorDanger, entry.RequiresMasterBook ? "高难秘籍配方" : "高难配方");
                 }
                 else if (entry.RequiresMasterBook)
                 {
@@ -213,7 +213,7 @@ internal sealed class UsageDetailModal
                 }
                 else if (entry.IsQuestExclusive)
                 {
-                    UiFormat.DrawColoredText(UiFormat.ColorMuted, "任务专属");
+                    UiFormat.DrawColoredText(UiFormat.ColorMuted, "任务配方");
                 }
                 else
                 {

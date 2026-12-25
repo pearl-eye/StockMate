@@ -19,7 +19,7 @@ namespace StockMate.Windows;
 /// </summary>
 internal sealed partial class OrganizationView
 {
-    private const string SwapConfirmPopupId = "确认执行雇员整仓对换？###StockMateRetainerSwapConfirmModal";
+    private const string SwapConfirmPopupId = "确认对换两名雇员的仓库物品？###StockMateRetainerSwapConfirmModal";
 
     private static readonly UsageExpansionBand[] ExpansionButtons =
     [
@@ -132,7 +132,7 @@ internal sealed partial class OrganizationView
         if (snapshot is null)
         {
             ImGui.Separator();
-            UiFormat.DrawColoredText(UiFormat.ColorMuted, "等待角色登录并读取本地库存快照……");
+            UiFormat.DrawColoredText(UiFormat.ColorMuted, "正在等待角色登录并读取库存……");
             return;
         }
 
@@ -148,20 +148,20 @@ internal sealed partial class OrganizationView
         ImGui.SameLine(0f, UiTheme.Scaled(14f));
         UiFormat.DrawColoredText(
             UiFormat.ColorMuted,
-            $"规则按当前角色隔离  |  已建 {rules.Count} 条规则  |  已分配雇员 {assignedRetainerCount} / {retainers.Count}");
+            $"当前角色有 {rules.Count} 条分仓规则  |  已分配雇员 {assignedRetainerCount} / {retainers.Count}");
         ImGui.Spacing();
 
         if (retainers.Count == 0)
         {
             ImGui.Separator();
-            ImGui.TextWrapped("尚未读取到当前角色的雇员列表。请打开传唤铃，或在功能页点击“一键扫描全部雇员”。");
+            ImGui.TextWrapped("请使用传唤铃打开雇员列表，或在「功能中心」点击「一键扫描全部雇员」。");
             this.autoBell.Draw(this.plugin);
             return;
         }
 
         if (!this.plugin.Knowledge.IsReady)
         {
-            UiFormat.DrawColoredText(UiFormat.ColorAccent, "提示：制作材料知识索引正在后台构建，完成后将自动刷新规则匹配结果……");
+            UiFormat.DrawColoredText(UiFormat.ColorAccent, "正在读取材料用途，完成后会自动更新分仓结果。");
         }
 
         if (!ImGui.BeginTabBar("StockMateOrgSubTabs"u8, ImGuiTabBarFlags.None))
@@ -239,10 +239,10 @@ internal sealed partial class OrganizationView
         this.cachedCapacity = plan.RetainerProjections
             .Where(static p => !string.IsNullOrEmpty(p.AssignedRuleId) || p.OutboundSlots > 0 || p.InboundNewSlots > 0)
             .Select(static p => (Projection: p, Label: p.OverflowSlotCount > 0
-                ? $"{p.RetainerName} {p.CurrentUsedSlots}→{p.ProjectedUsedSlots}/175(溢+{p.OverflowSlotCount})"
+                ? $"{p.RetainerName} {p.CurrentUsedSlots}→{p.ProjectedUsedSlots}/175（缺少 {p.OverflowSlotCount} 格）"
                 : $"{p.RetainerName} {p.CurrentUsedSlots}→{p.ProjectedUsedSlots}/175"))
             .ToList();
-        var action = this.activeMode == OrganizationPlanMode.BagToRetainers ? "一键归位背包材料" : "一键执行跨雇员重整";
+        var action = this.activeMode == OrganizationPlanMode.BagToRetainers ? "将背包材料存入仓库" : "整理雇员仓库";
         this.cachedStartLabel = $"{action}（已选 {this.cachedSelectedMoves.Count} 项）##orgStartBtn";
         this.cachedSelection = key;
     }
@@ -316,9 +316,9 @@ internal sealed partial class OrganizationView
             this.cachedFilter = null;
             var count = this.cachedFullPlan.TotalActionableMoves;
             this.cachedExecTabLabel = count > 0
-                ? $"归位与跨仓重整 ({count} 项待搬运)###OrgExecTab"
-                : "归位与跨仓重整###OrgExecTab";
-            this.cachedPlanSummary = $"已在正确位置：{this.cachedFullPlan.AlreadyInPlaceCount} 项 | 未命中保持不动：{this.cachedFullPlan.UnmatchedMaterialCount} 项";
+                ? $"存入材料与整理仓库 ({count} 项待搬运)###OrgExecTab"
+                : "存入材料与整理仓库###OrgExecTab";
+            this.cachedPlanSummary = $"位置正确 {this.cachedFullPlan.AlreadyInPlaceCount} 项 | 未匹配规则 {this.cachedFullPlan.UnmatchedMaterialCount} 项";
 
             if (this.excludedEntryKeys.Count > 0)
             {

@@ -26,14 +26,14 @@ internal sealed partial class OrganizationView
         }
 
         UiFormat.DrawColoredTextWrapped(UiFormat.ColorMuted,
-            "物品范围仅限 7 页雇员仓库，可同步对换游戏原生雇员备注和分仓规则归属。雇员穿戴装备、市场在售商品和雇员金币保持原样。"
-            + "珍稀（Unique）冲突项保留在原雇员，其余物品继续置换。全程只移入空格，保留魔晶石、幻化、染色、精炼度和耐久，背包原有物品保持原样。");
+            "对换两名雇员各自 7 页仓库中的物品。可同时对换雇员备注和分仓规则。"
+            + "物品会通过背包空位中转。遇到同名珍稀物品冲突时，相关物品留在原仓库，其余物品继续对换。");
         ImGui.Spacing();
 
         ImGui.BeginDisabled(swapService.IsRunning);
         DrawSwapRetainerCombo("雇员 A：", "##swapRetainerA", "请选择雇员 A", retainers, ref this.selectedSwapKeyA);
         ImGui.SameLine();
-        if (ImGui.Button("互换 A/B##swapFlip"u8))
+        if (ImGui.Button("交换 A 和 B##swapFlip"u8))
         {
             (this.selectedSwapKeyA, this.selectedSwapKeyB) = (this.selectedSwapKeyB, this.selectedSwapKeyA);
         }
@@ -41,12 +41,12 @@ internal sealed partial class OrganizationView
         DrawSwapRetainerCombo("雇员 B：", "##swapRetainerB", "请选择雇员 B", retainers, ref this.selectedSwapKeyB);
         ImGui.SameLine();
         var refresh = ImGui.Button("刷新预览##swapRefreshPreview"u8);
-        ImGui.Checkbox("同步对换两人的游戏原生雇员备注##swapCommentsOpt"u8, ref this.swapCommentsOption);
-        ImGui.Checkbox("同步对换两人在【分仓规则】中的归属##swapRulesOpt"u8, ref this.swapRulesOption);
-        ImGui.Checkbox("对换完成后使用游戏自带「整理」自动整理双方雇员仓库##swapAutoSortOpt"u8, ref this.swapAutoSortOption);
+        ImGui.Checkbox("同时对换游戏中的雇员备注##swapCommentsOpt"u8, ref this.swapCommentsOption);
+        ImGui.Checkbox("同时对换两名雇员的分仓规则##swapRulesOpt"u8, ref this.swapRulesOption);
+        ImGui.Checkbox("对换后自动整理双方仓库##swapAutoSortOpt"u8, ref this.swapAutoSortOption);
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
         {
-            ImGui.SetTooltip("对换完成后，按游戏默认排序规则自动整理雇员仓库（/itemsort）。");
+            ImGui.SetTooltip("对换完成后，按游戏默认顺序整理两名雇员的仓库。");
         }
 
         ImGui.EndDisabled();
@@ -114,7 +114,7 @@ internal sealed partial class OrganizationView
         {
             UiFormat.DrawColoredTextWrapped(UiFormat.ColorAccent, swapService.CurrentStepDescription);
             ImGui.ProgressBar(swapService.Progress, new Vector2(-1f, UiTheme.Scaled(18f)),
-                $"已完成 {swapService.CompletedMoves} / {swapService.TotalPlannedMoves} 次移动（已访问 {swapService.CompletedVisits} 次）");
+                $"已完成 {swapService.CompletedMoves} / {swapService.TotalPlannedMoves} 次移动，已打开雇员仓库 {swapService.CompletedVisits} 次");
         }
         else
         {
@@ -174,7 +174,7 @@ internal sealed partial class OrganizationView
         => $"{retainer.Name} ({retainer.CachedItemCount}/{RetainerSwapPlanner.RetainerTotalSlots} 格)"
             + (string.IsNullOrWhiteSpace(retainer.Comment) ? string.Empty : $" · {retainer.Comment}");
 
-    private static string FormatSwapComment(string comment) => string.IsNullOrWhiteSpace(comment) ? "（无）" : comment;
+    private static string FormatSwapComment(string comment) => string.IsNullOrWhiteSpace(comment) ? "（暂无备注）" : comment;
 
     private void DrawSwapPreview(RetainerSwapPlanPreview preview)
     {
@@ -190,13 +190,13 @@ internal sealed partial class OrganizationView
             ImGui.EndTable();
         }
 
-        ImGui.TextWrapped($"玩家背包空位：{preview.PlayerBagEmptySlots} 格（可用中转 {preview.UsableBagTransitSlots} 格，保留 1 格余量）"
-            + $" | 预计核验移动：{preview.TotalPlannedMoves} 次（约 {preview.EstimatedRoundTrips} 轮切换）");
+        ImGui.TextWrapped($"背包空位 {preview.PlayerBagEmptySlots} 格，其中 {preview.UsableBagTransitSlots} 格用于中转，预留 1 格"
+            + $" | 预计移动 {preview.TotalPlannedMoves} 次，约需往返 {preview.EstimatedRoundTrips} 轮");
 
         if (preview.Conflicts.Count > 0)
         {
             UiFormat.DrawColoredTextWrapped(UiFormat.ColorWarning,
-                $"检测到 {preview.Conflicts.Count} 处珍稀（Unique）冲突（将自动跳过并保留在原雇员，继续置换其余物品）：");
+                $"有 {preview.Conflicts.Count} 处珍稀物品冲突，以下物品将留在原仓库：");
             var height = MathF.Min(UiTheme.Scaled(120f), (preview.Conflicts.Count * UiTheme.Scaled(20f)) + UiTheme.Scaled(14f));
             if (ImGui.BeginChild("StockMateSwapConflicts"u8, new Vector2(0f, height), true, ImGuiWindowFlags.None))
             {
@@ -212,7 +212,7 @@ internal sealed partial class OrganizationView
         else if (preview.CanExecute)
         {
             UiFormat.DrawColoredTextWrapped(UiFormat.ColorSuccess,
-                "珍稀（Unique）冲突检测：未发现与背包 / 已装备 / 兵装库 / 陆行鸟包或两雇员间的同名珍稀冲突，可 100% 完整置换。");
+                "未发现同名珍稀物品冲突。");
         }
 
         if (!preview.CanExecute && !string.IsNullOrEmpty(preview.BlockedReason))
@@ -224,10 +224,10 @@ internal sealed partial class OrganizationView
     private static void DrawSwapPreviewColumn(string title, int total, int movable, int skipped, int final, string comment, string after)
     {
         UiFormat.DrawColoredTextWrapped(UiFormat.ColorGold, title);
-        ImGui.TextWrapped($"当前仓库：{total} / {RetainerSwapPlanner.RetainerTotalSlots} 格（可搬运 {movable}，冲突跳过 {skipped}）");
+        ImGui.TextWrapped($"当前已用 {total} / {RetainerSwapPlanner.RetainerTotalSlots} 格，可移动 {movable} 格，跳过 {skipped} 格");
         UiFormat.DrawColoredTextWrapped(UiFormat.ColorAccent, $"对换后预计：{final} / {RetainerSwapPlanner.RetainerTotalSlots} 格");
         ImGui.TextWrapped($"当前备注：{FormatSwapComment(comment)}");
-        ImGui.TextWrapped($"对换后：{FormatSwapComment(after)}");
+        ImGui.TextWrapped($"对换后备注：{FormatSwapComment(after)}");
     }
 
     private void DrawSwapConfirmation(RetainerSwapService service, RetainerSwapPlanPreview? preview, bool canStart, string blockedReason)
@@ -246,14 +246,14 @@ internal sealed partial class OrganizationView
         }
 
         ImGui.PushTextWrapPos(ImGui.GetCursorPosX() + UiTheme.Scaled(450f));
-        UiFormat.DrawColoredTextWrapped(UiFormat.ColorGold, $"{preview.RetainerNameA} ↔ {preview.RetainerNameB}（预计核验 {preview.TotalPlannedMoves} 次移动）");
+        UiFormat.DrawColoredTextWrapped(UiFormat.ColorGold, $"{preview.RetainerNameA} ↔ {preview.RetainerNameB}（预计移动 {preview.TotalPlannedMoves} 次）");
         ImGui.TextWrapped($"{preview.RetainerNameA} 备注：{FormatSwapComment(preview.CommentA)} → {FormatSwapComment(this.swapCommentsOption ? preview.CommentB : preview.CommentA)}");
         ImGui.TextWrapped($"{preview.RetainerNameB} 备注：{FormatSwapComment(preview.CommentB)} → {FormatSwapComment(this.swapCommentsOption ? preview.CommentA : preview.CommentB)}");
-        ImGui.TextWrapped($"分仓规则归属：{(this.swapRulesOption ? "同步对换" : "保持原样")}");
-        ImGui.TextWrapped($"游戏自带整理：{(this.swapAutoSortOption ? "整理双方已改动的雇员仓库" : "关闭")}");
+        ImGui.TextWrapped($"分仓规则：{(this.swapRulesOption ? "同步对换" : "保持原样")}");
+        ImGui.TextWrapped($"自动整理：{(this.swapAutoSortOption ? "整理双方仓库" : "关闭")}");
         if (preview.SkippedSlotsA + preview.SkippedSlotsB > 0)
         {
-            ImGui.TextWrapped($"将跳过 {preview.SkippedSlotsA + preview.SkippedSlotsB} 格珍稀物品（{preview.Conflicts.Count} 处冲突）。");
+            ImGui.TextWrapped($"将跳过 {preview.SkippedSlotsA + preview.SkippedSlotsB} 格珍稀物品，共 {preview.Conflicts.Count} 处冲突。");
         }
 
         if (!canStart)

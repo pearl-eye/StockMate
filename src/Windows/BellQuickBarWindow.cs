@@ -29,7 +29,7 @@ internal sealed class BellQuickBarWindow(Plugin plugin, IGameGui gameGui, Action
         var edgeMargin = UiTheme.Scaled(8);
         var right = addon.X + addon.ScaledWidth + gap;
         var x = right + totalWidth + edgeMargin <= screen.X ? right : MathF.Max(edgeMargin, addon.X - totalWidth - gap);
-        var y = Math.Clamp(addon.Y + UiTheme.Scaled(24), edgeMargin, MathF.Max(edgeMargin, screen.Y - height - edgeMargin));
+        var y = Math.Clamp(addon.Y, edgeMargin, MathF.Max(edgeMargin, screen.Y - height - edgeMargin));
         ImGui.SetNextWindowPos(new Vector2(x, y));
         var visible = ImGui.Begin("##StockMateBellBar", ImGuiWindowFlags.AlwaysAutoResize | ImGuiWindowFlags.NoDecoration
             | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoFocusOnAppearing);
@@ -45,7 +45,7 @@ internal sealed class BellQuickBarWindow(Plugin plugin, IGameGui gameGui, Action
             var size = new Vector2(width, 0);
             ImGui.BeginDisabled(!scan.IsRunning && plugin.IsAnyAutomationRunning);
             UiFormat.PushGoldButtonStyle();
-            var clicked = ImGui.Button(scan.IsRunning ? "停止扫描" : "一键扫描全部雇员", size);
+            var clicked = ImGui.Button(scan.IsRunning ? "停止扫描雇员" : "一键扫描全部雇员", size);
             UiFormat.PopButtonStyle();
             ImGui.EndDisabled();
             if (clicked)
@@ -60,7 +60,7 @@ internal sealed class BellQuickBarWindow(Plugin plugin, IGameGui gameGui, Action
                 }
             }
 
-            if (ImGui.Button("背包一键归位"u8, size))
+            if (ImGui.Button("一键归位背包物品"u8, size))
             {
                 openOrgBagReturn();
             }

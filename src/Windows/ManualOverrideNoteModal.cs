@@ -10,7 +10,7 @@ namespace StockMate.Windows;
 /// </summary>
 internal sealed class ManualOverrideNoteModal
 {
-    private const string PopupId = "个人白名单与人工覆盖###StockMateManualOverrideModal";
+    private const string PopupId = "物品保护与个人标记###StockMateManualOverrideModal";
     private static Vector2 ButtonSize => new(UiTheme.Scaled(116f), 0f);
 
     private readonly Plugin plugin;
@@ -63,7 +63,7 @@ internal sealed class ManualOverrideNoteModal
         ImGui.Separator();
         ImGui.Spacing();
 
-        if (ImGui.Checkbox("加入永久保护白名单（禁止勾选、卖店与丢弃）##modalProt"u8, ref this.editProtected))
+        if (ImGui.Checkbox("加入白名单（永久保护，无法勾选、售卖或丢弃）##modalProt"u8, ref this.editProtected))
         {
             if (this.editProtected && this.editVerdict == ManualVerdictOverride.ForceLowDifficulty)
             {
@@ -73,7 +73,7 @@ internal sealed class ManualOverrideNoteModal
 
         ImGui.Spacing();
         ImGui.AlignTextToFramePadding();
-        ImGui.TextUnformatted("人工结论覆盖：");
+        ImGui.TextUnformatted("整理建议：");
         ImGui.SameLine();
         ImGui.SetNextItemWidth(UiTheme.Scaled(200f));
         if (ImGui.BeginCombo("##modalVerdict"u8, ManualOverrideEvaluator.GetOverrideDisplayName(this.editVerdict)))
@@ -91,7 +91,7 @@ internal sealed class ManualOverrideNoteModal
 
             if (this.editProtected && ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
             {
-                ImGui.SetTooltip("已勾选永久保护时不可设为“强制可精简”，请先取消保护。");
+                ImGui.SetTooltip("请先取消永久保护，再选择“强制可精简”。");
             }
 
             ImGui.EndDisabled();
@@ -107,7 +107,7 @@ internal sealed class ManualOverrideNoteModal
         ImGui.Spacing();
         ImGui.TextUnformatted("个人备注（可选，最多 120 字）：");
         ImGui.SetNextItemWidth(UiTheme.Scaled(380f));
-        ImGui.InputTextWithHint("##modalNote"u8, "例如：零式爆发药固定原料、潜水艇修船材..."u8, ref this.editNote, 120);
+        ImGui.InputTextWithHint("##modalNote"u8, "例如：留给零式开荒制作爆发药…"u8, ref this.editNote, 120);
 
         ImGui.Spacing();
         ImGui.Separator();
@@ -119,7 +119,7 @@ internal sealed class ManualOverrideNoteModal
         }
 
         ImGui.SameLine();
-        if (ImGui.Button("清除全部标记"u8, ButtonSize))
+        if (ImGui.Button("清除所有标记"u8, ButtonSize))
         {
             if (this.plugin.ManualOverrides.Clear(this.itemId))
             {

@@ -42,7 +42,7 @@ internal sealed partial class OrganizationView
         {
             ImGui.SameLine(0f, UiTheme.Scaled(10f));
             var isIntro = rule.ExpansionMode == ExpansionMatchMode.IntroducedInBand;
-            if (ImGui.SmallButton(isIntro ? "口径：仅该版新增##expMode"u8 : "口径：含老材复用##expMode"u8))
+            if (ImGui.SmallButton(isIntro ? "本版本新增材料##expMode"u8 : "包含旧版本材料##expMode"u8))
             {
                 rule.ExpansionMode = isIntro ? ExpansionMatchMode.MaxUsageInBand : ExpansionMatchMode.IntroducedInBand;
                 changed = true;
@@ -51,8 +51,8 @@ internal sealed partial class OrganizationView
             if (ImGui.IsItemHovered())
             {
                 ImGui.SetTooltip(isIntro
-                    ? "当前为【仅该版新增】：按材料最低配方等级判定（例如 7.x 仅匹配 91~100 级才开始使用的新材料，不会混入旧铁矿）。点击切换。"
-                    : "当前为【含老材复用】：按材料最高配方等级判定（只要该版本配方会用到，即便是旧版本底料也会匹配）。点击切换。");
+                    ? "按首次使用该材料的配方等级筛选。例如选择 7.x 时，匹配从 91 至 100 级配方开始使用的材料。点击可切换筛选方式。"
+                    : "按使用该材料的最高配方等级筛选，包括旧版本就有的材料。点击可切换筛选方式。");
             }
         }
 
@@ -126,7 +126,7 @@ internal sealed partial class OrganizationView
         }
 
         ImGui.SameLine(0f, UiTheme.Scaled(4f));
-        if (DrawToggleChip("秘籍/高难##tagMaster", rule.RequireMasterOrExpert))
+        if (DrawToggleChip("秘籍或高难配方##tagMaster", rule.RequireMasterOrExpert))
         {
             rule.RequireMasterOrExpert = !rule.RequireMasterOrExpert;
             changed = true;
@@ -136,25 +136,25 @@ internal sealed partial class OrganizationView
         ImGui.SetNextItemWidth(UiTheme.Scaled(104f));
         var verdictLabel = rule.VerdictFilter switch
         {
-            OrganizationVerdictFilter.LowDifficultyOnly => "仅可精简",
-            OrganizationVerdictFilter.HighDifficultyOnly => "仅建议保留",
-            _ => "任意结论",
+            OrganizationVerdictFilter.LowDifficultyOnly => "可精简",
+            OrganizationVerdictFilter.HighDifficultyOnly => "建议保留",
+            _ => "全部处理建议",
         };
         if (ImGui.BeginCombo("##rVerdict"u8, verdictLabel))
         {
-            if (ImGui.Selectable("任意结论"u8, rule.VerdictFilter == OrganizationVerdictFilter.Any))
+            if (ImGui.Selectable("全部处理建议"u8, rule.VerdictFilter == OrganizationVerdictFilter.Any))
             {
                 rule.VerdictFilter = OrganizationVerdictFilter.Any;
                 changed = true;
             }
 
-            if (ImGui.Selectable("仅可精简"u8, rule.VerdictFilter == OrganizationVerdictFilter.LowDifficultyOnly))
+            if (ImGui.Selectable("可精简"u8, rule.VerdictFilter == OrganizationVerdictFilter.LowDifficultyOnly))
             {
                 rule.VerdictFilter = OrganizationVerdictFilter.LowDifficultyOnly;
                 changed = true;
             }
 
-            if (ImGui.Selectable("仅建议保留"u8, rule.VerdictFilter == OrganizationVerdictFilter.HighDifficultyOnly))
+            if (ImGui.Selectable("建议保留"u8, rule.VerdictFilter == OrganizationVerdictFilter.HighDifficultyOnly))
             {
                 rule.VerdictFilter = OrganizationVerdictFilter.HighDifficultyOnly;
                 changed = true;
@@ -166,7 +166,7 @@ internal sealed partial class OrganizationView
         ImGui.SameLine(0f, UiTheme.Scaled(8f));
         var noteKw = rule.WhitelistNoteKeyword;
         ImGui.SetNextItemWidth(UiTheme.Scaled(136f));
-        if (ImGui.InputTextWithHint("##rNoteKw"u8, "备注关键词(如 宫廷)"u8, ref noteKw, 48))
+        if (ImGui.InputTextWithHint("##rNoteKw"u8, "备注关键词，例如宫廷"u8, ref noteKw, 48))
         {
             rule.WhitelistNoteKeyword = noteKw;
             changed = true;
@@ -174,7 +174,7 @@ internal sealed partial class OrganizationView
 
         if (ImGui.IsItemHovered())
         {
-            ImGui.SetTooltip("可选：只匹配白名单备注中包含该关键词的材料（例如输入“宫廷爱人”或“4级宝药”）。");
+            ImGui.SetTooltip("输入关键词后，只选择白名单备注中含有该关键词的材料。");
         }
 
         if (changed)

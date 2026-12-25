@@ -64,7 +64,7 @@ internal sealed class IntroView
         ImGui.Dummy(new Vector2(0f, UiTheme.Scaled(10f)));
 
         // 4. 一句话居中定位副标题
-        DrawCenteredText(baseCursorX + cardOffsetX, cardWidth, UiFormat.ColorTextSoft, "面向国服的库存整理辅助插件");
+        DrawCenteredText(baseCursorX + cardOffsetX, cardWidth, UiFormat.ColorTextSoft, "整理背包、陆行鸟鞍囊和雇员库存");
 
         // 卡片底部内边距
         ImGui.Dummy(new Vector2(0f, CardPadBottom));

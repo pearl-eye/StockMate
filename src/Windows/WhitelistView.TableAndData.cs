@@ -35,9 +35,9 @@ internal sealed partial class WhitelistView
         ImGui.TableSetupColumn("勾选"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(54f));
         ImGui.TableSetupColumn("物品"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(200f));
         ImGui.TableSetupColumn("永久保护"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(76f));
-        ImGui.TableSetupColumn("人工结论"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(128f));
+        ImGui.TableSetupColumn("手动标记"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(128f));
         ImGui.TableSetupColumn("用途 / 版本"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(134f));
-        ImGui.TableSetupColumn("自动规则对照"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(184f));
+        ImGui.TableSetupColumn("自动建议"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(184f));
         ImGui.TableSetupColumn("个人备注"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(154f));
         ImGui.TableSetupColumn("操作"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(104f));
         ImGui.TableHeadersRow();
@@ -95,8 +95,8 @@ internal sealed partial class WhitelistView
                     {
                         var ownedText = ownedMap.TryGetValue(entry.ItemId, out var ownedQty) && ownedQty > 0
                             ? $"持有 ×{ownedQty}"
-                            : "当前未持有（已提前锁定保护）";
-                        ImGui.SetTooltip($"{row.DisplayName}\n物品 ID：{entry.ItemId}\n当前库存：{ownedText}\n更新时间：{UiFormat.FormatLocalTime(entry.UpdatedAtUtc)}\n左键点击复制全称");
+                            : "尚未持有";
+                        ImGui.SetTooltip($"{row.DisplayName}\n物品 ID：{entry.ItemId}\n当前库存：{ownedText}\n更新时间：{UiFormat.FormatLocalTime(entry.UpdatedAtUtc)}\n点击鼠标左键复制物品名称");
                     }
 
                     // 3. 永久保护开关
@@ -115,25 +115,25 @@ internal sealed partial class WhitelistView
                     ImGui.SetNextItemWidth(-1f);
                     if (ImGui.BeginCombo("##wlOv"u8, ManualOverrideEvaluator.GetOverrideDisplayName(entry.VerdictOverride)))
                     {
-                        if (ImGui.Selectable("沿用自动规则"u8, entry.VerdictOverride == ManualVerdictOverride.None))
+                        if (ImGui.Selectable("自动判断"u8, entry.VerdictOverride == ManualVerdictOverride.None))
                         {
                             configChanged |= store.SetVerdictOverride(entry.ItemId, ManualVerdictOverride.None);
                         }
 
                         ImGui.BeginDisabled(entry.IsProtected);
-                        if (ImGui.Selectable("强制可精简"u8, entry.VerdictOverride == ManualVerdictOverride.ForceLowDifficulty))
+                        if (ImGui.Selectable("标记为可精简"u8, entry.VerdictOverride == ManualVerdictOverride.ForceLowDifficulty))
                         {
                             configChanged |= store.SetVerdictOverride(entry.ItemId, ManualVerdictOverride.ForceLowDifficulty);
                         }
 
                         if (entry.IsProtected && ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
                         {
-                            ImGui.SetTooltip("永久保护状态下不可设为“强制可精简”，请先取消保护。");
+                            ImGui.SetTooltip("请先取消永久保护，再标记为「可精简」。");
                         }
 
                         ImGui.EndDisabled();
 
-                        if (ImGui.Selectable("强制建议保留"u8, entry.VerdictOverride == ManualVerdictOverride.ForceHighDifficulty))
+                        if (ImGui.Selectable("标记为保留"u8, entry.VerdictOverride == ManualVerdictOverride.ForceHighDifficulty))
                         {
                             configChanged |= store.SetVerdictOverride(entry.ItemId, ManualVerdictOverride.ForceHighDifficulty);
                         }
@@ -510,10 +510,10 @@ internal sealed partial class WhitelistView
     private static string GetSortFieldLabel(WhitelistSortField field) => field switch
     {
         WhitelistSortField.UpdatedAt => "按更新时间",
-        WhitelistSortField.ItemName => "按名称顺序",
-        WhitelistSortField.MaxUsageLevel => "按最高用途等级",
-        WhitelistSortField.UsageRecipeCount => "按用途配方数",
-        WhitelistSortField.AutoImportance => "按自动重要度",
+        WhitelistSortField.ItemName => "按物品名称",
+        WhitelistSortField.MaxUsageLevel => "按最高配方等级",
+        WhitelistSortField.UsageRecipeCount => "按相关配方数量",
+        WhitelistSortField.AutoImportance => "按重要程度",
         _ => "按更新时间",
     };
 
@@ -521,7 +521,7 @@ internal sealed partial class WhitelistView
     {
         -1 => "全部来源",
         100 => "绝版物品",
-        101 => "未识别来源",
+        101 => "来源未知",
         _ when Enum.IsDefined((AcquisitionSourceType)code) => RulePolicy.GetShortName((AcquisitionSourceType)code),
         _ => "全部来源",
     };

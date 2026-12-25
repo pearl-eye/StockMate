@@ -42,7 +42,7 @@ internal sealed partial class OrganizationView
             ImGui.SameLine(0f, UiTheme.Scaled(10f));
             UiFormat.DrawColoredTextWrapped(
                 UiFormat.ColorMuted,
-                "从上到下优先匹配（不同维度 AND，同维度多选 OR）；可将右侧雇员拖入任意规则，支持拖入多名雇员自动顺延满仓。");
+                "从上到下依次匹配规则。每类条件都要满足，同一类中符合任意一项即可。将右侧雇员拖入规则，仓库装满后会按顺序使用下一名雇员的仓库。");
 
             ImGui.Separator();
 
@@ -51,7 +51,7 @@ internal sealed partial class OrganizationView
                 ImGui.Spacing();
                 UiFormat.DrawColoredTextWrapped(
                     UiFormat.ColorTextSoft,
-                    "尚未创建任何分仓规则。点击上方「+ 新建分仓规则」，组合如「7.x新材 + 限时采集」「白名单 + 随时/限时采集」等积木块，再把右侧雇员拖进去即可实时预览各雇员占位情况。");
+                    "点击「+ 新建分仓规则」，选择版本、来源等条件，再将右侧雇员拖入规则，即可预览仓库用量。");
             }
             else
             {
@@ -120,7 +120,7 @@ internal sealed partial class OrganizationView
 
             if (ImGui.IsItemHovered())
             {
-                ImGui.SetTooltip("按住拖动到另一条规则上以调整匹配优先级（越靠上优先级越高）");
+                ImGui.SetTooltip("拖到另一条规则上调整顺序，排在前面的规则优先匹配。");
             }
 
             if (ImGui.BeginDragDropSource())
@@ -238,7 +238,7 @@ internal sealed partial class OrganizationView
             {
                 UiFormat.DrawColoredTextWrapped(
                     UiFormat.ColorDanger,
-                    $"容量预警：按当前预演，本规则下所有雇员均已满 175 格，仍预计溢出 {overflowSlots} 格。建议再拖入 1 名雇员到本规则槽中。");
+                    $"这条规则下的雇员仓库预计还缺 {overflowSlots} 格，请为这条规则添加雇员。");
             }
 
             ImGui.Unindent(UiTheme.Scaled(8f));
@@ -317,7 +317,7 @@ internal sealed partial class OrganizationView
         ref string? pendingUnassignRetainer)
     {
         ImGui.AlignTextToFramePadding();
-        UiFormat.DrawColoredText(UiFormat.ColorGold, $"负责雇员 ({rule.AssignedRetainerKeys.Count})：");
+        UiFormat.DrawColoredText(UiFormat.ColorGold, $"已分配雇员 ({rule.AssignedRetainerKeys.Count})：");
 
         var unassigned = allRetainers
             .Where(r => !rule.AssignedRetainerKeys.Contains(r.RetainerKey, StringComparer.Ordinal))
@@ -325,7 +325,7 @@ internal sealed partial class OrganizationView
 
         ImGui.SameLine(0f, UiTheme.Scaled(6f));
         ImGui.BeginDisabled(orgRunning || unassigned.Count == 0);
-        if (ImGui.SmallButton("+ 添雇员##addRetBtn"u8))
+        if (ImGui.SmallButton("+ 添加雇员##addRetBtn"u8))
         {
             ImGui.OpenPopup($"addRetPop_{rule.RuleId}");
         }
@@ -337,7 +337,7 @@ internal sealed partial class OrganizationView
             foreach (var r in unassigned)
             {
                 var currentRule = this.plugin.OrganizationRules.FindAssignedRule(this.cachedCharKey ?? string.Empty, r.RetainerKey);
-                var suffix = currentRule is not null ? $"（当前在：{currentRule.GetEffectiveTitle()}）" : "（未分配）";
+                var suffix = currentRule is not null ? $"（当前规则：{currentRule.GetEffectiveTitle()}）" : "（未分配）";
                 if (ImGui.Selectable($"{r.Name}{suffix}##opt_{r.RetainerKey}"))
                 {
                     pendingAssign = (r.RetainerKey, rule.RuleId, -1);
@@ -350,7 +350,7 @@ internal sealed partial class OrganizationView
         if (rule.AssignedRetainerKeys.Count == 0)
         {
             ImGui.SameLine(0f, UiTheme.Scaled(8f));
-            UiFormat.DrawColoredText(UiFormat.ColorMuted, "（把右侧雇员卡片拖入本规则卡片，或点击“+ 添雇员”）");
+            UiFormat.DrawColoredText(UiFormat.ColorMuted, "从右侧拖入雇员，或点击「+ 添加雇员」。");
             return;
         }
 
@@ -358,7 +358,7 @@ internal sealed partial class OrganizationView
         for (var idx = 0; idx < rule.AssignedRetainerKeys.Count; idx++)
         {
             var retKey = rule.AssignedRetainerKeys[idx];
-            var retName = retainerMap.TryGetValue(retKey, out var info) ? info.Name : "已失效雇员";
+            var retName = retainerMap.TryGetValue(retKey, out var info) ? info.Name : "找不到该雇员";
             var capLabel = projMap.TryGetValue(retKey, out var proj)
                 ? $" {proj.CurrentUsedSlots}→{proj.ProjectedUsedSlots}/175"
                 : string.Empty;
@@ -384,7 +384,7 @@ internal sealed partial class OrganizationView
 
             if (ImGui.IsItemHovered())
             {
-                ImGui.SetTooltip($"按住拖动到其他规则可切换归属，拖到同规则其他雇员芯片可调整先后顺序，拖回右侧雇员池可取消分配。");
+                ImGui.SetTooltip($"拖到其他规则可更换规则，拖到同一规则的其他雇员上可调整顺序，拖回右侧可取消分配。");
             }
 
             if (!orgRunning && ImGui.BeginDragDropSource())
@@ -427,8 +427,8 @@ internal sealed partial class OrganizationView
         var assignedSet = rules.SelectMany(static r => r.AssignedRetainerKeys).ToHashSet(StringComparer.Ordinal);
         var unassignedRetainers = retainers.Where(r => !assignedSet.Contains(r.RetainerKey)).ToList();
 
-        UiFormat.DrawColoredText(UiFormat.ColorGold, $"未分配雇员池 ({unassignedRetainers.Count})");
-        UiFormat.DrawColoredTextWrapped(UiFormat.ColorMuted, "按住雇员卡片拖到左侧任意分仓规则中；把规则里的雇员拖回此区域可取消分配。");
+        UiFormat.DrawColoredText(UiFormat.ColorGold, $"未分配的雇员 ({unassignedRetainers.Count})");
+        UiFormat.DrawColoredTextWrapped(UiFormat.ColorMuted, "将雇员拖入左侧规则即可分配，拖回这里可取消分配。");
         ImGui.Spacing();
 
         var poolHeight = Math.Clamp((Math.Max(1, unassignedRetainers.Count) * UiTheme.Scaled(28f)) + UiTheme.Scaled(18f), UiTheme.Scaled(54f), UiTheme.Scaled(180f));
@@ -436,14 +436,14 @@ internal sealed partial class OrganizationView
         {
             if (unassignedRetainers.Count == 0)
             {
-                UiFormat.DrawColoredText(UiFormat.ColorMuted, "全部雇员均已分配（将左侧雇员拖回此处可释放）。");
+                UiFormat.DrawColoredText(UiFormat.ColorMuted, "全部雇员均已分配。");
             }
             else
             {
                 foreach (var r in unassignedRetainers)
                 {
                     ImGui.PushID(r.RetainerKey);
-                    var label = $":: {r.Name}   （当前 {r.CachedItemCount} / 175 格）##poolCard";
+                    var label = $":: {r.Name}   （已用 {r.CachedItemCount} / 175 格）##poolCard";
                     ImGui.Button(label, new Vector2(-1f, UiTheme.Scaled(24f)));
                     if (!orgRunning && ImGui.BeginDragDropSource())
                     {
@@ -476,11 +476,11 @@ internal sealed partial class OrganizationView
         ImGui.Spacing();
 
         // 下半部：实时预期占位看板
-        UiFormat.DrawColoredText(UiFormat.ColorGold, "雇员预期占位总览");
+        UiFormat.DrawColoredText(UiFormat.ColorGold, "雇员仓库预计用量");
         ImGui.SameLine(0f, UiTheme.Scaled(8f));
         if (ImGui.SmallButton(this.dashboardPreviewMode == OrganizationPlanMode.CrossRetainerReorganize
-                ? "预演口径：跨雇员重整##dashMode"u8
-                : "预演口径：仅背包归位##dashMode"u8))
+                ? "当前预览：整理雇员仓库##dashMode"u8
+                : "当前预览：存入背包材料##dashMode"u8))
         {
             this.dashboardPreviewMode = this.dashboardPreviewMode == OrganizationPlanMode.CrossRetainerReorganize
                 ? OrganizationPlanMode.BagToRetainers
@@ -489,7 +489,7 @@ internal sealed partial class OrganizationView
 
         UiFormat.DrawColoredText(
             UiFormat.ColorMuted,
-            $"待搬运 {this.cachedDashPlan.TotalActionableMoves} 项 | 满仓溢出 {this.cachedDashPlan.TotalOverflowMoves} 项 | 未命中 {this.cachedDashPlan.UnmatchedMaterialCount} 项");
+            $"待移动 {this.cachedDashPlan.TotalActionableMoves} 项 | 空位不足 {this.cachedDashPlan.TotalOverflowMoves} 项 | 未匹配规则 {this.cachedDashPlan.UnmatchedMaterialCount} 项");
         ImGui.Spacing();
 
         var dashHeight = MathF.Max(UiTheme.Scaled(140f), ImGui.GetContentRegionAvail().Y);
@@ -522,8 +522,8 @@ internal sealed partial class OrganizationView
         UiFormat.DrawColoredText(headerColor, $"{proj.RetainerName}  [{roleLabel}]");
 
         var overlay = proj.OverflowSlotCount > 0
-            ? $"{proj.CurrentUsedSlots} → {proj.ProjectedUsedSlots}/{proj.MaxSlots}（溢出 +{proj.OverflowSlotCount} 格!）"
-            : $"{proj.CurrentUsedSlots} → {proj.ProjectedUsedSlots}/{proj.MaxSlots}（{deltaText}，出-{proj.OutboundSlots} / 新+{proj.InboundNewSlots} / 叠{proj.InboundStackedGroups}）";
+            ? $"{proj.CurrentUsedSlots} → {proj.ProjectedUsedSlots}/{proj.MaxSlots}（缺少 {proj.OverflowSlotCount} 格）"
+            : $"{proj.CurrentUsedSlots} → {proj.ProjectedUsedSlots}/{proj.MaxSlots}（{deltaText}，腾出 {proj.OutboundSlots} 格，新增 {proj.InboundNewSlots} 格，合并 {proj.InboundStackedGroups} 项）";
 
         UiFormat.DrawCapacityBar(proj.CurrentUsedSlots, proj.MaxSlots, proj.ProjectedUsedSlots, 5f);
         UiFormat.DrawColoredTextWrapped(proj.IsOverCapacity ? UiFormat.ColorDanger : UiFormat.ColorMuted, overlay);

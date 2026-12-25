@@ -2,6 +2,7 @@ using System;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using StockMate.Automation;
+using StockMate.Presentation;
 
 namespace StockMate.Windows;
 
@@ -29,7 +30,7 @@ internal sealed partial class SettingsView
             ImGui.EndTabItem();
         }
 
-        if (ImGui.BeginTabItem("材料规则策略"u8))
+        if (ImGui.BeginTabItem("材料获取难度"u8))
         {
             this.DrawRulesTab();
             ImGui.EndTabItem();
@@ -65,15 +66,16 @@ internal sealed partial class SettingsView
         ImGui.SameLine();
         DrawSwatch("面板", palette.Panel);
         ImGui.SameLine();
-        DrawSwatch("强调", palette.Accent);
+        DrawSwatch("强调色", palette.Accent);
         ImGui.SameLine();
-        DrawSwatch("增益", palette.Gain);
+        DrawSwatch("收益", palette.Gain);
 
         ImGui.Spacing();
         UiFormat.DrawSectionHeader("游戏交互");
-        Toggle("启用游戏背包右键菜单", config.EnableBagContextMenu, value => config.EnableBagContextMenu = value);
-        Toggle("启用传唤铃旁悬浮快捷条", config.EnableRetainerListQuickBar, value => config.EnableRetainerListQuickBar = value);
-        Toggle("启用一键自动找铃 / 开铃", config.EnableAutoBellInteract, value =>
+        this.DrawAttachedNativeUiOptions(config);
+        Toggle("启用背包右键菜单", config.EnableBagContextMenu, value => config.EnableBagContextMenu = value);
+        Toggle("在传唤铃旁显示快捷栏", config.EnableRetainerListQuickBar, value => config.EnableRetainerListQuickBar = value);
+        Toggle("自动打开传唤铃", config.EnableAutoBellInteract, value =>
         {
             config.EnableAutoBellInteract = value;
             if (!value)
@@ -81,7 +83,7 @@ internal sealed partial class SettingsView
                 this.plugin.BellInteract.Stop();
             }
         });
-        Toggle("启用制作笔记（RecipeNote）贴边备料面板", config.EnableRecipeNotePanel, value => config.EnableRecipeNotePanel = value);
+        Toggle("在制作笔记旁显示备料面板", config.EnableRecipeNotePanel, value => config.EnableRecipeNotePanel = value);
         if (config.EnableRecipeNotePanel)
         {
             ImGui.Indent();
@@ -105,16 +107,22 @@ internal sealed partial class SettingsView
             ImGui.Unindent();
         }
 
-        Toggle("堆叠合并自动开关陆行鸟鞍囊窗口", config.AutoSwitchSaddleBagWindow, value => config.AutoSwitchSaddleBagWindow = value);
+        Toggle("合并物品时自动开关陆行鸟鞍囊", config.AutoSwitchSaddleBagWindow, value => config.AutoSwitchSaddleBagWindow = value);
         if (ImGui.IsItemHovered())
         {
-            ImGui.SetTooltip("在雇员、背包与陆行鸟鞍囊之间合并堆叠时，按需自动打开或关闭鞍囊窗口，无需手动切换。");
+            ImGui.SetTooltip("在背包、雇员仓库和陆行鸟鞍囊之间合并物品时，自动打开或关闭鞍囊窗口。");
+        }
+
+        Toggle("自动保护特殊武器", config.AutoProtectSpecialWeapons, value => config.AutoProtectSpecialWeapons = value);
+        if (ImGui.IsItemHovered())
+        {
+            ImGui.SetTooltip("自动保护绝境战武器和图腾、古代武器、深层迷宫武器等。受保护的物品无法勾选、售卖或丢弃。右键点击物品，选择“强制可精简”即可单独解除保护。");
         }
 
         ImGui.Spacing();
-        UiFormat.DrawSectionHeader("堆叠合并默认选项");
-        Toggle("堆叠合并默认同步汇入背包碎格", config.MergeIncludePlayerBagPartials, value => config.MergeIncludePlayerBagPartials = value);
-        Toggle("堆叠半自动取回后默认打开主存雇员", config.MergeOpenTargetAfterRetrieve, value => config.MergeOpenTargetAfterRetrieve = value);
+        UiFormat.DrawSectionHeader("合并物品的默认设置");
+        Toggle("同时合并背包中未堆满的同类物品", config.MergeIncludePlayerBagPartials, value => config.MergeIncludePlayerBagPartials = value);
+        Toggle("半自动取回物品后，打开负责存放物品的雇员仓库", config.MergeOpenTargetAfterRetrieve, value => config.MergeOpenTargetAfterRetrieve = value);
         if (changed)
         {
             this.plugin.SaveConfiguration();
@@ -138,6 +146,71 @@ internal sealed partial class SettingsView
         }
     }
 
+    private void DrawAttachedNativeUiOptions(Configuration config)
+    {
+        var host = this.plugin.UiHost;
+        var useNative = config.UiEngine == UiRenderEngine.NativeAddonToolkit;
+        if (UiControls.ToggleSwitch("传唤铃和制作笔记侧边栏使用游戏原生界面", ref useNative))
+        {
+            host.SwitchAttachedEngine(useNative ? UiRenderEngine.NativeAddonToolkit : UiRenderEngine.ImGui);
+        }
+
+        if (ImGui.IsItemHovered())
+        {
+            ImGui.SetTooltip("开启后，传唤铃快捷栏和制作笔记备料面板使用游戏原生界面。关闭后使用经典界面。");
+        }
+
+        ImGui.SameLine();
+        if (host.ActiveAttachedEngine == UiRenderEngine.NativeAddonToolkit && host.IsNativeBackendReady)
+        {
+            UiFormat.DrawStatusPill("游戏原生界面", UiFormat.ColorSuccess);
+        }
+        else if (host.IsNativeFallbackActive)
+        {
+            UiFormat.DrawStatusPill("当前使用经典界面", UiFormat.ColorWarning);
+            if (ImGui.IsItemHovered() && !string.IsNullOrWhiteSpace(host.NativeFallbackReason))
+            {
+                ImGui.SetTooltip("传唤铃快捷栏和备料面板暂时使用经典界面。");
+            }
+        }
+        else
+        {
+            UiFormat.DrawStatusPill("经典界面", UiFormat.ColorMuted);
+        }
+
+        if (config.UiEngine == UiRenderEngine.NativeAddonToolkit)
+        {
+            ImGui.Indent();
+            ImGui.AlignTextToFramePadding();
+            ImGui.TextUnformatted("窗框样式：");
+            ImGui.SameLine();
+            ImGui.SetNextItemWidth(UiTheme.Scaled(210f));
+            if (ImGui.BeginCombo("##StockMateNativeStyle", NativeStyleCatalog.GetDisplayLabel(config.NativeWindowStyle)))
+            {
+                foreach (var preset in NativeStyleCatalog.AllPresets)
+                {
+                    if (ImGui.Selectable(NativeStyleCatalog.GetDisplayLabel(preset), config.NativeWindowStyle == preset))
+                    {
+                        host.SwitchNativeStyle(preset);
+                    }
+                }
+
+                ImGui.EndCombo();
+            }
+
+            if (host.IsNativeFallbackActive && !string.IsNullOrWhiteSpace(host.NativeFallbackReason))
+            {
+                UiFormat.DrawColoredTextWrapped(UiFormat.ColorWarning, "游戏原生界面暂时无法使用。");
+            }
+            else if (config.RecipeNoteDockMode == RecipeNoteDockMode.Free)
+            {
+                UiFormat.DrawColoredTextWrapped(UiFormat.ColorMuted, "自由拖动备料面板时使用经典界面。选择自动贴边、固定方向或仅显示摘要条，即可使用游戏原生界面。");
+            }
+
+            ImGui.Unindent();
+        }
+    }
+
     private static void DrawSwatch(string label, uint color)
     {
         var pos = ImGui.GetCursorScreenPos();
@@ -152,30 +225,30 @@ internal sealed partial class SettingsView
 
     private void DrawCache()
     {
-        UiFormat.DrawSectionHeader("本地数据与缓存");
+        UiFormat.DrawSectionHeader("库存与配方");
         var inventory = this.plugin.Inventory;
-        UiFormat.DrawColoredTextWrapped(UiFormat.ColorMuted, $"缓存文件：{inventory.CacheFilePath}");
+        UiFormat.DrawColoredTextWrapped(UiFormat.ColorMuted, $"库存保存位置：{inventory.CacheFilePath}");
         var knowledge = this.plugin.Knowledge;
         if (knowledge.IsReady)
         {
             var stats = knowledge.Stats;
             UiFormat.DrawColoredTextWrapped(UiFormat.ColorSuccess,
-                $"知识索引已就绪 · {stats.MaterialInScopeCount} 种材料 · {stats.CraftableRecipeItemCount} 种可递归子配方 · {stats.BuildElapsedMs} ms");
+                $"已加载 {stats.MaterialInScopeCount} 种制作材料和 {stats.CraftableRecipeItemCount} 种可制作的物品");
         }
         else
         {
-            UiFormat.DrawColoredText(UiFormat.ColorWarning, "正在构建本地知识索引…");
+            UiFormat.DrawColoredText(UiFormat.ColorWarning, "正在加载材料和配方…");
         }
 
         ImGui.BeginDisabled(!inventory.IsLoggedIn || this.plugin.IsAnyAutomationRunning);
-        if (ImGui.Button("重新扫描当前角色缓存"u8))
+        if (ImGui.Button("重新扫描当前角色的库存"u8))
         {
             inventory.RequestImmediateRefresh();
         }
 
         ImGui.EndDisabled();
         ImGui.SameLine();
-        if (ImGui.Button("立即保存缓存到磁盘"u8))
+        if (ImGui.Button("保存库存记录"u8))
         {
             inventory.FlushSaveNow();
         }

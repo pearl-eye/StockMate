@@ -20,12 +20,12 @@ internal sealed partial class FeaturesView
         var snapshot = inventory.CurrentSnapshot;
 
         ImGui.TextWrapped(
-            "扫描当前角色已缓存的全部雇员仓库、玩家背包、陆行鸟包与高级陆行鸟包，精确找出可合并省格的分散堆叠与 NQ+HQ 双占格物品；勾选可合并条目后可一键跨雇员自动合并，或仅取回零散堆叠到背包并打开主存雇员交由你核对（默认纯无损移动；老版本 NQ+HQ 双占格可按需开启下方带二次确认的「降低品质后合并」）。");
+            "检查背包、雇员仓库、陆行鸟包和高级陆行鸟包中的同类物品。勾选后可自动合并，也可以只取回背包。混有 NQ 和 HQ 的材料可选择降低品质后合并。");
 
         if (snapshot is null)
         {
             ImGui.Separator();
-            UiFormat.DrawColoredText(UiFormat.ColorMuted, "等待角色登录并读取库存快照。");
+            UiFormat.DrawColoredText(UiFormat.ColorMuted, "正在等待角色登录并读取库存。");
             return;
         }
 
@@ -71,10 +71,10 @@ internal sealed partial class FeaturesView
             .Where(static g => g.IssueKind == StackAuditIssueKind.MixedQualitySplit)
             .Sum(static g => g.SaveableSlots);
 
-        var scopeLabel = this.auditOnlyCraftingMaterials ? "制作材料范围" : "全部物品范围";
+        var scopeLabel = this.auditOnlyCraftingMaterials ? "制作材料" : "全部物品";
         UiFormat.DrawColoredText(
             mergeSaveSlots > 0 ? UiFormat.ColorGold : UiFormat.ColorSuccess,
-            $"体检汇总（{scopeLabel}）：跨处分散 {crossGroups} 组 + 同容器碎格 {sameGroups} 组，合并预计立省 {mergeSaveSlots} 格；另有 NQ+HQ 双占格 {mixedGroups} 种（降质合并可再省 {mixedExtraSlots} 格）。");
+            $"{scopeLabel}：分散在不同位置的有 {crossGroups} 组，同一位置分成多组的有 {sameGroups} 组，合并可节省 {mergeSaveSlots} 格。另有 {mixedGroups} 种材料同时持有 NQ 和 HQ，降低品质后合并可再节省 {mixedExtraSlots} 格。");
         ImGui.SameLine(0f, UiTheme.Scaled(12f));
         ImGui.BeginDisabled(stackMerge.IsRunning);
         if (ImGui.SmallButton("重新扫描##auditRefresh"u8))
@@ -95,34 +95,34 @@ internal sealed partial class FeaturesView
 
         ImGui.SameLine(0f, UiTheme.Scaled(10f));
         ImGui.AlignTextToFramePadding();
-        ImGui.TextUnformatted("体检类型：");
+        ImGui.TextUnformatted("合并类型：");
         ImGui.SameLine(0f, UiTheme.Scaled(4f));
         ImGui.SetNextItemWidth(UiTheme.Scaled(146f));
         var kindLabel = this.auditKindFilter switch
         {
-            1 => "跨容器/跨雇员分散",
-            2 => "同容器内碎格",
-            3 => "NQ+HQ 双占格",
-            _ => "全部体检项",
+            1 => "分散在不同位置",
+            2 => "同一位置分成多组",
+            3 => "同时持有 NQ 和 HQ",
+            _ => "全部类型",
         };
         if (ImGui.BeginCombo("##auditKind"u8, kindLabel))
         {
-            if (ImGui.Selectable("全部体检项"u8, this.auditKindFilter == 0))
+            if (ImGui.Selectable("全部类型"u8, this.auditKindFilter == 0))
             {
                 this.auditKindFilter = 0;
             }
 
-            if (ImGui.Selectable("跨容器/跨雇员分散"u8, this.auditKindFilter == 1))
+            if (ImGui.Selectable("分散在不同位置"u8, this.auditKindFilter == 1))
             {
                 this.auditKindFilter = 1;
             }
 
-            if (ImGui.Selectable("同容器内碎格"u8, this.auditKindFilter == 2))
+            if (ImGui.Selectable("同一位置分成多组"u8, this.auditKindFilter == 2))
             {
                 this.auditKindFilter = 2;
             }
 
-            if (ImGui.Selectable("NQ+HQ 双占格"u8, this.auditKindFilter == 3))
+            if (ImGui.Selectable("同时持有 NQ 和 HQ"u8, this.auditKindFilter == 3))
             {
                 this.auditKindFilter = 3;
             }
@@ -132,7 +132,7 @@ internal sealed partial class FeaturesView
 
         ImGui.SameLine(0f, UiTheme.Scaled(10f));
         ImGui.AlignTextToFramePadding();
-        ImGui.TextUnformatted("涉及范围：");
+        ImGui.TextUnformatted("存放位置：");
         ImGui.SameLine(0f, UiTheme.Scaled(4f));
         ImGui.SetNextItemWidth(UiTheme.Scaled(128f));
         var scopeFilterLabel = this.auditScopeFilter switch
@@ -180,9 +180,9 @@ internal sealed partial class FeaturesView
         ImGui.SetNextItemWidth(UiTheme.Scaled(132f));
         var sortLabel = this.auditSortField switch
         {
-            1 => "按分布处数",
+            1 => "按存放位置数量",
             2 => "按总数量",
-            3 => "按名称顺序",
+            3 => "按物品名称",
             _ => "按可省格数",
         };
         if (ImGui.BeginCombo("##auditSort"u8, sortLabel))
@@ -193,7 +193,7 @@ internal sealed partial class FeaturesView
                 this.auditSortDescending = true;
             }
 
-            if (ImGui.Selectable("按分布处数"u8, this.auditSortField == 1))
+            if (ImGui.Selectable("按存放位置数量"u8, this.auditSortField == 1))
             {
                 this.auditSortField = 1;
                 this.auditSortDescending = true;
@@ -205,7 +205,7 @@ internal sealed partial class FeaturesView
                 this.auditSortDescending = true;
             }
 
-            if (ImGui.Selectable("按名称顺序"u8, this.auditSortField == 3))
+            if (ImGui.Selectable("按物品名称"u8, this.auditSortField == 3))
             {
                 this.auditSortField = 3;
                 this.auditSortDescending = false;
@@ -340,7 +340,7 @@ internal sealed partial class FeaturesView
 
         // 老版本降质合并可选开关行（默认关闭 + 强制二次确认）
         ImGui.BeginDisabled(stackMerge.IsRunning);
-        if (ImGui.Checkbox("允许老版本材料降低品质后合并（不可逆，需二次确认）##mergeAllowLowerQ"u8, ref this.allowLowerQualityMerge))
+        if (ImGui.Checkbox("允许旧版本材料降低品质后合并##mergeAllowLowerQ"u8, ref this.allowLowerQualityMerge))
         {
             if (!this.allowLowerQualityMerge)
             {
@@ -351,18 +351,18 @@ internal sealed partial class FeaturesView
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
         {
             ImGui.SetTooltip(
-                "默认关闭。开启后可勾选符合版本范围且未加入白名单永久保护的「NQ+HQ 双占格」老版本材料，\n"
-                + "将未满 HQ 堆叠降为 NQ 再合并，直接把双占格减半。\n"
-                + "• 永久保护白名单物品硬拦截禁止降质；\n"
-                + "• 单格已满 999 的 HQ 满组绝不降质；\n"
-                + "• 点击合并执行前必定弹出二次确认清单并要求手动勾选确认。");
+                "勾选后，可选择同时持有 NQ 和 HQ 的旧版本材料。\n"
+                + "未满一组的 HQ 材料会降为 NQ 后合并。降低品质后无法恢复。\n"
+                + "• 永久保护的材料保留原品质。\n"
+                + "• 每组已满 999 件的 HQ 材料保留原品质。\n"
+                + "• 开始合并前，请核对材料清单并勾选确认。");
         }
 
         if (this.allowLowerQualityMerge)
         {
             ImGui.SameLine(0f, UiTheme.Scaled(12f));
             ImGui.AlignTextToFramePadding();
-            ImGui.TextUnformatted("降质范围：");
+            ImGui.TextUnformatted("版本范围：");
             ImGui.SameLine(0f, UiTheme.Scaled(4f));
             ImGui.SetNextItemWidth(UiTheme.Scaled(178f));
             if (ImGui.BeginCombo("##mergeLowerScope"u8, StackMergePlanner.GetLowerQualityScopeLabel(this.lowerQualityScope)))
@@ -382,7 +382,7 @@ internal sealed partial class FeaturesView
 
             if (ImGui.IsItemHovered())
             {
-                ImGui.SetTooltip("默认仅允许 2.x~6.x 老版本材料参与降质，排除当前 7.x 材料与无配方版本信息项。");
+                ImGui.SetTooltip("默认可选择 2.x 至 6.x 配方使用的材料。");
             }
         }
 
@@ -395,7 +395,7 @@ internal sealed partial class FeaturesView
             ? visible.Where(g => g.IssueKind == StackAuditIssueKind.MixedQualitySplit && this.IsMixedGroupEligibleForLowerQuality(g, out _, out _)).ToList()
             : [];
         ImGui.BeginDisabled(stackMerge.IsRunning);
-        if (ImGui.SmallButton("全选当前可合并##mergeSelectAll"u8))
+        if (ImGui.SmallButton("全选可合并物品##mergeSelectAll"u8))
         {
             foreach (var g in visibleMergeable)
             {
@@ -404,7 +404,7 @@ internal sealed partial class FeaturesView
         }
 
         ImGui.SameLine(0f, UiTheme.Scaled(6f));
-        if (ImGui.SmallButton("仅选跨处分散##mergeSelectCross"u8))
+        if (ImGui.SmallButton("仅选不同位置##mergeSelectCross"u8))
         {
             this.selectedMergeKeys.Clear();
             foreach (var g in visibleMergeable.Where(static x => x.IssueKind == StackAuditIssueKind.CrossLocationFragmented))
@@ -414,7 +414,7 @@ internal sealed partial class FeaturesView
         }
 
         ImGui.SameLine(0f, UiTheme.Scaled(6f));
-        if (ImGui.SmallButton("仅选同容器碎格##mergeSelectSame"u8))
+        if (ImGui.SmallButton("仅选同一位置##mergeSelectSame"u8))
         {
             this.selectedMergeKeys.Clear();
             foreach (var g in visibleMergeable.Where(static x => x.IssueKind == StackAuditIssueKind.SameLocationFragmented))
@@ -427,7 +427,7 @@ internal sealed partial class FeaturesView
         {
             ImGui.SameLine(0f, UiTheme.Scaled(6f));
             ImGui.BeginDisabled(visibleEligibleMixed.Count == 0);
-            if (ImGui.SmallButton($"勾选可降质老材料 ({visibleEligibleMixed.Count})##mergeSelectMixed"))
+            if (ImGui.SmallButton($"勾选可降低品质的材料 ({visibleEligibleMixed.Count})##mergeSelectMixed"))
             {
                 foreach (var g in visibleEligibleMixed)
                 {
@@ -439,7 +439,7 @@ internal sealed partial class FeaturesView
         }
 
         ImGui.SameLine(0f, UiTheme.Scaled(6f));
-        if (ImGui.SmallButton("清空勾选##mergeClear"u8))
+        if (ImGui.SmallButton("取消全部勾选##mergeClear"u8))
         {
             this.selectedMergeKeys.Clear();
         }
@@ -448,17 +448,17 @@ internal sealed partial class FeaturesView
 
         ImGui.SameLine(0f, UiTheme.Scaled(12f));
         var lowerCountText = selectedLowerPreviewRows.Count > 0
-            ? $"，含降质 {selectedLowerPreviewRows.Count} 种"
+            ? $"，需降低品质的有 {selectedLowerPreviewRows.Count} 种"
             : string.Empty;
         UiFormat.DrawColoredText(
             selectedRequests.Count > 0 ? UiFormat.ColorGold : UiFormat.ColorMuted,
-            $"已选 {selectedRequests.Count} 项（预计立省 {selectedSaveSlots} 格{lowerCountText}） | 当前背包空位：{bagEmptySlots} 格");
+            $"已选 {selectedRequests.Count} 项，预计节省 {selectedSaveSlots} 格{lowerCountText} | 背包空位 {bagEmptySlots} 格");
 
         // 合并助手执行按钮与半自动选项行
         var canStartMerge = stackMerge.CanStart(selectedRequests, out var mergeBlockedReason);
         ImGui.BeginDisabled(!canStartMerge);
         UiFormat.PushGoldButtonStyle();
-        if (ImGui.Button("一键自动合并选中项##mergeFullBtn"u8))
+        if (ImGui.Button("自动合并所选物品##mergeFullBtn"u8))
         {
             this.LaunchOrConfirmMerge(
                 StackMergeMode.FullConsolidate,
@@ -472,13 +472,13 @@ internal sealed partial class FeaturesView
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
         {
             ImGui.SetTooltip(canStartMerge
-                ? "全自动合并：先原地整理背包碎格，再依次从源雇员取回零散未满堆叠并自动汇入目标雇员（背包满时自动分批中转；若勾选了降质项将先弹二次确认清单）。"
+                ? "先合并背包中的物品，再从各雇员处取回零散物品，分批存入指定仓库。涉及降低品质时会弹出确认清单。"
                 : mergeBlockedReason);
         }
 
         ImGui.SameLine(0f, UiTheme.Scaled(8f));
         ImGui.BeginDisabled(!canStartMerge);
-        if (ImGui.Button("仅取回至背包（半自动）##mergeRetrieveBtn"u8))
+        if (ImGui.Button("仅取回背包##mergeRetrieveBtn"u8))
         {
             this.LaunchOrConfirmMerge(
                 StackMergeMode.RetrieveToBagOnly,
@@ -491,7 +491,7 @@ internal sealed partial class FeaturesView
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
         {
             ImGui.SetTooltip(canStartMerge
-                ? "半自动分步模式：只把各源雇员上的零散堆叠取回并合并到玩家背包（若勾选降质项将先弹二次确认），不自动存入目标雇员。"
+                ? "从各雇员处取回零散物品，在背包内合并。涉及降低品质时会弹出确认清单。"
                 : mergeBlockedReason);
         }
 
@@ -507,7 +507,7 @@ internal sealed partial class FeaturesView
         ImGui.SameLine(0f, UiTheme.Scaled(12f));
         ImGui.BeginDisabled(stackMerge.IsRunning);
         var openTarget = this.plugin.Configuration.MergeOpenTargetAfterRetrieve;
-        if (ImGui.Checkbox("取回后打开主存雇员##mergeOpenTarget"u8, ref openTarget))
+        if (ImGui.Checkbox("取回后打开雇员仓库##mergeOpenTarget"u8, ref openTarget))
         {
             this.plugin.Configuration.MergeOpenTargetAfterRetrieve = openTarget;
             this.plugin.SaveConfiguration();
@@ -515,12 +515,12 @@ internal sealed partial class FeaturesView
 
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
         {
-            ImGui.SetTooltip("仅在“仅取回至背包（半自动）”模式下生效：取回完成后自动打开待存入材料最多的主存雇员仓库并停在那里由你核对。");
+            ImGui.SetTooltip("选择「仅取回背包」后，自动打开预计存入材料最多的雇员仓库，方便核对。");
         }
 
         ImGui.SameLine(0f, UiTheme.Scaled(10f));
         var includeBag = this.plugin.Configuration.MergeIncludePlayerBagPartials;
-        if (ImGui.Checkbox("同步汇入背包碎格##mergeIncludeBag"u8, ref includeBag))
+        if (ImGui.Checkbox("同时存入背包中的零散物品##mergeIncludeBag"u8, ref includeBag))
         {
             this.plugin.Configuration.MergeIncludePlayerBagPartials = includeBag;
             this.plugin.SaveConfiguration();
@@ -528,7 +528,7 @@ internal sealed partial class FeaturesView
 
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
         {
-            ImGui.SetTooltip("当目标为雇员且玩家背包中也持有该材料的未满零散堆叠时，一并汇入目标雇员（背包原有满组始终受保护不会被误存）。");
+            ImGui.SetTooltip("合并到雇员仓库时，将背包中同类且未满一组的物品一起存入。");
         }
 
         ImGui.EndDisabled();
@@ -542,7 +542,7 @@ internal sealed partial class FeaturesView
         {
             UiFormat.DrawColoredTextWrapped(UiFormat.ColorAccent, stackMerge.CurrentStepDescription);
             var progressLabel = stackMerge.LoweredStacksCount > 0
-                ? $"已降质 {stackMerge.LoweredStacksCount} 组，已移动 {stackMerge.CompletedMoves} 次，已腾出 {stackMerge.ActualSlotsSaved} 格"
+                ? $"已降低 {stackMerge.LoweredStacksCount} 组物品的品质，已移动 {stackMerge.CompletedMoves} 次，已腾出 {stackMerge.ActualSlotsSaved} 格"
                 : $"已移动 {stackMerge.CompletedMoves} 次，已腾出 {stackMerge.ActualSlotsSaved} 格";
             ImGui.ProgressBar(
                 stackMerge.Progress,
@@ -557,7 +557,7 @@ internal sealed partial class FeaturesView
             {
                 UiFormat.DrawColoredTextWrapped(
                     UiFormat.ColorWarning,
-                    $"提示 / 跳过（{stackMerge.SkippedDetails.Count}）：{string.Join("；", stackMerge.SkippedDetails.Take(3))}{(stackMerge.SkippedDetails.Count > 3 ? "……（完整明细见“批量任务状态”页）" : string.Empty)}");
+                    $"合并提示和跳过详情（{stackMerge.SkippedDetails.Count}）：{string.Join("；", stackMerge.SkippedDetails.Take(3))}{(stackMerge.SkippedDetails.Count > 3 ? "……请在「批量任务状态」查看详情。" : string.Empty)}");
             }
         }
 
@@ -568,8 +568,8 @@ internal sealed partial class FeaturesView
             UiFormat.DrawColoredText(
                 UiFormat.ColorSuccess,
                 baseIssues.Count == 0
-                    ? "太整洁了！当前范围内未发现可合并省格的分散堆叠或 NQ+HQ 双占格物品。"
-                    : "当前筛选条件下没有匹配的分散堆叠体检项。");
+                    ? "当前范围内没有可合并的物品。"
+                    : "没有符合筛选条件的物品。");
             this.DrawLowerQualityConfirmModal();
             return;
         }

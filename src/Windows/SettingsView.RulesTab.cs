@@ -12,7 +12,7 @@ namespace StockMate.Windows;
 
 internal sealed partial class SettingsView
 {
-    private const string ResetPopupId = "恢复默认策略###StockMateResetPolicy";
+    private const string ResetPopupId = "恢复默认规则###StockMateResetPolicy";
     private static Vector2 PopupButtonSize => new Vector2(116f, 0f) * UiTheme.Scale;
     private static Vector2 CardHandleSize => new Vector2(34f, 28f) * UiTheme.Scale;
     private bool requestResetPopup;
@@ -24,21 +24,21 @@ internal sealed partial class SettingsView
         var policyChanged = false;
 
         ImGui.TextWrapped(
-            "把来源卡片拖到不同档位。低难度捷径命中即判低难度，无视其他来源和权重；高难度加权按权重计分，0 表示不参与判定。");
+            "拖动卡片可以调整来源分类和顺序。物品只要有一种容易获取的来源，就会标为“可精简”。");
         ImGui.TextWrapped(
-            "同一物品命中多个高难度来源时，难度分取命中的最小权重。拖动卡片的上半部插到前面，下半部插到后面；改动会自动保存并实时重算全部库存结论。");
+            "其他物品按各来源中最低的有效分数计算获取难度。分数为 0 的来源不计入。修改后自动保存并更新库存建议。");
         if (!this.plugin.Knowledge.IsReady)
         {
             UiFormat.DrawColoredTextWrapped(
                 UiFormat.ColorWarning,
-                "本地知识库正在后台异步构建中，完成后将自动显示统计并刷新结论…");
+                "正在加载材料和配方，完成后将更新来源统计和库存建议。");
         }
         else
         {
             var stats = this.plugin.Knowledge.Stats;
             UiFormat.DrawColoredTextWrapped(
                 UiFormat.ColorMuted,
-                $"本地知识库已就绪（{stats.BuildElapsedMs} ms）：制作材料 {stats.MaterialInScopeCount} 种（可递归子配方 {stats.CraftableRecipeItemCount}）  |  金币 {stats.GilShopItemCount}、随时采集 {stats.AnyTimeGatheringItemCount}、限时采集 {stats.TimedGatheringItemCount}、特殊货币 {stats.SpecialCurrencyItemCount}、怪物掉落 {stats.MonsterDropItemCount}、潜水艇/飞空艇 {stats.SubmarineAirshipItemCount}、雇员18h探索 {stats.RetainerVentureItemCount}、副本 {stats.DungeonDropItemCount}、分解/精选 {stats.DesynthOrReductionItemCount}、园艺 {stats.GardeningItemCount}。");
+                $"共 {stats.MaterialInScopeCount} 种制作材料，{stats.CraftableRecipeItemCount} 种可制作的物品。各类来源的物品数量：金币购买 {stats.GilShopItemCount}、随时采集 {stats.AnyTimeGatheringItemCount}、限时采集 {stats.TimedGatheringItemCount}、特殊货币兑换 {stats.SpecialCurrencyItemCount}、怪物掉落 {stats.MonsterDropItemCount}、潜水艇或飞空艇探索 {stats.SubmarineAirshipItemCount}、雇员探索 {stats.RetainerVentureItemCount}、副本掉落 {stats.DungeonDropItemCount}、分解或精选 {stats.DesynthOrReductionItemCount}、园艺种植 {stats.GardeningItemCount}。");
         }
         ImGui.Separator();
 
@@ -47,8 +47,8 @@ internal sealed partial class SettingsView
         {
             UiFormat.DrawColoredTextWrapped(
                 UiFormat.ColorWarning,
-                $"发现 {unconfigured.Count} 个新增精细来源尚未配置（为保护你的旧自定义策略，暂不参与判定）：可拖动下方卡片放入左/右栏，或点击右侧按钮一键按默认加入高难度档。");
-            if (ImGui.SmallButton("一键按默认加入高难度档（权重 1）"u8))
+                $"有 {unconfigured.Count} 种新来源待分类。请将卡片拖到左栏或右栏，也可以全部加入“较难获取”。");
+            if (ImGui.SmallButton("全部加入较难获取（每项 1 分）"u8))
             {
                 if (this.plugin.Policy.AssignAllUnconfiguredToDefaults())
                 {
@@ -78,16 +78,16 @@ internal sealed partial class SettingsView
             if (ImGui.BeginTable("StockMateTierTable"u8, 2,
                 ImGuiTableFlags.BordersInnerV | ImGuiTableFlags.Resizable | ImGuiTableFlags.SizingStretchSame))
             {
-                ImGui.TableSetupColumn("低难度捷径"u8, ImGuiTableColumnFlags.WidthStretch);
-                ImGui.TableSetupColumn("高难度加权"u8, ImGuiTableColumnFlags.WidthStretch);
+                ImGui.TableSetupColumn("容易获取"u8, ImGuiTableColumnFlags.WidthStretch);
+                ImGui.TableSetupColumn("较难获取"u8, ImGuiTableColumnFlags.WidthStretch);
                 // Keep card draw channels separate from the table's own splitter.
                 ImGui.TableNextColumn();
                 if (ImGui.BeginChild("##LowRules"u8, Vector2.Zero, false, ImGuiWindowFlags.None))
                 {
                     this.DrawTierColumn(
                         RuleTier.LowShortcut,
-                        "低难度捷径（一票否决）",
-                        "命中任意一个即判低难度，忽略高难度来源与权重。",
+                        "容易获取",
+                        "物品有任意一种此类来源，就按容易获取处理。",
                         ref pendingMove,
                         ref policyChanged);
                 }
@@ -98,8 +98,8 @@ internal sealed partial class SettingsView
                 {
                     this.DrawTierColumn(
                         RuleTier.HighWeighted,
-                        "高难度加权",
-                        "权重越大越难、越值得优先保留；设为 0 表示该来源不参与判定。",
+                        "较难获取",
+                        "分数越高，获取难度越高，越建议保留。设为 0 分可忽略该来源。",
                         ref pendingMove,
                         ref policyChanged);
                 }
@@ -123,14 +123,14 @@ internal sealed partial class SettingsView
         }
 
         ImGui.Separator();
-        if (ImGui.Button("恢复默认策略"u8))
+        if (ImGui.Button("恢复默认规则"u8))
         {
             this.requestResetPopup = true;
             this.resetPopupOpen = true;
         }
 
         ImGui.SameLine();
-        ImGui.TextWrapped("只重置档位、排序与权重，不清除库存缓存。");
+        ImGui.TextWrapped("恢复来源的默认分类、顺序和分数。");
 
         if (this.requestResetPopup)
         {
@@ -140,14 +140,14 @@ internal sealed partial class SettingsView
 
         if (ImGui.BeginPopupModal(ResetPopupId, ref this.resetPopupOpen, ImGuiWindowFlags.AlwaysAutoResize))
         {
-            ImGui.TextWrapped("将把两档来源分布、同档排序和所有高难度权重恢复为初始默认值。");
+            ImGui.TextWrapped("恢复默认规则会替换你设置的来源分类、顺序和分数。");
             ImGui.Spacing();
             UiFormat.PushAmberButtonStyle();
             if (UiControls.HoldButton(
-                    "长按确认恢复默认##confirmResetPolicy",
+                    "长按恢复默认规则##confirmResetPolicy",
                     new Vector2(UiTheme.Scaled(168f), 0f),
                     duration: 0.8f,
-                    holdTooltip: "按住鼠标左键约 0.8 秒蓄力确认恢复默认策略，松手即取消。"))
+                    holdTooltip: "按住鼠标左键约 0.8 秒即可恢复默认规则，提前松开可取消。"))
             {
                 this.plugin.ResetPolicyToDefaults();
                 this.resetPopupOpen = false;
@@ -186,8 +186,8 @@ internal sealed partial class SettingsView
         {
             if (ImGui.Button(
                     tier == RuleTier.LowShortcut
-                        ? "把来源拖到这里###StockMateEmptyLow"u8
-                        : "把来源拖到这里###StockMateEmptyHigh"u8,
+                        ? "将来源拖到这里###StockMateEmptyLow"u8
+                        : "将来源拖到这里###StockMateEmptyHigh"u8,
                     new Vector2(-1f, UiTheme.Scaled(80f))))
             {
                 // 仅作为拖放目标使用。
@@ -216,7 +216,7 @@ internal sealed partial class SettingsView
         }
 
         ImGui.Spacing();
-        ImGui.TextDisabled("拖到卡片上半部插到它前面，下半部插到它后面。");
+        ImGui.TextDisabled("拖到卡片上半部分可排在前面，拖到下半部分可排在后面。");
     }
 
     private void DrawRuleCard(
@@ -247,13 +247,13 @@ internal sealed partial class SettingsView
 
         if (ImGui.IsItemHovered())
         {
-            ImGui.SetTooltip("按住拖动到另一档，或拖到同档其他位置");
+            ImGui.SetTooltip("按住鼠标左键拖动卡片，调整分类或顺序。");
         }
 
         if (ImGui.BeginDragDropSource())
         {
             ImGuiDragDrop.SetSourcePayload(rule.Type);
-            ImGui.TextUnformatted($"移动：{displayName}");
+            ImGui.TextUnformatted($"正在移动：{displayName}");
             ImGui.EndDragDropSource();
         }
 
@@ -267,7 +267,7 @@ internal sealed partial class SettingsView
         {
             var weight = rule.Weight;
             ImGui.SetNextItemWidth(UiTheme.Scaled(132f));
-            if (ImGui.InputDouble("权重##weight"u8, ref weight, 0.5, 1.0, "%.2f"))
+            if (ImGui.InputDouble("分数##weight"u8, ref weight, 0.5, 1.0, "%.2f"))
             {
                 if (this.plugin.Policy.TrySetWeight(rule.Type, weight))
                 {
@@ -277,23 +277,23 @@ internal sealed partial class SettingsView
 
             if (ImGui.IsItemHovered())
             {
-                ImGui.SetTooltip("权重越大越难；0 表示该来源不参与判定。");
+                ImGui.SetTooltip("分数越高，获取越难。设为 0 分可忽略该来源。");
             }
 
             if (rule.Weight <= RulePolicy.DisabledWeight)
             {
                 ImGui.SameLine();
                 ImGui.AlignTextToFramePadding();
-                ImGui.TextDisabled("不参与判定");
+                ImGui.TextDisabled("已忽略此来源");
             }
         }
         else if (tier == RuleTier.Unconfigured)
         {
-            ImGui.TextDisabled("待配置新来源：拖动到左栏或右栏后开始参与判定。");
+            ImGui.TextDisabled("将新来源拖到左栏或右栏即可启用。");
         }
         else
         {
-            ImGui.TextDisabled("绝对低难度，权重不生效（切回高难度时保留当前数值）。");
+            ImGui.TextDisabled("此来源按容易获取处理。移回“较难获取”后沿用原来的分数。");
         }
 
         ImGui.PopTextWrapPos();
@@ -352,16 +352,16 @@ internal sealed partial class SettingsView
 
     private static string GetSourceDescription(AcquisitionSourceType type) => type switch
     {
-        AcquisitionSourceType.NpcGilPurchase => "在 NPC 商店用金币直接购买。",
-        AcquisitionSourceType.AnyTimeGathering => "无时间或天气门槛，任意时段都能采集（含普通钓场捕鱼与常规刺鱼）。",
-        AcquisitionSourceType.TimedGathering => "只在特定时间窗出现，或需要特定条件/鱼影/传承录的采集与捕鱼。",
-        AcquisitionSourceType.SpecialCurrencyExchange => "需用双色宝石、军票、工票、神典石等非金币货币兑换。",
-        AcquisitionSourceType.MonsterDrop => "通过击败野外怪物掉落获得（含游戏表雇员狩猎筹集确认）。",
-        AcquisitionSourceType.SubmarineAirship => "通过部队潜水艇或飞空艇远航探索带回。",
-        AcquisitionSourceType.RetainerVenture => "通过雇员 18 小时探索委托（平地/森林/山岳/水岸）获得（已排除快速探索随机池）。",
-        AcquisitionSourceType.DungeonDrop => "通过迷宫、讨伐歼灭战或大型任务等副本掉落及宝箱获得。",
-        AcquisitionSourceType.DesynthOrReduction => "通过分解装备/水产或精选限时收藏品（如各类灵砂）获得。",
-        AcquisitionSourceType.Gardening => "通过房屋田地园艺栽培或杂交收获获得。",
+        AcquisitionSourceType.NpcGilPurchase => "在 NPC 商店用金币购买。",
+        AcquisitionSourceType.AnyTimeGathering => "随时可以采集，包括普通捕鱼和刺鱼。",
+        AcquisitionSourceType.TimedGathering => "在特定时段或满足特定条件后采集或捕鱼，部分物品需要传承录。",
+        AcquisitionSourceType.SpecialCurrencyExchange => "使用双色宝石、军票、工票或神典石等兑换。",
+        AcquisitionSourceType.MonsterDrop => "击败野外怪物后有机会获得。",
+        AcquisitionSourceType.SubmarineAirship => "派遣部队潜水艇或飞空艇探索获得。",
+        AcquisitionSourceType.RetainerVenture => "派遣雇员完成 18 小时的平地、森林、山岳或水岸探索。",
+        AcquisitionSourceType.DungeonDrop => "在迷宫、讨伐歼灭战或大型任务中击败敌人或开启宝箱获得。",
+        AcquisitionSourceType.DesynthOrReduction => "分解装备或水产品，或精选收藏品获得。",
+        AcquisitionSourceType.Gardening => "在房屋田地里种植或杂交获得。",
         _ => string.Empty,
     };
 
