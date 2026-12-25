@@ -46,7 +46,9 @@ public enum OrganizationVerdictFilter
 /// </summary>
 public sealed class RetainerOrganizationRule
 {
-    public string RuleId { get; set; } = Guid.NewGuid().ToString("N")[..12];
+    internal static string NewRuleId() => Guid.NewGuid().ToString("N")[..12];
+
+    public string RuleId { get; set; } = NewRuleId();
 
     public string Name { get; set; } = string.Empty;
 
@@ -188,33 +190,23 @@ public sealed class RetainerOrganizationRule
         _ => "其他",
     };
 
+    internal static List<string> TakeUnassignedKeys(IEnumerable<string> keys, HashSet<string> usedRetainerKeys) =>
+        keys.Where(key => !string.IsNullOrWhiteSpace(key) && usedRetainerKeys.Add(key)).ToList();
+
+    private static string NormalizeText(string? value)
+    {
+        var text = value?.Trim() ?? string.Empty;
+        return text.Length > 48 ? text[..48] : text;
+    }
+
     public static RetainerOrganizationRule Normalize(RetainerOrganizationRule raw, HashSet<string> usedRetainerKeys)
     {
-        var id = string.IsNullOrWhiteSpace(raw.RuleId) ? Guid.NewGuid().ToString("N")[..12] : raw.RuleId.Trim();
-        var name = (raw.Name ?? string.Empty).Trim();
-        if (name.Length > 48)
-        {
-            name = name[..48];
-        }
-
-        var noteKw = (raw.WhitelistNoteKeyword ?? string.Empty).Trim();
-        if (noteKw.Length > 48)
-        {
-            noteKw = noteKw[..48];
-        }
-
-        var retainers = new List<string>();
-        if (raw.AssignedRetainerKeys is not null)
-        {
-            foreach (var key in raw.AssignedRetainerKeys)
-            {
-                var k = (key ?? string.Empty).Trim();
-                if (k.Length > 0 && usedRetainerKeys.Add(k))
-                {
-                    retainers.Add(k);
-                }
-            }
-        }
+        var id = string.IsNullOrWhiteSpace(raw.RuleId) ? NewRuleId() : raw.RuleId.Trim();
+        var name = NormalizeText(raw.Name);
+        var noteKw = NormalizeText(raw.WhitelistNoteKeyword);
+        var retainers = TakeUnassignedKeys(
+            (raw.AssignedRetainerKeys ?? []).Select(static key => key?.Trim() ?? string.Empty),
+            usedRetainerKeys);
 
         return new RetainerOrganizationRule
         {
@@ -274,15 +266,12 @@ public sealed class RetainerOrganizationStore
         var rule = template is null ? new RetainerOrganizationRule() : template.Clone();
         if (string.IsNullOrWhiteSpace(rule.RuleId) || list.Any(r => string.Equals(r.RuleId, rule.RuleId, StringComparison.Ordinal)))
         {
-            rule.RuleId = Guid.NewGuid().ToString("N")[..12];
+            rule.RuleId = RetainerOrganizationRule.NewRuleId();
         }
 
         // 确保新规则里携带的雇员不与现有规则冲突
         var existingAssigned = list.SelectMany(static r => r.AssignedRetainerKeys).ToHashSet(StringComparer.Ordinal);
-        rule.AssignedRetainerKeys = rule.AssignedRetainerKeys
-            .Where(k => !string.IsNullOrWhiteSpace(k) && !existingAssigned.Contains(k))
-            .Distinct(StringComparer.Ordinal)
-            .ToList();
+        rule.AssignedRetainerKeys = RetainerOrganizationRule.TakeUnassignedKeys(rule.AssignedRetainerKeys, existingAssigned);
 
         list.Add(rule);
         this.Revision++;
@@ -526,7 +515,7 @@ public sealed class RetainerOrganizationStore
                 var norm = RetainerOrganizationRule.Normalize(raw, usedRetainers);
                 while (!usedRuleIds.Add(norm.RuleId))
                 {
-                    norm.RuleId = Guid.NewGuid().ToString("N")[..12];
+                    norm.RuleId = RetainerOrganizationRule.NewRuleId();
                 }
 
                 normalizedList.Add(norm);

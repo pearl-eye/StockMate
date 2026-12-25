@@ -40,14 +40,7 @@ public sealed record ItemEvaluationResult(
 {
     public string FormatCompactVerdictLabel(ItemKnowledgeProfile profile)
     {
-        var baseText = this.Verdict.Verdict switch
-        {
-            RuleVerdict.LowDifficulty => "可精简",
-            RuleVerdict.HighDifficulty => this.Verdict.DifficultyScore.HasValue
-                ? $"建议保留（{this.Verdict.DifficultyScore.Value.ToString("0.##", CultureInfo.InvariantCulture)}）"
-                : "建议保留",
-            _ => "待人工确认",
-        };
+        var baseText = this.Verdict.FormatBaseLabel();
 
         if (this.ResolvedViaSubRecipe)
         {
@@ -249,14 +242,7 @@ public sealed record ItemEvaluationResult(
 
     private static string FormatIngredientBrief(ItemEvaluationResult eval)
     {
-        var label = eval.Verdict.Verdict switch
-        {
-            RuleVerdict.LowDifficulty => "可精简",
-            RuleVerdict.HighDifficulty => eval.Verdict.DifficultyScore.HasValue
-                ? $"建议保留（{eval.Verdict.DifficultyScore.Value.ToString("0.##", CultureInfo.InvariantCulture)}）"
-                : "建议保留",
-            _ => "待人工确认",
-        };
+        var label = eval.Verdict.FormatBaseLabel();
 
         if (eval.HitCycleOrDepthLimit)
         {

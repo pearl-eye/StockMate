@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Globalization;
 
 namespace StockMate.Rules;
 
@@ -10,4 +11,14 @@ public sealed record VerdictResult(
     double? DifficultyScore,
     IReadOnlyList<AcquisitionSourceType> LowShortcutHits,
     IReadOnlyList<AcquisitionSourceType> HighWeightedHits,
-    IReadOnlyList<AcquisitionSourceType> EasiestHighSources);
+    IReadOnlyList<AcquisitionSourceType> EasiestHighSources)
+{
+    public string FormatBaseLabel() => this.Verdict switch
+    {
+        RuleVerdict.LowDifficulty => "可精简",
+        RuleVerdict.HighDifficulty when this.DifficultyScore is double score =>
+            $"建议保留（{score.ToString("0.##", CultureInfo.InvariantCulture)}）",
+        RuleVerdict.HighDifficulty => "建议保留",
+        _ => "待人工确认",
+    };
+}
