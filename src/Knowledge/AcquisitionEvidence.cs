@@ -21,7 +21,8 @@ public sealed record AcquisitionEvidence(
     AcquisitionSourceType SourceType,
     EvidenceOrigin Origin,
     string Detail,
-    string? GateNote = null)
+    string? GateNote = null,
+    uint? NpcBuyUnitPrice = null)
 {
     public static string GetOriginLabel(EvidenceOrigin origin) => origin switch
     {

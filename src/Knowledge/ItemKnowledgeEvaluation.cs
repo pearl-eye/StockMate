@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.Linq;
 using System.Text;
 using StockMate.Rules;
@@ -38,6 +37,13 @@ public sealed record ItemEvaluationResult(
     EvaluatedRecipeBreakdown? ChosenRecipe,
     bool HitCycleOrDepthLimit)
 {
+    public uint NpcGilPurchaseMaxUnitPrice { get; init; } = RulePolicy.DefaultNpcGilPurchaseMaxUnitPrice;
+
+    private static string FormatSources(VerdictResult result) =>
+        string.Join("、", result.EasiestSources.Select(type =>
+            type == AcquisitionSourceType.NpcGilPurchase && result.IsExpensiveNpcPurchase
+                ? "高价金币购买" : RulePolicy.GetShortName(type)));
+
     public string FormatCompactVerdictLabel(ItemKnowledgeProfile profile)
     {
         if (profile.SpecialWeapon is { } specialWeapon)
@@ -45,27 +51,15 @@ public sealed record ItemEvaluationResult(
             return specialWeapon.FormatShortTag();
         }
 
-        var baseText = this.Verdict.FormatBaseLabel();
-
+        var baseText = this.Verdict.FormatBaseLabel(compact: true);
         if (this.ResolvedViaSubRecipe)
         {
-            var subTag = this.Verdict.Verdict switch
-            {
-                RuleVerdict.LowDifficulty => "原料容易获取",
-                RuleVerdict.HighDifficulty when this.Verdict.EasiestHighSources.Count > 0 =>
-                    $"原料来源：{RulePolicy.GetShortName(this.Verdict.EasiestHighSources[0])}",
-                RuleVerdict.HighDifficulty => "原料较难获取",
-                _ => "原料来源待确认",
-            };
-            return $"{baseText} · {subTag}";
+            baseText += " · 制作";
         }
 
         var directTag = this.Verdict.Verdict switch
         {
-            RuleVerdict.LowDifficulty when this.Verdict.LowShortcutHits.Count > 0 =>
-                RulePolicy.GetShortName(this.Verdict.LowShortcutHits[0]),
-            RuleVerdict.HighDifficulty when this.Verdict.EasiestHighSources.Count > 0 =>
-                RulePolicy.GetShortName(this.Verdict.EasiestHighSources[0]),
+            _ when this.Verdict.EasiestSources.Count > 0 => FormatSources(this.Verdict),
             RuleVerdict.PendingReview when profile.IsUnobtainable =>
                 "暂时无法获取",
             RuleVerdict.PendingReview when profile.Evidences.Count > 0 =>
@@ -105,66 +99,37 @@ public sealed record ItemEvaluationResult(
             sb.AppendLine("物品类别：制作原料");
         }
 
-        if (this.ResolvedViaSubRecipe && this.ChosenRecipe is not null)
+        if (profile.LowestNpcBuyPrice is uint price)
         {
-            switch (this.Verdict.Verdict)
-            {
-                case RuleVerdict.LowDifficulty:
-                    sb.AppendLine("制作所需的原料都容易获取。");
-                    break;
-
-                case RuleVerdict.HighDifficulty:
-                    var scoreText = this.Verdict.DifficultyScore?.ToString("0.##", CultureInfo.InvariantCulture) ?? "1";
-                    var bottleneck = this.ChosenRecipe.BottleneckNames.Count > 0
-                        ? string.Join("、", this.ChosenRecipe.BottleneckNames)
-                        : string.Join("、", this.Verdict.EasiestHighSources.Select(RulePolicy.GetDisplayName));
-                    sb.Append("原料获取难度：").Append(scoreText)
-                        .Append("，主要难点：").Append(bottleneck).AppendLine("。");
-                    break;
-
-                default:
-                    var pendingNames = this.ChosenRecipe.BottleneckNames.Count > 0
-                        ? string.Join("、", this.ChosenRecipe.BottleneckNames)
-                        : "未知原料";
-                    sb.Append("以下原料的获取方式待确认：").Append(pendingNames).AppendLine("。");
-                    break;
-            }
+            var comparison = price > this.NpcGilPurchaseMaxUnitPrice ? "超过" : "未超过";
+            sb.Append($"NPC 购买单价 {price} 金币，{comparison}平价上限 {this.NpcGilPurchaseMaxUnitPrice} 金币");
+            sb.AppendLine(profile.LowestNpcBuyPriceHasGate ? "，最低价商店均需解锁。" : "。");
         }
-        else
+        else if (profile.DistinctSources.Contains(AcquisitionSourceType.NpcGilPurchase))
         {
-            switch (this.Verdict.Verdict)
-            {
-                case RuleVerdict.LowDifficulty:
-                    sb.Append("容易获取的渠道：")
-                        .AppendLine(string.Join("、", this.Verdict.LowShortcutHits.Select(RulePolicy.GetDisplayName)));
-                    break;
+            sb.AppendLine("NPC 购买单价未知，未计入获取难度。");
+        }
 
-                case RuleVerdict.HighDifficulty:
-                    var scoreText = this.Verdict.DifficultyScore?.ToString("0.##", CultureInfo.InvariantCulture) ?? "1";
-                    var easiest = string.Join("、", this.Verdict.EasiestHighSources.Select(RulePolicy.GetDisplayName));
-                    sb.Append("获取难度：").Append(scoreText).Append("，最容易的获取方式：").Append(easiest).AppendLine("。");
-                    break;
+        sb.Append("直接获取：").Append(this.DirectVerdict.FormatBaseLabel());
+        if (this.DirectVerdict.EasiestSources.Count > 0)
+        {
+            sb.Append(" · ").Append(FormatSources(this.DirectVerdict));
+        }
 
-                default:
-                    if (profile.IsUnobtainable)
-                    {
-                        sb.AppendLine("当前版本暂时无法获取。");
-                    }
-                    else if (profile.DistinctSources.Count > 0)
-                    {
-                        sb.AppendLine("这些获取渠道的难度规则尚未启用。");
-                    }
-                    else if (!string.IsNullOrEmpty(profile.PrimaryGreyHintTag))
-                    {
-                        sb.Append("已知来源：").Append(profile.PrimaryGreyHintTag).AppendLine("。");
-                    }
-                    else
-                    {
-                        sb.AppendLine("暂未记录获取渠道。");
-                    }
-
-                    break;
-            }
+        sb.AppendLine();
+        if (this.ChosenRecipe is { } recipe)
+        {
+            sb.Append("制作获取：").AppendLine(recipe.RecipeVerdict.FormatBaseLabel());
+            sb.Append(recipe.RecipeVerdict.DifficultyScore.HasValue ? "最难获取的原料：" : "待确认的原料：")
+                .AppendLine(string.Join("、", recipe.BottleneckNames));
+        }
+        else if (profile.IsUnobtainable)
+        {
+            sb.AppendLine("当前版本暂时无法获取。");
+        }
+        else if (!string.IsNullOrEmpty(profile.PrimaryGreyHintTag))
+        {
+            sb.Append("已知来源：").AppendLine(profile.PrimaryGreyHintTag);
         }
 
         if (profile.Evidences.Count > 0)
@@ -197,7 +162,7 @@ public sealed record ItemEvaluationResult(
         if (this.ChosenRecipe is not null)
         {
             var bookNote = this.ChosenRecipe.Recipe.RequiresMasterBook ? "（秘籍配方）" : string.Empty;
-            sb.Append("推荐配方").Append(bookNote).AppendLine("：");
+            sb.Append(this.ResolvedViaSubRecipe ? "推荐配方" : "备选配方").Append(bookNote).AppendLine("：");
             sb.Append("└─ ").Append(rootItemName);
             if (this.ChosenRecipe.Recipe.AmountResult > 1)
             {
@@ -265,16 +230,7 @@ public sealed record ItemEvaluationResult(
             return $"{label}（制作获得）";
         }
 
-        if (eval.Verdict.Verdict == RuleVerdict.LowDifficulty && eval.Verdict.LowShortcutHits.Count > 0)
-        {
-            return $"{label} [{string.Join("/", eval.Verdict.LowShortcutHits.Select(RulePolicy.GetShortName))}]";
-        }
-
-        if (eval.Verdict.Verdict == RuleVerdict.HighDifficulty && eval.Verdict.EasiestHighSources.Count > 0)
-        {
-            return $"{label} [{string.Join("/", eval.Verdict.EasiestHighSources.Select(RulePolicy.GetShortName))}]";
-        }
-
-        return label;
+        var sources = FormatSources(eval.Verdict);
+        return sources.Length == 0 ? label : $"{label} [{sources}]";
     }
 }

@@ -8,4 +8,5 @@ public enum RuleVerdict
     LowDifficulty = 0,
     HighDifficulty = 1,
     PendingReview = 2,
+    PriorityKeep = 3,
 }

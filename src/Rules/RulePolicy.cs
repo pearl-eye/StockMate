@@ -6,11 +6,15 @@ using System.Linq;
 namespace StockMate.Rules;
 
 /// <summary>
-/// 用户可配置的来源档位与高难度权重策略。
+/// 按最低获取难度生成整理建议。
 /// </summary>
 public sealed class RulePolicy
 {
-    public const int CurrentVersion = 2;
+    public const int CurrentVersion = 3;
+    public const double DefaultLowDifficultyMaxScore = 2d;
+    public const double DefaultPriorityKeepMinScore = 7d;
+    public const uint DefaultNpcGilPurchaseMaxUnitPrice = 1000u;
+    public const double DefaultExpensiveNpcGilWeight = 8d;
     public const double DefaultWeight = 1d;
     public const double DisabledWeight = 0d;
 
@@ -39,10 +43,83 @@ public sealed class RulePolicy
 
     private readonly List<SourceRule> rules;
 
-    public RulePolicy(IEnumerable<SourceRule>? rules = null, int savedPolicyVersion = CurrentVersion)
+    public RulePolicy(
+        IEnumerable<SourceRule>? rules = null,
+        int savedPolicyVersion = CurrentVersion,
+        double lowDifficultyMaxScore = DefaultLowDifficultyMaxScore,
+        double priorityKeepMinScore = DefaultPriorityKeepMinScore,
+        uint npcGilPurchaseMaxUnitPrice = DefaultNpcGilPurchaseMaxUnitPrice,
+        double expensiveNpcGilWeight = DefaultExpensiveNpcGilWeight)
     {
         this.rules = NormalizeRules(rules, savedPolicyVersion);
+        if (savedPolicyVersion >= CurrentVersion)
+        {
+            var low = double.IsFinite(lowDifficultyMaxScore) && lowDifficultyMaxScore > 0
+                ? lowDifficultyMaxScore : DefaultLowDifficultyMaxScore;
+            if (!this.TrySetThresholds(low, priorityKeepMinScore))
+            {
+                this.TrySetThresholds(low, DefaultPriorityKeepMinScore);
+            }
+
+            this.TrySetNpcPurchase(npcGilPurchaseMaxUnitPrice,
+                IsValidWeight(expensiveNpcGilWeight) ? expensiveNpcGilWeight : DefaultExpensiveNpcGilWeight);
+        }
     }
+
+    public double LowDifficultyMaxScore { get; private set; } = DefaultLowDifficultyMaxScore;
+    public double PriorityKeepMinScore { get; private set; } = DefaultPriorityKeepMinScore;
+    public uint NpcGilPurchaseMaxUnitPrice { get; private set; } = DefaultNpcGilPurchaseMaxUnitPrice;
+    public double ExpensiveNpcGilWeight { get; private set; } = DefaultExpensiveNpcGilWeight;
+
+    public bool TrySetThresholds(double lowDifficultyMaxScore, double priorityKeepMinScore)
+    {
+        if (!double.IsFinite(lowDifficultyMaxScore) || lowDifficultyMaxScore <= 0
+            || !double.IsFinite(priorityKeepMinScore) || priorityKeepMinScore <= lowDifficultyMaxScore)
+        {
+            return false;
+        }
+
+        if (this.LowDifficultyMaxScore != lowDifficultyMaxScore || this.PriorityKeepMinScore != priorityKeepMinScore)
+        {
+            this.LowDifficultyMaxScore = lowDifficultyMaxScore;
+            this.PriorityKeepMinScore = priorityKeepMinScore;
+            this.Revision++;
+        }
+
+        return true;
+    }
+
+    public bool TrySetNpcPurchase(uint maxUnitPrice, double expensiveWeight)
+    {
+        if (!IsValidWeight(expensiveWeight))
+        {
+            return false;
+        }
+
+        if (this.NpcGilPurchaseMaxUnitPrice != maxUnitPrice || this.ExpensiveNpcGilWeight != expensiveWeight)
+        {
+            this.NpcGilPurchaseMaxUnitPrice = maxUnitPrice;
+            this.ExpensiveNpcGilWeight = expensiveWeight;
+            this.Revision++;
+        }
+
+        return true;
+    }
+
+    public static double GetDefaultWeight(AcquisitionSourceType type) => type switch
+    {
+        AcquisitionSourceType.NpcGilPurchase => 0.5,
+        AcquisitionSourceType.AnyTimeGathering => 1,
+        AcquisitionSourceType.MonsterDrop => 2,
+        AcquisitionSourceType.SpecialCurrencyExchange => 3,
+        AcquisitionSourceType.TimedGathering => 4,
+        AcquisitionSourceType.DesynthOrReduction => 5,
+        AcquisitionSourceType.RetainerVenture => 6,
+        AcquisitionSourceType.DungeonDrop => 7,
+        AcquisitionSourceType.Gardening => 8,
+        AcquisitionSourceType.SubmarineAirship => 9,
+        _ => DefaultWeight,
+    };
 
     /// <summary>
     /// 每次策略被修改（换档、改权重、重置默认）时递增，供知识库递归评估缓存自动失效。
@@ -66,7 +143,7 @@ public sealed class RulePolicy
         {
             Type = type,
             Tier = GetDefaultTier(type),
-            Weight = DefaultWeight,
+            Weight = GetDefaultWeight(type),
         }),
     ];
 
@@ -139,7 +216,7 @@ public sealed class RulePolicy
             }
 
             var tier = Enum.IsDefined(rule.Tier) ? rule.Tier : GetDefaultTier(rule.Type);
-            var weight = IsValidWeight(rule.Weight) ? rule.Weight : DefaultWeight;
+            var weight = IsValidWeight(rule.Weight) ? rule.Weight : GetDefaultWeight(rule.Type);
             var copy = new SourceRule
             {
                 Type = rule.Type,
@@ -151,9 +228,22 @@ public sealed class RulePolicy
             AddToBucket(copy, low, high, unconfigured);
         }
 
-        var preserveCustomOldPolicy = savedPolicyVersion < CurrentVersion
-            && rawValid.Count > 0
-            && !IsExactV1DefaultPolicy(rawValid);
+        var preserveCustomOldPolicy = savedPolicyVersion < CurrentVersion && rawValid.Count > 0;
+        if (preserveCustomOldPolicy)
+        {
+            var legacyDefault = (rawValid.Count == DefaultOrder.Length
+                    || (rawValid.Count == V1Order.Length && V1Order.All(seen.Contains)))
+                && rawValid.All(static r => r.Weight == DefaultWeight && r.Tier == GetDefaultTier(r.Type));
+            if (legacyDefault)
+            {
+                return CreateDefaultRules();
+            }
+
+            foreach (var rule in low.Where(static r => r.Weight == DefaultWeight && GetDefaultTier(r.Type) == RuleTier.LowShortcut))
+            {
+                rule.Weight = GetDefaultWeight(rule.Type);
+            }
+        }
 
         foreach (var type in DefaultOrder)
         {
@@ -167,7 +257,7 @@ public sealed class RulePolicy
             {
                 Type = type,
                 Tier = tier,
-                Weight = DefaultWeight,
+                Weight = GetDefaultWeight(type),
             };
             AddToBucket(added, low, high, unconfigured);
         }
@@ -181,11 +271,15 @@ public sealed class RulePolicy
     {
         this.rules.Clear();
         this.rules.AddRange(CreateDefaultRules());
+        this.LowDifficultyMaxScore = DefaultLowDifficultyMaxScore;
+        this.PriorityKeepMinScore = DefaultPriorityKeepMinScore;
+        this.NpcGilPurchaseMaxUnitPrice = DefaultNpcGilPurchaseMaxUnitPrice;
+        this.ExpensiveNpcGilWeight = DefaultExpensiveNpcGilWeight;
         this.Revision++;
     }
 
     /// <summary>
-    /// 将所有处于“待配置”状态的新来源按默认档位（权重 1）加入生效列表。
+    /// 将待配置来源移入默认档位，保留原有权重。
     /// </summary>
     public bool AssignAllUnconfiguredToDefaults()
     {
@@ -204,7 +298,7 @@ public sealed class RulePolicy
     }
 
     /// <summary>
-    /// 修改某个来源类型的权重。低难度/待配置档位下保存该值但不参与判定，便于拖回高难度档时恢复。
+    /// 修改来源权重，待配置来源启用后参与计算。
     /// </summary>
     public bool TrySetWeight(AcquisitionSourceType type, double weight)
     {
@@ -264,98 +358,81 @@ public sealed class RulePolicy
         return true;
     }
 
-    /// <summary>
-    /// 按当前策略判定物品。
-    /// 低难度捷径命中即判低；否则已启用（权重 &gt; 0）的高难度来源命中即判高，
-    /// 难度分取命中高难度来源的最小权重；待配置来源不参与判定；都没有则待判定。
-    /// </summary>
-    public VerdictResult Evaluate(IEnumerable<AcquisitionSourceType>? presentSources)
+    public RuleVerdict ClassifyScore(double? score)
     {
-        var present = new HashSet<AcquisitionSourceType>();
-        if (presentSources is not null)
+        if (score is not double value || !double.IsFinite(value) || value <= 0)
         {
-            foreach (var type in presentSources)
+            return RuleVerdict.PendingReview;
+        }
+
+        return value <= this.LowDifficultyMaxScore ? RuleVerdict.LowDifficulty
+            : value < this.PriorityKeepMinScore ? RuleVerdict.HighDifficulty : RuleVerdict.PriorityKeep;
+    }
+
+    public VerdictResult Evaluate(IEnumerable<AcquisitionSourceType>? presentSources) =>
+        this.Evaluate(presentSources, lowestNpcBuyPrice: null, npcPriceChecked: false);
+
+    public VerdictResult Evaluate(IEnumerable<AcquisitionSourceType>? presentSources, uint? lowestNpcBuyPrice) =>
+        this.Evaluate(presentSources, lowestNpcBuyPrice, npcPriceChecked: true);
+
+    private VerdictResult Evaluate(IEnumerable<AcquisitionSourceType>? presentSources, uint? lowestNpcBuyPrice, bool npcPriceChecked)
+    {
+        var present = presentSources?.ToHashSet();
+        if (present is null || present.Count == 0)
+        {
+            return Pending();
+        }
+
+        var low = new List<AcquisitionSourceType>();
+        var high = new List<AcquisitionSourceType>();
+        var easiest = new List<AcquisitionSourceType>();
+        var minimum = double.PositiveInfinity;
+        var expensive = lowestNpcBuyPrice > this.NpcGilPurchaseMaxUnitPrice;
+        foreach (var rule in this.rules)
+        {
+            if (rule.Tier == RuleTier.Unconfigured || !present.Contains(rule.Type))
             {
-                if (Enum.IsDefined(type))
-                {
-                    present.Add(type);
-                }
+                continue;
+            }
+
+            var npc = rule.Type == AcquisitionSourceType.NpcGilPurchase;
+            if (npc && npcPriceChecked && lowestNpcBuyPrice is null or 0)
+            {
+                continue;
+            }
+
+            var score = npc && expensive ? this.ExpensiveNpcGilWeight : rule.Weight;
+            if (!IsValidWeight(score) || score <= 0)
+            {
+                continue;
+            }
+
+            (score <= this.LowDifficultyMaxScore ? low : high).Add(rule.Type);
+            if (score < minimum)
+            {
+                minimum = score;
+                easiest.Clear();
+            }
+
+            if (score == minimum)
+            {
+                easiest.Add(rule.Type);
             }
         }
 
-        if (present.Count == 0)
-        {
-            return Pending();
-        }
-
-        var lowHits = this.LowShortcutRules
-            .Where(rule => present.Contains(rule.Type))
-            .Select(static rule => rule.Type)
-            .ToArray();
-        if (lowHits.Length > 0)
-        {
-            return new VerdictResult(RuleVerdict.LowDifficulty, null, lowHits, [], []);
-        }
-
-        var highHits = this.HighWeightedRules
-            .Where(rule => present.Contains(rule.Type) && rule.Weight > DisabledWeight)
-            .ToArray();
-        if (highHits.Length == 0)
-        {
-            return Pending();
-        }
-
-        var score = highHits.Min(static rule => rule.Weight);
-        return new VerdictResult(
-            RuleVerdict.HighDifficulty,
-            score,
-            [],
-            highHits.Select(static rule => rule.Type).ToArray(),
-            highHits.Where(rule => rule.Weight == score).Select(static rule => rule.Type).ToArray());
+        return easiest.Count == 0 ? Pending() : new VerdictResult(
+            this.ClassifyScore(minimum), minimum, low, high, easiest,
+            expensive && easiest.Contains(AcquisitionSourceType.NpcGilPurchase));
     }
 
     public string Describe()
     {
-        var low = this.LowShortcutRules.Count == 0
-            ? "暂无来源"
-            : string.Join("、", this.LowShortcutRules.Select(static rule => GetDisplayName(rule.Type)));
-
-        var high = this.HighWeightedRules.Count == 0
-            ? "暂无来源"
-            : string.Join(
-                "、",
-                this.HighWeightedRules.Select(static rule => rule.Weight > DisabledWeight
-                    ? $"{GetDisplayName(rule.Type)}（难度 {rule.Weight.ToString("0.##", CultureInfo.InvariantCulture)}）"
-                    : $"{GetDisplayName(rule.Type)}（已停用）"));
-
-        var unconfigured = this.UnconfiguredRules;
-        var extra = unconfigured.Count > 0
-            ? $"；待设置：{string.Join("、", unconfigured.Select(static rule => GetDisplayName(rule.Type)))}"
-            : string.Empty;
-
-        return $"可精简：{low}；建议保留（取最低难度）：{high}{extra}";
-    }
-
-    private static bool IsExactV1DefaultPolicy(IReadOnlyList<SourceRule> rawValid)
-    {
-        if (rawValid.Count != V1Order.Length)
-        {
-            return false;
-        }
-
-        for (var i = 0; i < V1Order.Length; i++)
-        {
-            var expectedType = V1Order[i];
-            var actual = rawValid[i];
-            if (actual.Type != expectedType
-                || actual.Tier != GetDefaultTier(expectedType)
-                || actual.Weight != DefaultWeight)
-            {
-                return false;
-            }
-        }
-
-        return true;
+        var sources = this.rules.Select(static rule => GetDisplayName(rule.Type) + " " +
+            (rule.Tier == RuleTier.Unconfigured ? "待设置" : rule.Weight == 0 ? "停用"
+                : rule.Weight.ToString("G", CultureInfo.InvariantCulture)));
+        return $"可精简上限 {this.LowDifficultyMaxScore}，优先保留下限 {this.PriorityKeepMinScore}，"
+            + $"平价上限 {this.NpcGilPurchaseMaxUnitPrice} 金币，高价购买难度 {this.ExpensiveNpcGilWeight}。"
+            + string.Join("、", sources);
     }
 
     private static void AddToBucket(

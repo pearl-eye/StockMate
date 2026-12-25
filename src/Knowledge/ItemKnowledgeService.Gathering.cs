@@ -384,7 +384,7 @@ public sealed partial class ItemKnowledgeService
 
     private sealed class RawItemEvidenceCollector
     {
-        private readonly List<(string Label, bool HasGate)> gilShops = [];
+        private readonly List<(string Label, bool HasGate, uint Price)> gilShops = [];
         private readonly List<(string Label, bool HasGate)> specialCurrencies = [];
         private readonly List<(string Label, EvidenceOrigin Origin)> anytimeGatherings = [];
         private readonly List<(string Label, EvidenceOrigin Origin)> timedGatherings = [];
@@ -397,7 +397,8 @@ public sealed partial class ItemKnowledgeService
 
         public bool HasMonsterDrop => this.monsterDrops.Count > 0;
 
-        public void AddGilShop(string label, bool hasGate) => AddUnique(this.gilShops, (label, hasGate));
+        public void AddGilShop(string label, bool hasGate, uint price) =>
+            AddUnique(this.gilShops, (label, hasGate, price));
 
         public void AddSpecialCurrency(string label, bool hasGate) => AddUnique(this.specialCurrencies, (label, hasGate));
 
@@ -423,7 +424,12 @@ public sealed partial class ItemKnowledgeService
         {
             var list = new List<AcquisitionEvidence>();
 
-            AppendGroupedWithGate(list, AcquisitionSourceType.NpcGilPurchase, this.gilShops);
+            foreach (var group in this.gilShops.GroupBy(static shop => shop.Price).OrderBy(static group => group.Key))
+            {
+                AppendGroupedWithGate(list, AcquisitionSourceType.NpcGilPurchase,
+                    group.Select(static shop => (shop.Label, shop.HasGate)).ToList(),
+                    group.Key > 0 ? group.Key : null);
+            }
             AppendGroupedByOrigin(list, AcquisitionSourceType.AnyTimeGathering, this.anytimeGatherings);
             AppendGroupedByOrigin(list, AcquisitionSourceType.TimedGathering, this.timedGatherings);
             AppendGroupedWithGate(list, AcquisitionSourceType.SpecialCurrencyExchange, this.specialCurrencies);
@@ -440,7 +446,8 @@ public sealed partial class ItemKnowledgeService
         private static void AppendGroupedWithGate(
             List<AcquisitionEvidence> output,
             AcquisitionSourceType type,
-            List<(string Label, bool HasGate)> entries)
+            List<(string Label, bool HasGate)> entries,
+            uint? unitPrice = null)
         {
             if (entries.Count == 0)
             {
@@ -455,7 +462,7 @@ public sealed partial class ItemKnowledgeService
                 ? $"{string.Join("；", preview)} 等（共 {ordered.Count} 处）"
                 : string.Join("；", preview);
             var gateNote = allGated ? "需要完成任务、达成成就或达到指定军衔" : null;
-            output.Add(new AcquisitionEvidence(type, EvidenceOrigin.GameTable, detail, gateNote));
+            output.Add(new AcquisitionEvidence(type, EvidenceOrigin.GameTable, detail, gateNote, unitPrice));
         }
 
         private static void AppendGroupedByOrigin(

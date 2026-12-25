@@ -524,18 +524,15 @@ public static class ManualOverrideEvaluator
 
         var effectiveVerdict = manualVerdict switch
         {
-            ManualVerdictOverride.ForceLowDifficulty => new VerdictResult(
-                RuleVerdict.LowDifficulty,
-                null,
-                autoEvaluation.Verdict.LowShortcutHits,
-                autoEvaluation.Verdict.HighWeightedHits,
-                autoEvaluation.Verdict.EasiestHighSources),
-            ManualVerdictOverride.ForceHighDifficulty => new VerdictResult(
-                RuleVerdict.HighDifficulty,
-                autoEvaluation.Verdict.DifficultyScore,
-                autoEvaluation.Verdict.LowShortcutHits,
-                autoEvaluation.Verdict.HighWeightedHits,
-                autoEvaluation.Verdict.EasiestHighSources),
+            ManualVerdictOverride.ForceLowDifficulty => autoEvaluation.Verdict with
+            {
+                Verdict = RuleVerdict.LowDifficulty,
+                DifficultyScore = null,
+            },
+            ManualVerdictOverride.ForceHighDifficulty => autoEvaluation.Verdict with
+            {
+                Verdict = RuleVerdict.HighDifficulty,
+            },
             _ => autoEvaluation.Verdict,
         };
 

@@ -10,8 +10,7 @@ public sealed class SourceRule
     public RuleTier Tier { get; set; }
 
     /// <summary>
-    /// 高难度加权权重；低难度捷径档位下该值仅保留，不参与判定。
-    /// 0 表示该高难度来源不参与判定。
+    /// 来源的获取难度。设置为零时忽略该权重。
     /// </summary>
     public double Weight { get; set; } = RulePolicy.DefaultWeight;
 
