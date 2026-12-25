@@ -6,27 +6,19 @@ using Dalamud.Interface.Textures;
 namespace StockMate.Windows;
 
 /// <summary>
-/// 第一页：极简居中英雄卡片，展示插件图标、名称/版本/作者与三行精炼简介。
+/// 第一页：极简居中英雄卡片，展示插件图标、名称/版本/作者与一句简介。
 /// </summary>
 internal sealed class IntroView
 {
     private const string IconResourceName = "StockMate.icon.png";
     private static float IconSize => UiTheme.Scaled(152f);
-    private static float CardPadX => UiTheme.Scaled(34f);
-    private static float CardPadTop => UiTheme.Scaled(30f);
-    private static float CardPadBottom => UiTheme.Scaled(26f);
+    private static float CardPadTop => UiTheme.Scaled(34f);
+    private static float CardPadBottom => UiTheme.Scaled(30f);
     private const float TitleFontScale = 1.42f;
-
-    private static readonly (string Label, string Detail)[] Highlights =
-    [
-        ("四类库存检索", "统一查看雇员仓库、背包与两类陆行鸟包中的制作材料"),
-        ("来源与递归判定", "右键查看制作用途，在设置中调整十类来源的判定规则"),
-        ("自动扫描与处置", "一键扫描全部雇员，四重保护npc商店售卖与丢弃"),
-    ];
 
     private readonly Plugin plugin;
     private readonly ISharedImmediateTexture pluginIcon;
-    private float lastCardHeight = UiTheme.Scaled(420f);
+    private float lastCardHeight = UiTheme.Scaled(300f);
 
     public IntroView(Plugin plugin)
     {
@@ -72,16 +64,7 @@ internal sealed class IntroView
         ImGui.Dummy(new Vector2(0f, UiTheme.Scaled(10f)));
 
         // 4. 一句话居中定位副标题
-        DrawCenteredText(baseCursorX + cardOffsetX, cardWidth, UiFormat.ColorTextSoft, "国服制作材料库存评估与清理辅助插件");
-
-        ImGui.Dummy(new Vector2(0f, UiTheme.Scaled(16f)));
-
-        // 5. 带中心小菱形的暖金细分割线
-        DrawOrnamentalDivider(drawList, cardTopLeft.X + CardPadX, ImGui.GetCursorScreenPos().Y, cardWidth - (CardPadX * 2f));
-        ImGui.Dummy(new Vector2(0f, UiTheme.Scaled(16f)));
-
-        // 6. 三条精炼核心简介（左齐标签 + 舒展说明，避免一大坨密文墙）
-        DrawHighlights(drawList, baseCursorX + cardOffsetX + CardPadX, cardWidth - (CardPadX * 2f));
+        DrawCenteredText(baseCursorX + cardOffsetX, cardWidth, UiFormat.ColorTextSoft, "面向国服的库存整理辅助插件");
 
         // 卡片底部内边距
         ImGui.Dummy(new Vector2(0f, CardPadBottom));
@@ -92,31 +75,9 @@ internal sealed class IntroView
 
         var cardBottomRight = new Vector2(cardTopLeft.X + cardWidth, cardBottomY);
 
-        // 在背景通道绘制卡片阴影、主题底板与细边
+        // 在背景通道绘制与 icon_c_emblem.png 同源的深岩金属内嵌徽章牌面
         drawList.ChannelsSetCurrent(0);
-        drawList.AddRectFilled(
-            cardTopLeft + new Vector2(0f, UiTheme.Scaled(4f)),
-            cardBottomRight + new Vector2(0f, UiTheme.Scaled(6f)),
-            UiTheme.RgbU32(0, 0.28f),
-            UiTheme.Scaled(14f));
-        drawList.AddRectFilled(
-            cardTopLeft,
-            cardBottomRight,
-            UiTheme.RgbU32(UiTheme.Current.Panel, 1f),
-            UiTheme.Scaled(12f));
-        drawList.AddRect(
-            cardTopLeft,
-            cardBottomRight,
-            UiTheme.RgbU32(UiTheme.Current.Edge, 0.7f),
-            UiTheme.Scaled(12f),
-            ImDrawFlags.None,
-            UiTheme.Scaled(1.0f));
-        drawList.AddLine(
-            new Vector2(cardTopLeft.X + UiTheme.Scaled(24f), cardTopLeft.Y + UiTheme.Scaled(1f)),
-            new Vector2(cardBottomRight.X - UiTheme.Scaled(24f), cardTopLeft.Y + UiTheme.Scaled(1f)),
-            UiTheme.RgbU32(UiTheme.Current.Accent, 0.18f),
-            UiTheme.Scaled(1.0f));
-
+        UiEmblemFrame.DrawPlaqueCard(drawList, cardTopLeft, cardBottomRight, UiTheme.Scaled(16f));
         drawList.ChannelsMerge();
     }
 
@@ -211,67 +172,5 @@ internal sealed class IntroView
         var offsetX = MathF.Max(0f, (cardWidth - textWidth) * 0.5f);
         ImGui.SetCursorPosX(cardLocalX + offsetX);
         UiFormat.DrawColoredText(color, text);
-    }
-
-    private static void DrawOrnamentalDivider(ImDrawListPtr drawList, float startX, float y, float width)
-    {
-        var centerX = startX + (width * 0.5f);
-        var lineColor = UiTheme.RgbU32(UiTheme.Current.Edge, 0.30f);
-        var diamondColor = UiTheme.RgbU32(UiTheme.Current.Accent, 0.72f);
-
-        drawList.AddLine(new Vector2(startX, y), new Vector2(centerX - UiTheme.Scaled(10f), y), lineColor, UiTheme.Scaled(1.0f));
-        drawList.AddLine(new Vector2(centerX + UiTheme.Scaled(10f), y), new Vector2(startX + width, y), lineColor, UiTheme.Scaled(1.0f));
-
-        var r = UiTheme.Scaled(3.5f);
-        drawList.AddQuadFilled(
-            new Vector2(centerX, y - r),
-            new Vector2(centerX + r, y),
-            new Vector2(centerX, y + r),
-            new Vector2(centerX - r, y),
-            diamondColor);
-    }
-
-    private static void DrawHighlights(ImDrawListPtr drawList, float innerLocalX, float innerWidth)
-    {
-        var labelColWidth = UiTheme.Scaled(114f);
-        var bulletGap = UiTheme.Scaled(16f);
-        var detailLocalX = innerLocalX + bulletGap + labelColWidth + UiTheme.Scaled(10f);
-        var detailMaxWidth = MathF.Max(UiTheme.Scaled(140f), innerWidth - bulletGap - labelColWidth - UiTheme.Scaled(10f));
-        var bulletColor = ImGui.ColorConvertFloat4ToU32(UiFormat.ColorGoldMuted);
-
-        for (var i = 0; i < Highlights.Length; i++)
-        {
-            var (label, detail) = Highlights[i];
-
-            ImGui.SetCursorPosX(innerLocalX + bulletGap);
-            var rowScreenPos = ImGui.GetCursorScreenPos();
-            var lineH = ImGui.GetTextLineHeight();
-
-            // 精致小金菱形项目点（不依赖特殊字体字符）
-            var cx = rowScreenPos.X - UiTheme.Scaled(10f);
-            var cy = rowScreenPos.Y + (lineH * 0.52f);
-            var r = UiTheme.Scaled(2.6f);
-            drawList.AddQuadFilled(
-                new Vector2(cx, cy - r),
-                new Vector2(cx + r, cy),
-                new Vector2(cx, cy + r),
-                new Vector2(cx - r, cy),
-                bulletColor);
-
-            UiFormat.DrawColoredText(UiFormat.ColorGold, label);
-
-            ImGui.SameLine();
-            ImGui.SetCursorPosX(detailLocalX);
-            ImGui.BeginGroup();
-            ImGui.PushTextWrapPos(detailLocalX + detailMaxWidth);
-            UiFormat.DrawColoredText(UiFormat.ColorTextSoft, detail);
-            ImGui.PopTextWrapPos();
-            ImGui.EndGroup();
-
-            if (i < Highlights.Length - 1)
-            {
-                ImGui.Dummy(new Vector2(0f, UiTheme.Scaled(7f)));
-            }
-        }
     }
 }

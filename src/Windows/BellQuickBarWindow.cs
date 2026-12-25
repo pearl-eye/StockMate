@@ -25,15 +25,14 @@ internal sealed class BellQuickBarWindow(Plugin plugin, IGameGui gameGui, Action
         var width = MathF.Max(UiTheme.Scaled(154), ImGui.CalcTextSize("一键扫描全部雇员").X + UiTheme.Scaled(24));
         var totalWidth = width + UiTheme.Scaled(26);
         var height = ImGui.GetTextLineHeight() + 3 * ImGui.GetFrameHeight() + UiTheme.Scaled(40);
-        var gap = UiTheme.Scaled(4);
+        var gap = UiTheme.Scaled(9);
+        var edgeMargin = UiTheme.Scaled(8);
         var right = addon.X + addon.ScaledWidth + gap;
-        var x = right + totalWidth <= screen.X ? right : MathF.Max(0, addon.X - totalWidth - gap);
-        var y = Math.Clamp(addon.Y + UiTheme.Scaled(24), 0, MathF.Max(0, screen.Y - height));
+        var x = right + totalWidth + edgeMargin <= screen.X ? right : MathF.Max(edgeMargin, addon.X - totalWidth - gap);
+        var y = Math.Clamp(addon.Y + UiTheme.Scaled(24), edgeMargin, MathF.Max(edgeMargin, screen.Y - height - edgeMargin));
         ImGui.SetNextWindowPos(new Vector2(x, y));
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowBorderSize, 0f);
         var visible = ImGui.Begin("##StockMateBellBar", ImGuiWindowFlags.AlwaysAutoResize | ImGuiWindowFlags.NoDecoration
             | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoFocusOnAppearing);
-        ImGui.PopStyleVar();
         try
         {
             if (!visible)
@@ -70,6 +69,8 @@ internal sealed class BellQuickBarWindow(Plugin plugin, IGameGui gameGui, Action
             {
                 openMainWindow();
             }
+
+            UiFormat.DrawOrnateGoldWindowFrame(compact: true);
         }
         finally
         {

@@ -14,6 +14,9 @@ namespace StockMate.Windows;
 
 internal static class UiFormat
 {
+    private static string lastCopiedItemName = string.Empty;
+    private static long lastCopiedAtTick;
+
     public static Vector4 ColorAccent => UiTheme.Rgb(UiTheme.Current.Accent);
     public static Vector4 ColorGold => UiTheme.Rgb(UiTheme.Current.Accent);
     public static Vector4 ColorGoldMuted => UiTheme.Rgb(UiTheme.Current.Accent, 0.82f);
@@ -118,6 +121,70 @@ internal static class UiFormat
         _ => ColorMuted,
     };
 
+    public static void DrawOrnateGoldWindowFrame(bool compact = false, bool drawTitleDivider = false)
+        => UiEmblemFrame.DrawWindowBezel(compact, drawTitleDivider);
+
+    public static void CopyItemName(string itemName)
+    {
+        if (string.IsNullOrWhiteSpace(itemName))
+            return;
+
+        var trimmed = itemName.Trim();
+        ImGui.SetClipboardText(trimmed);
+        lastCopiedItemName = trimmed;
+        lastCopiedAtTick = Environment.TickCount64;
+    }
+
+    public static bool TryCopyItemNameOnClick(string itemName)
+    {
+        if (string.IsNullOrWhiteSpace(itemName))
+            return false;
+        if (ImGui.IsItemHovered())
+            ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+        if (!ImGui.IsItemClicked(ImGuiMouseButton.Left))
+            return false;
+
+        CopyItemName(itemName);
+        return true;
+    }
+
+    public static bool DrawCopyableItemName(string itemName, Vector4? textColor = null, bool alignToFrame = true)
+    {
+        if (alignToFrame)
+            ImGui.AlignTextToFramePadding();
+        if (textColor.HasValue)
+            DrawColoredText(textColor.Value, itemName);
+        else
+            ImGui.TextUnformatted(itemName);
+        return TryCopyItemNameOnClick(itemName);
+    }
+
+    public static void DrawCopyToastOverlay()
+    {
+        var elapsed = Environment.TickCount64 - lastCopiedAtTick;
+        if (lastCopiedItemName.Length == 0 || elapsed >= 1800)
+            return;
+
+        var t = MathF.Min(1f, (1800 - elapsed) / 400f);
+        var alpha = t * t * (3f - 2f * t);
+        var label = $"已复制：{lastCopiedItemName}";
+        var pad = new Vector2(12, 5) * UiTheme.Scale;
+        var size = ImGui.CalcTextSize(label) + 2 * pad;
+        var origin = ImGui.GetWindowPos();
+        var windowSize = ImGui.GetWindowSize();
+        var margin = Vector2.Min(new Vector2(UiTheme.Scaled(16f)), Vector2.Max(Vector2.Zero, (windowSize - size) / 2));
+        var max = origin + windowSize - margin;
+        var min = Vector2.Max(origin + margin, max - size);
+        var theme = UiTheme.Current;
+        var draw = ImGui.GetWindowDrawList();
+        draw.PushClipRect(origin, origin + windowSize, false);
+        draw.AddRectFilled(min, max, UiTheme.RgbU32(theme.Panel, 0.97f * alpha), size.Y / 2);
+        draw.AddRect(min, max, UiTheme.RgbU32(UiTheme.GetBezelPalette().BrassMid, 0.88f * alpha),
+            size.Y / 2, ImDrawFlags.None, UiTheme.Scaled(1f));
+        draw.AddText(min + pad, UiTheme.RgbU32(theme.Ink, alpha), label);
+        draw.PopClipRect();
+    }
+
     public static void DrawColoredText(Vector4 color, string text)
     {
         ImGui.PushStyleColor(ImGuiCol.Text, color);
@@ -148,7 +215,13 @@ internal static class UiFormat
     }
 
     public static bool BeginCardPanel(string id, Vector2 size, bool border = true)
-        => ImGui.BeginChild(id, size, border, ImGuiWindowFlags.None);
+    {
+        var p = UiTheme.Current;
+        ImGui.PushStyleColor(ImGuiCol.ChildBg, Vector4.Lerp(UiTheme.Rgb(p.Base), UiTheme.Rgb(p.Panel), 0.35f));
+        var visible = ImGui.BeginChild(id, size, border, ImGuiWindowFlags.None);
+        ImGui.PopStyleColor();
+        return visible;
+    }
 
     public static void EndCardPanel() => ImGui.EndChild();
 
@@ -156,7 +229,7 @@ internal static class UiFormat
     {
         ImGui.PushStyleColor(ImGuiCol.ChildBg, UiTheme.Rgb(UiTheme.Current.Field, 0.64f));
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(9, 6) * UiTheme.Scale);
-        var visible = BeginCardPanel(id, new Vector2(0, height > 0 ? height : ImGui.GetFrameHeight() + UiTheme.Scaled(14)));
+        var visible = ImGui.BeginChild(id, new Vector2(0, height > 0 ? height : ImGui.GetFrameHeight() + UiTheme.Scaled(14)), true, ImGuiWindowFlags.None);
         ImGui.PopStyleVar();
         ImGui.PopStyleColor();
         return visible;
