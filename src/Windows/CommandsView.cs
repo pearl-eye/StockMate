@@ -52,9 +52,9 @@ internal sealed class CommandsView
             ImGui.TableSetupColumn("操作"u8, ImGuiTableColumnFlags.WidthFixed, 80f);
             ImGui.TableHeadersRow();
 
-            this.DrawCommandRow("/stockmate", "打开或关闭 StockMate 主窗口");
-            this.DrawCommandRow("/stockmate status", "在聊天栏输出当前规则策略摘要");
-            this.DrawCommandRow("/stockmate reset", "将规则策略恢复为默认配置并保存");
+            this.DrawCommandRow("/stockmate", "打开或关闭主窗口");
+            this.DrawCommandRow("/stockmate status", "在聊天栏查看当前规则策略");
+            this.DrawCommandRow("/stockmate reset", "恢复并保存默认规则策略");
 
             ImGui.EndTable();
         }

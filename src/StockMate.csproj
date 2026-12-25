@@ -3,8 +3,8 @@
     <Version>0.4.0.0</Version>
     <Author>pearleye</Author>
     <Name>StockMate</Name>
-    <Punchline>评估背包、雇员仓库与陆行鸟包里的材料是否值得继续存储。</Punchline>
-    <Description>面向国服的制作材料库存评估与清理辅助插件。</Description>
+    <Punchline>库存整理</Punchline>
+    <Description>面向国服的库存整理辅助插件。</Description>
     <RepoUrl>https://github.com/pearl-eye/StockMate</RepoUrl>
     <IconUrl>https://raw.githubusercontent.com/pearl-eye/StockMate/main/images/icon.png</IconUrl>
     <Tags>库存;材料;背包;雇员;存储;成就;收藏柜</Tags>
