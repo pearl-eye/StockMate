@@ -76,7 +76,9 @@ internal sealed partial class WhitelistView
 
                     // 2. 物品图标 + 名称
                     ImGui.TableNextColumn();
-                    UiFormat.DrawGameIcon(this.plugin.TextureProvider, row.Meta.IconId, false, UiTheme.Scaled(18f));
+                    UiFormat.DrawGameIcon(this.plugin.TextureProvider, row.Meta.IconId, false, 18f);
+                    UiFormat.TryCopyItemNameOnClick(row.DisplayName);
+                    var iconHovered = ImGui.IsItemHovered();
                     ImGui.SameLine(0f, UiTheme.Scaled(6f));
                     ImGui.AlignTextToFramePadding();
                     if (entry.IsProtected)
@@ -87,13 +89,14 @@ internal sealed partial class WhitelistView
                     {
                         ImGui.TextUnformatted(row.DisplayName);
                     }
+                    UiFormat.TryCopyItemNameOnClick(row.DisplayName);
 
-                    if (ImGui.IsItemHovered())
+                    if (iconHovered || ImGui.IsItemHovered())
                     {
                         var ownedText = ownedMap.TryGetValue(entry.ItemId, out var ownedQty) && ownedQty > 0
                             ? $"持有 ×{ownedQty}"
                             : "当前未持有（已提前锁定保护）";
-                        ImGui.SetTooltip($"{row.DisplayName}\n物品 ID：{entry.ItemId}\n当前库存：{ownedText}\n更新时间：{UiFormat.FormatLocalTime(entry.UpdatedAtUtc)}");
+                        ImGui.SetTooltip($"{row.DisplayName}\n物品 ID：{entry.ItemId}\n当前库存：{ownedText}\n更新时间：{UiFormat.FormatLocalTime(entry.UpdatedAtUtc)}\n左键点击复制全称");
                     }
 
                     // 3. 永久保护开关

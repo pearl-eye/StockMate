@@ -60,10 +60,12 @@ internal sealed class UsageDetailModal
         }
 
         // 顶部材料信息概览
-        UiFormat.DrawGameIcon(this.plugin.TextureProvider, this.itemIconId, this.itemIsHq, UiTheme.Scaled(28f));
+        UiFormat.DrawGameIcon(this.plugin.TextureProvider, this.itemIconId, this.itemIsHq, 28f);
+        UiFormat.TryCopyItemNameOnClick(this.itemName);
         ImGui.SameLine(0f, UiTheme.Scaled(10f));
         ImGui.BeginGroup();
         UiFormat.DrawColoredText(UiFormat.ColorGold, $"{this.itemName}（物品 ID：{this.itemId}）");
+        UiFormat.TryCopyItemNameOnClick(this.itemName);
         var hasUsages = this.usage.Usages.Count > 0;
         if (hasUsages)
         {
@@ -89,6 +91,8 @@ internal sealed class UsageDetailModal
             ImGui.CloseCurrentPopup();
         }
 
+        UiFormat.DrawOrnateGoldWindowFrame(compact: true);
+        UiFormat.DrawCopyToastOverlay();
         ImGui.EndPopup();
     }
 
@@ -170,12 +174,15 @@ internal sealed class UsageDetailModal
 
                 // 1. 成品图标与名称
                 ImGui.TableNextColumn();
-                UiFormat.DrawGameIcon(this.plugin.TextureProvider, entry.ResultIconId, false, UiTheme.Scaled(18f));
+                UiFormat.DrawGameIcon(this.plugin.TextureProvider, entry.ResultIconId, false, 18f);
+                UiFormat.TryCopyItemNameOnClick(entry.ResultItemName);
+                var iconHovered = ImGui.IsItemHovered();
                 ImGui.SameLine(0f, UiTheme.Scaled(6f));
                 ImGui.TextUnformatted(entry.ResultItemName);
-                if (ImGui.IsItemHovered())
+                UiFormat.TryCopyItemNameOnClick(entry.ResultItemName);
+                if (iconHovered || ImGui.IsItemHovered())
                 {
-                    ImGui.SetTooltip($"{entry.ResultItemName}\n成品物品 ID：{entry.ResultItemId}");
+                    ImGui.SetTooltip($"{entry.ResultItemName}\n成品物品 ID：{entry.ResultItemId}\n左键点击复制成品全称");
                 }
 
                 // 2. 等级 / 版本

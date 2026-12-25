@@ -43,7 +43,8 @@ internal sealed class RecipeNoteOverlay(
     private int count = 1;
     private string toast = string.Empty;
     private long toastUntil;
-    private string crystalText = string.Empty;
+    private uint resultIconId;
+    private readonly Dictionary<uint, uint> materialIcons = [];
     private RecipeDockPlacement placement;
     private (LayoutRect Book, Vector2 Screen, float Scale, RecipeNoteDockMode Mode, int Rows) layoutKey;
 
@@ -123,6 +124,9 @@ internal sealed class RecipeNoteOverlay(
                 this.DrawSummary(data);
             else
                 this.DrawPanel(data);
+
+            UiFormat.DrawOrnateGoldWindowFrame(compact: layout.IsCompactSummary, drawTitleDivider: free);
+            UiFormat.DrawCopyToastOverlay();
         }
         finally
         {
@@ -132,7 +136,7 @@ internal sealed class RecipeNoteOverlay(
 
     private static Vector2 ClampPosition(Vector2 pos, Vector2 screen, RecipeDockPlacement layout)
     {
-        var min = new Vector2(4);
+        var min = new Vector2(UiTheme.Scaled(10f));
         return Vector2.Clamp(pos, min, Vector2.Max(min, screen - new Vector2(layout.Width, layout.Height) - min));
     }
 
@@ -161,8 +165,10 @@ internal sealed class RecipeNoteOverlay(
             Math.Max(1, (int)row.AmountResult), this.count, ingredients, inventory.CurrentSnapshot,
             crystals, inventory.GetItemMetadata, live, inventory.SessionStartedAtUtc);
         this.tasks = RecipeRestockPlanner.BuildWithdrawTasks(data, inventory.GetItemMetadata);
-        this.crystalText = string.Join("    ", data.Crystals.Select(c =>
-            $"{c.DisplayName} {c.BagQuantity}/{c.RequiredTotal}" + (c.Shortage > 0 ? $"（缺 {c.Shortage}）" : "")));
+        this.resultIconId = result.IconId;
+        this.materialIcons.Clear();
+        foreach (var line in data.Materials)
+            this.materialIcons[line.ItemId] = inventory.GetItemMetadata(line.ItemId).IconId;
         this.summary = data;
         this.revision = inventory.SnapshotRevision;
         this.refreshAfter = now + 400;
@@ -244,7 +250,14 @@ internal sealed class RecipeNoteOverlay(
 
     private void DrawPanel(RecipeRestockSummary data)
     {
+        UiFormat.DrawGameIcon(plugin.TextureProvider, this.resultIconId, false, 20f);
+        UiFormat.TryCopyItemNameOnClick(data.ResultName);
+        var iconHovered = ImGui.IsItemHovered();
+        ImGui.SameLine();
         UiFormat.DrawColoredText(UiFormat.ColorGold, $"{data.ResultName} ×{data.YieldPerCraft * data.CraftCount}");
+        UiFormat.TryCopyItemNameOnClick(data.ResultName);
+        if (iconHovered || ImGui.IsItemHovered())
+            ImGui.SetTooltip($"{data.ResultName}\n左键点击复制全称");
         ImGui.SameLine();
         ImGui.TextUnformatted($"背包可做 {data.DirectCraftableFromBag} 次 · 全库存 {data.TotalCraftableWithAllStock} 次");
         if (this.expanded)
@@ -290,7 +303,7 @@ internal sealed class RecipeNoteOverlay(
                 ImGui.TableHeadersRow();
                 foreach (var line in data.Materials)
                     if (!this.onlyNeeded || line.BagQuantity < line.RequiredTotal)
-                        DrawRow(line);
+                        this.DrawRow(line);
             }
             finally
             {
@@ -298,9 +311,29 @@ internal sealed class RecipeNoteOverlay(
             }
         }
 
-        if (this.crystalText.Length > 0)
-            ImGui.TextWrapped($"水晶（背包/需）  {this.crystalText}");
+        DrawCrystals(data);
         this.DrawActions(data);
+    }
+
+    private static void DrawCrystals(RecipeRestockSummary data)
+    {
+        if (!data.Crystals.Any())
+            return;
+
+        ImGui.TextUnformatted("水晶（背包/需）");
+        foreach (var crystal in data.Crystals)
+        {
+            var quantity = $"{crystal.BagQuantity}/{crystal.RequiredTotal}"
+                + (crystal.Shortage > 0 ? $"（缺 {crystal.Shortage}）" : "");
+            ImGui.SameLine();
+            if (ImGui.CalcTextSize($"{crystal.DisplayName} {quantity}").X > ImGui.GetContentRegionAvail().X)
+                ImGui.NewLine();
+            UiFormat.DrawCopyableItemName(crystal.DisplayName, alignToFrame: false);
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip($"{crystal.DisplayName}\n左键点击复制全称");
+            ImGui.SameLine(0f, UiTheme.Scaled(4f));
+            ImGui.TextUnformatted(quantity);
+        }
     }
 
     private void DrawDockSelector()
@@ -327,12 +360,16 @@ internal sealed class RecipeNoteOverlay(
         }
     }
 
-    private static void DrawRow(RecipeRestockLine line)
+    private void DrawRow(RecipeRestockLine line)
     {
         ImGui.TableNextRow();
         ImGui.TableNextColumn();
-        ImGui.TextUnformatted(line.DisplayName);
+        UiFormat.DrawGameIcon(plugin.TextureProvider, this.materialIcons[line.ItemId], false, 18f);
+        UiFormat.TryCopyItemNameOnClick(line.DisplayName);
         var hovered = ImGui.IsItemHovered();
+        ImGui.SameLine(0f, UiTheme.Scaled(4f));
+        UiFormat.DrawCopyableItemName(line.DisplayName, alignToFrame: false);
+        hovered |= ImGui.IsItemHovered();
         ImGui.TableNextColumn();
         ImGui.TextUnformatted(line.RequiredTotal.ToString());
         ImGui.TableNextColumn();
@@ -344,7 +381,8 @@ internal sealed class RecipeNoteOverlay(
             var locations = line.Sources.Select(s =>
                 $"{s.LocationName} ×{s.Quantity}（NQ {s.NqQuantity} / HQ {s.HqQuantity}） {s.PageSummary}"
                 + (s.IsFreshThisSession ? "" : " · 本次登录未刷新"));
-            ImGui.SetTooltip($"{line.DisplayName} · 每次需 {line.AmountPerCraft}\n{string.Join("\n", locations)}");
+            var hint = hovered ? " · 左键点击复制全称" : string.Empty;
+            ImGui.SetTooltip($"{line.DisplayName} · 每次需 {line.AmountPerCraft}{hint}\n{string.Join("\n", locations)}");
         }
         ImGui.TableNextColumn();
         UiFormat.DrawColoredText(line.ToWithdrawFromRetainers > 0 ? UiFormat.ColorGold : UiFormat.ColorMuted,

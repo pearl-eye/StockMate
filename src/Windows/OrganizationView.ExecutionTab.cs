@@ -366,10 +366,17 @@ internal sealed partial class OrganizationView
 
             // 2. 物品
             ImGui.TableNextColumn();
-            UiFormat.DrawGameIcon(this.plugin.TextureProvider, move.IconId, move.IsHq, UiTheme.Scaled(18f));
+            UiFormat.DrawGameIcon(this.plugin.TextureProvider, move.IconId, move.IsHq, 18f);
+            UiFormat.TryCopyItemNameOnClick(move.DisplayName);
+            var iconHovered = ImGui.IsItemHovered();
             ImGui.SameLine(0f, UiTheme.Scaled(6f));
             ImGui.AlignTextToFramePadding();
             ImGui.TextUnformatted(move.DisplayName);
+            UiFormat.TryCopyItemNameOnClick(move.DisplayName);
+            if (iconHovered || ImGui.IsItemHovered())
+            {
+                ImGui.SetTooltip($"左键点击复制：{move.DisplayName}");
+            }
 
             // 3. 品质
             ImGui.TableNextColumn();

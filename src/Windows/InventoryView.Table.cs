@@ -95,7 +95,10 @@ internal sealed partial class InventoryView
 
                     // 2. 物品图标 + 名称（支持右键快捷设置白名单/覆盖）
                     ImGui.TableNextColumn();
-                    UiFormat.DrawGameIcon(this.plugin.TextureProvider, row.IconId, row.IsHq, UiTheme.Scaled(20f));
+                    UiFormat.DrawGameIcon(this.plugin.TextureProvider, row.IconId, row.IsHq, 20f);
+                    UiFormat.TryCopyItemNameOnClick(row.DisplayName);
+                    var iconHovered = ImGui.IsItemHovered();
+                    var iconRightClicked = ImGui.IsItemClicked(ImGuiMouseButton.Right);
                     ImGui.SameLine(0f, UiTheme.Scaled(6f));
                     ImGui.AlignTextToFramePadding();
                     if (row.IsProtected)
@@ -106,14 +109,15 @@ internal sealed partial class InventoryView
                     {
                         ImGui.TextUnformatted(row.DisplayName);
                     }
+                    UiFormat.TryCopyItemNameOnClick(row.DisplayName);
 
-                    if (ImGui.IsItemClicked(ImGuiMouseButton.Right))
+                    if (iconRightClicked || ImGui.IsItemClicked(ImGuiMouseButton.Right))
                     {
                         this.contextMenuRow = row;
                         this.openContextMenuPopup = true;
                     }
 
-                    if (ImGui.IsItemHovered())
+                    if (iconHovered || ImGui.IsItemHovered())
                     {
                         var indisposableNote = row.IsIndisposable ? "\n状态：不可丢弃物品" : string.Empty;
                         var priceNote = row.CanSellToNpc
@@ -123,7 +127,7 @@ internal sealed partial class InventoryView
                             ? $"\n制作用途：{row.Usage.FormatCompactLabel()}（点击“用途 / 版本”列查看全部配方）"
                             : "\n制作用途：无制作配方用途";
                         ImGui.SetTooltip(
-                            $"{row.DisplayName} {UiFormat.FormatQualityTag(row.IsHq)}\n物品 ID：{row.ItemId}\n{priceNote}{indisposableNote}{usageBrief}\n提示：右键可设永久保护 / 人工覆盖 / 个人备注\n\n{row.SourceSummary}");
+                            $"{row.DisplayName} {UiFormat.FormatQualityTag(row.IsHq)}\n物品 ID：{row.ItemId}\n{priceNote}{indisposableNote}{usageBrief}\n提示：左键点击复制全称；右键可设永久保护 / 人工覆盖 / 个人备注\n\n{row.SourceSummary}");
                     }
 
                     // 3. 品质 NQ / HQ
@@ -265,6 +269,7 @@ internal sealed partial class InventoryView
         var hasAnyManualMark = currentEntry is not null && !currentEntry.IsEmpty;
 
         UiFormat.DrawColoredText(UiFormat.ColorGold, $"{row.DisplayName}（ID：{row.ItemId}）");
+        UiFormat.TryCopyItemNameOnClick(row.DisplayName);
         ImGui.Separator();
 
         var protLabel = isProtected ? "取消永久保护白名单" : "加入永久保护白名单（禁卖禁丢）";

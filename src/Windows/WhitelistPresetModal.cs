@@ -169,9 +169,11 @@ internal sealed class WhitelistPresetModal
             for (var i = 0; i < previewLimit; i++)
             {
                 var item = preset.TargetItems[i];
-                UiFormat.DrawGameIcon(this.plugin.TextureProvider, item.IconId, false, UiTheme.Scaled(16f));
+                UiFormat.DrawGameIcon(this.plugin.TextureProvider, item.IconId, false, 16f);
+                UiFormat.TryCopyItemNameOnClick(item.Name);
                 ImGui.SameLine(0f, UiTheme.Scaled(6f));
                 ImGui.TextUnformatted($"{item.Name}（i{item.ItemLevel}）");
+                UiFormat.TryCopyItemNameOnClick(item.Name);
             }
 
             if (preset.TargetItems.Count > previewLimit)
@@ -333,7 +335,9 @@ internal sealed class WhitelistPresetModal
 
             // 2. 材料图标与名称
             ImGui.TableNextColumn();
-            UiFormat.DrawGameIcon(this.plugin.TextureProvider, mat.IconId, false, UiTheme.Scaled(18f));
+            UiFormat.DrawGameIcon(this.plugin.TextureProvider, mat.IconId, false, 18f);
+            UiFormat.TryCopyItemNameOnClick(mat.DisplayName);
+            var iconHovered = ImGui.IsItemHovered();
             ImGui.SameLine(0f, UiTheme.Scaled(6f));
             ImGui.AlignTextToFramePadding();
             var isProtected = store.IsProtected(mat.ItemId);
@@ -345,13 +349,14 @@ internal sealed class WhitelistPresetModal
             {
                 ImGui.TextUnformatted(mat.DisplayName);
             }
+            UiFormat.TryCopyItemNameOnClick(mat.DisplayName);
 
-            if (ImGui.IsItemHovered())
+            if (iconHovered || ImGui.IsItemHovered())
             {
                 var sampleText = mat.SampleTargetNames.Count > 0
                     ? $"\n代表成品：{string.Join("、", mat.SampleTargetNames)}{(mat.UsedByTargetCount > mat.SampleTargetNames.Count ? $" 等 {mat.UsedByTargetCount} 件" : string.Empty)}"
                     : string.Empty;
-                ImGui.SetTooltip($"{mat.DisplayName}（ID：{mat.ItemId}）{sampleText}");
+                ImGui.SetTooltip($"{mat.DisplayName}（ID：{mat.ItemId}）{sampleText}\n左键点击复制全称");
             }
 
             // 3. 层级角色
