@@ -36,11 +36,11 @@ internal static class AutomationGuards
         IClientState client, IPlayerState player, InventoryScanService inventory, ICondition condition,
         bool running, Func<bool>? otherRunning, out string reason)
     {
-        reason = running ? "该自动任务已在运行。"
-            : otherRunning?.Invoke() == true ? "其他自动任务正在运行，请先等待完成或停止。"
-            : !client.IsLoggedIn || !player.IsLoaded || inventory.CurrentSnapshot is null ? "请先登录角色并等待本地库存加载完成。"
-            : IsZoning(condition) ? "当前正在切图或登出，无法启动自动任务。"
-            : condition[ConditionFlag.InCombat] ? "战斗状态下禁止启动自动任务。"
+        reason = running ? "这项任务正在进行。"
+            : otherRunning?.Invoke() == true ? "请等待其他自动任务完成，或手动停止任务。"
+            : !client.IsLoggedIn || !player.IsLoaded || inventory.CurrentSnapshot is null ? "请登录角色并等待库存加载完成。"
+            : IsZoning(condition) ? "正在切换地图或退出游戏，请稍后重试。"
+            : condition[ConditionFlag.InCombat] ? "请在战斗结束后启动任务。"
             : string.Empty;
         return reason.Length == 0;
     }
@@ -52,7 +52,7 @@ internal static class AutomationGuards
     {
         if (!client.IsLoggedIn || !player.IsLoaded || player.ContentId != startContentId || IsZoningOrInCombat(condition))
         {
-            reason = "检测到角色切换、登出、切图或战斗，已安全中止任务。";
+            reason = condition[ConditionFlag.InCombat] ? "已进入战斗，任务已停止。" : IsZoning(condition) ? "正在切换地图或退出游戏，任务已停止。" : "角色已切换或离线，任务已停止。";
             return false;
         }
 
@@ -72,14 +72,14 @@ internal static class AutomationGuards
             }
             else if ((now - bellLostSince).TotalSeconds >= BellLostGraceSeconds)
             {
-                reason = "已离开传唤铃交互界面，已安全中止任务。";
+                reason = "雇员界面已关闭，任务已停止。";
                 return false;
             }
         }
 
         if (checkTimeout && (now - entered).TotalSeconds >= StepTimeoutSeconds)
         {
-            reason = $"步骤超时（{step}），已安全中止任务。";
+            reason = $"操作超时，任务已停止（{step}）。";
             return false;
         }
 
@@ -106,7 +106,7 @@ internal static class AutomationGuards
             return false;
         }
 
-        var warning = $"雇员“{name}”仓库刷新超时，缓存可能未更新，将继续关闭仓库。请稍后重新扫描。";
+        var warning = $"雇员“{name}”的库存更新超时，正在关闭仓库。请稍后重新扫描。";
         taskLog.AppendLog(warning);
         log.Warning($"[StockMate] {warning}");
         return true;

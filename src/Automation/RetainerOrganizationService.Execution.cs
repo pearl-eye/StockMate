@@ -16,13 +16,13 @@ public sealed partial class RetainerOrganizationService
 
         var label = visit.Kind switch
         {
-            VisitKind.SourceRetrieve => "取出错位材料",
+            VisitKind.SourceRetrieve => "取出需要转存的材料",
             VisitKind.SortOnly => "自动整理仓库",
-            _ => "归位存入材料",
+            _ => "存入材料",
         };
         var target = visit.Retainer;
         this.navigation.BeginOpen(target.RetainerId, target.Name, target.SortOrder, target.IsAvailable,
-            openWarehouse: true, $"正在打开雇员（{label}）", now);
+            openWarehouse: true, $"正在选择雇员（{label}）", now);
         this.EnterState(ExecState.NavigatingToRetainer, now);
     }
 
@@ -49,7 +49,7 @@ public sealed partial class RetainerOrganizationService
         {
             if ((now - this.stateEnteredAtUtc).TotalSeconds >= StepTimeoutSeconds)
             {
-                this.Finish(OrganizationExecStatus.Aborted, $"雇员“{retainer.Name}”仓库窗口未就绪，已中止分仓整理。", printChat: true);
+                this.Finish(OrganizationExecStatus.Aborted, $"雇员“{retainer.Name}”的仓库加载超时，分仓整理已停止。", printChat: true);
             }
 
             return;
@@ -59,7 +59,7 @@ public sealed partial class RetainerOrganizationService
         {
             if ((now - this.stateEnteredAtUtc).TotalSeconds >= StepTimeoutSeconds)
             {
-                this.Finish(OrganizationExecStatus.Aborted, "库存操作长时间未完成，已中止分仓整理。", printChat: true);
+                this.Finish(OrganizationExecStatus.Aborted, "等待物品移动超时，分仓整理已停止。", printChat: true);
             }
 
             return;
@@ -126,7 +126,7 @@ public sealed partial class RetainerOrganizationService
                     if (needSpace)
                     {
                         this.hitBagSpaceReserve = true;
-                        this.AppendLog($"背包空位已达安全余量（保留 {BagEmptySlotReserve} 格），暂缓从“{retainer.Name}”取出，先切去目标雇员存入腾出空间。");
+                        this.AppendLog($"背包需要保留 {BagEmptySlotReserve} 格空位，暂停从“{retainer.Name}”的仓库取出材料，正在将背包中的材料存入其他仓库。");
                         this.EndRetainerVisit(now, retainer, allowSort: false);
                         return;
                     }
@@ -165,14 +165,14 @@ public sealed partial class RetainerOrganizationService
                             task.ActiveTargetIndex++;
                             var nextKey = task.ActiveTargetKey!;
                             var nextName = this.liveRetainerMap.TryGetValue(nextKey, out var nextRet) ? nextRet.Name : nextKey;
-                            this.AppendLog($"雇员“{retainer.Name}”已满，规则【{task.MatchedRuleName}】中的 {task.DisplayLabel} 自动顺延至下一名雇员“{nextName}”。");
+                            this.AppendLog($"雇员“{retainer.Name}”的仓库已满，将按规则【{task.MatchedRuleName}】把 {task.DisplayLabel} 存入“{nextName}”的仓库。");
                         }
                         else
                         {
                             task.AllTargetsFull = true;
                             this.RecordSkipped(
                                 task.DisplayLabel,
-                                $"规则【{task.MatchedRuleName}】下所有雇员均已满仓，剩余 {task.PendingDepositQuantity} 个已安全保留在背包");
+                                $"规则【{task.MatchedRuleName}】指定的雇员仓库都已满，剩余 {task.PendingDepositQuantity} 个物品留在背包中");
                         }
                     }
                     else
@@ -236,7 +236,7 @@ public sealed partial class RetainerOrganizationService
                     this.sortSentAtUtc = now;
                     this.navigation.LastActionAtUtc = now;
                     this.sortedRetainerKeys.Add(retainer.RetainerKey);
-                    var started = $"已触发游戏自带整理：{retainer.Name}。";
+                    var started = $"正在自动整理雇员 {retainer.Name} 的仓库。";
                     this.AppendLog(started);
                     RetainerAddonHelper.TryGetActiveRetainerSorterProgress(out var startIdx, out var startPct);
                     this.log.Debug($"[StockMate] {started} {this.sortCommandSummary}，sortIdx={startIdx}，pct={startPct}。");
@@ -248,7 +248,7 @@ public sealed partial class RetainerOrganizationService
                 return;
             }
 
-            var message = $"未能触发自动整理：{retainer.Name}，已跳过并继续。";
+            var message = $"无法开始自动整理，已跳过 {retainer.Name} 的仓库。";
             this.AppendLog(message);
             this.log.Debug($"[StockMate] {message} {this.sortCommandSummary}");
             this.EnterState(ExecState.RetainerSettleAndRefresh, now);
@@ -285,12 +285,12 @@ public sealed partial class RetainerOrganizationService
         {
             if (RetainerAddonHelper.HasPendingInventoryOperations())
             {
-                this.Finish(OrganizationExecStatus.Aborted, "库存操作超时，移动结果尚未核实，已中止分仓整理。", printChat: true);
+                this.Finish(OrganizationExecStatus.Aborted, "等待移动结果超时，分仓整理已停止。请核对库存。", printChat: true);
                 return;
             }
 
             this.activeMove.Item.TimedOutInCurrentStep = true;
-            this.RecordSkipped(this.activeMove.Item.DisplayLabel, $"移动超时未生效（{this.activeMove.Description}），已安全跳过");
+            this.RecordSkipped(this.activeMove.Item.DisplayLabel, $"移动超时（{this.activeMove.Description}），已跳过");
             this.activeMove = null;
             this.nextMoveReadyAtUtc = now.AddSeconds(MoveCooldownSeconds);
             this.EnterState(ExecState.RetainerExecuteMove, now);
@@ -300,7 +300,7 @@ public sealed partial class RetainerOrganizationService
     private void TickRetainerSettleAndRefresh(DateTime now)
     {
         var visit = this.currentRoundVisits[this.currentVisitIndex];
-        this.CurrentStepDescription = $"正在刷新雇员仓库缓存：{visit.Retainer.Name}";
+        this.CurrentStepDescription = $"正在更新雇员库存：{visit.Retainer.Name}";
 
         if (!AutomationGuards.CanCloseAfterMutation(
                 this.inventory, visit.Retainer.RetainerId, visit.Retainer.Name,
@@ -340,7 +340,7 @@ public sealed partial class RetainerOrganizationService
         if (visit.Kind != VisitKind.SortOnly && this.isDepositPhase && this.hitBagSpaceReserve && this.HasPendingSourceRetainers() && this.depositedMovesThisRound > 0)
         {
             this.hitBagSpaceReserve = false;
-            this.AppendLog($"已完成一批目标归位（{this.depositedMovesThisRound} 次存入），自动继续拉取剩余错位材料……");
+            this.AppendLog($"本次已存入 {this.depositedMovesThisRound} 次，正在取出其余需要转存的材料……");
         }
 
         this.BeginNextRound(now);
@@ -370,7 +370,7 @@ public sealed partial class RetainerOrganizationService
         }
 
         this.activeMove = move;
-        this.CurrentStepDescription = $"正在搬运：{move.Description}";
+        this.CurrentStepDescription = $"正在移动：{move.Description}";
         this.navigation.LastActionAtUtc = now;
         this.EnterState(ExecState.RetainerWaitMoveVerified, now);
         return true;
@@ -409,7 +409,7 @@ public sealed partial class RetainerOrganizationService
             this.depositedMovesThisRound++;
         }
 
-        this.AppendLog($"已归位：{move.Description}（实移 {actualMoved}）");
+        this.AppendLog($"已移动：{move.Description}（实际移动 {actualMoved} 个）");
         this.activeMove = null;
         return true;
     }

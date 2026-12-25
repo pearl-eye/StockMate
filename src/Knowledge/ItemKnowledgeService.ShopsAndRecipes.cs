@@ -459,7 +459,7 @@ public sealed partial class ItemKnowledgeService
 
                 var buyPrice = this.GetItemBuyPrice(itemId);
                 var label = buyPrice > 0
-                    ? $"{shopName}（{buyPrice.ToString("N0", CultureInfo.InvariantCulture)} Gil）"
+                    ? $"{shopName}（{buyPrice.ToString("N0", CultureInfo.InvariantCulture)} 金币）"
                     : shopName;
 
                 GetCollector(collectors, itemId).AddGilShop(label, hasGate);
@@ -493,7 +493,7 @@ public sealed partial class ItemKnowledgeService
 
             var rawShopName = shop.Name.ExtractText().Trim();
             var shopName = isFateShop
-                ? string.IsNullOrEmpty(rawShopName) ? "双色宝石商店" : $"双色宝石商店·{rawShopName}"
+                ? string.IsNullOrEmpty(rawShopName) ? "双色宝石商店" : $"双色宝石商店 · {rawShopName}"
                 : graph.SpecialShopNameOverrides.TryGetValue(shop.RowId, out var overrideName)
                     ? overrideName
                     : string.IsNullOrEmpty(rawShopName) ? "特殊货币商店" : rawShopName;
@@ -537,9 +537,9 @@ public sealed partial class ItemKnowledgeService
                 var costText = string.Join(
                     " + ",
                     validCosts.Select(c => c.IsKnownGil
-                        ? $"{c.Count.ToString("N0", CultureInfo.InvariantCulture)} Gil"
+                        ? $"{c.Count.ToString("N0", CultureInfo.InvariantCulture)} 金币"
                         : c.ResolvedItemId <= 10
-                            ? $"{c.Count.ToString("N0", CultureInfo.InvariantCulture)}×特殊货币"
+                            ? $"{c.Count.ToString("N0", CultureInfo.InvariantCulture)} 枚特殊货币"
                             : $"{c.Count.ToString("N0", CultureInfo.InvariantCulture)}×{this.GetItemDisplayName(c.ResolvedItemId)}"));
 
                 foreach (var recv in listing.ReceiveItems)
@@ -583,7 +583,7 @@ public sealed partial class ItemKnowledgeService
                 }
 
                 var hasGate = entry.RequiredGrandCompanyRank.RowId != 0;
-                var label = $"军队补给（{entry.CostGCSeals.ToString("N0", CultureInfo.InvariantCulture)} 军票）";
+                var label = $"军票兑换（{entry.CostGCSeals.ToString("N0", CultureInfo.InvariantCulture)} 军票）";
                 GetCollector(collectors, itemId).AddSpecialCurrency(label, hasGate);
             }
         }

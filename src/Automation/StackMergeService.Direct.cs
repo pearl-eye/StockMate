@@ -42,18 +42,18 @@ public sealed partial class StackMergeService
         this.useSaddleBagFlow = false;
         if (this.bellInteract == null || !this.isAutoBellEnabled() || this.bellInteract.IsPending)
         {
-            this.CompleteTask("未能自动打开传唤铃，物品已保留在背包，请手动汇入目标雇员。");
+            this.CompleteTask("自动打开传唤铃失败。物品留在背包中，请手动存入指定的雇员仓库。");
             return;
         }
 
         if (!this.bellInteract.TryStartAutoOpen(out var reason, allowWhenAutomationRunning: true))
         {
-            this.CompleteTask($"无法自动打开传唤铃。{reason}物品已保留在背包，请手动汇入目标雇员。");
+            this.CompleteTask($"自动打开传唤铃失败。{reason}物品留在背包中，请手动存入指定的雇员仓库。");
             return;
         }
 
         this.startedBellInteract = true;
-        this.CurrentStepDescription = "正在重新打开传唤铃，准备汇入目标雇员……";
+        this.CurrentStepDescription = "正在重新打开传唤铃，准备将物品存入雇员仓库……";
         this.EnterState(ExecState.OpeningBellFromSaddleBag, now);
     }
 
@@ -61,7 +61,7 @@ public sealed partial class StackMergeService
     {
         if ((now - this.stateEnteredAtUtc).TotalSeconds >= 15)
         {
-            this.CompleteTask("自动打开传唤铃超时，物品已保留在背包，请手动汇入目标雇员。");
+            this.CompleteTask("自动打开传唤铃超时。物品留在背包中，请手动存入指定的雇员仓库。");
             return;
         }
 
@@ -73,7 +73,7 @@ public sealed partial class StackMergeService
         this.startedBellInteract = false;
         if (!this.navigation.IsBellInterfaceAvailable())
         {
-            this.CompleteTask("未能重新打开传唤铃，物品已保留在背包，请手动汇入目标雇员。");
+            this.CompleteTask("重新打开传唤铃失败。物品留在背包中，请手动存入指定的雇员仓库。");
             return;
         }
 
@@ -114,7 +114,7 @@ public sealed partial class StackMergeService
     {
         if (this.clientState.TerritoryType != this.startZone || this.playerState.ContentId != this.startContentId)
         {
-            this.Finish(StackMergeStatus.Aborted, "切换陆行鸟鞍囊时角色或场景改变。", printChat: true);
+            this.Finish(StackMergeStatus.Aborted, "角色或场景已切换，物品合并已停止。", printChat: true);
             return;
         }
 
@@ -180,7 +180,7 @@ public sealed partial class StackMergeService
             case SaddleBagGateAction.HideSaddleBag:
                 if (!(gate.IsOpenTarget ? RetainerAddonHelper.TryShowSaddleBag() : RetainerAddonHelper.TryHideSaddleBag()))
                 {
-                    this.Finish(StackMergeStatus.Aborted, "无法取得陆行鸟鞍囊界面，请稍后重试。", printChat: true);
+                    this.Finish(StackMergeStatus.Aborted, gate.IsOpenTarget ? "无法打开陆行鸟鞍囊，请稍后重试。" : "无法关闭陆行鸟鞍囊，请手动关闭后重试。", printChat: true);
                 }
 
                 this.navigation.LastActionAtUtc = now;
@@ -255,7 +255,7 @@ public sealed partial class StackMergeService
             {
                 foreach (var saddleScope in new[] { InventoryScope.SaddleBag, InventoryScope.PremiumSaddleBag })
                 {
-                    var scopeTitle = saddleScope == InventoryScope.SaddleBag ? "陆行鸟包" : "高级陆行鸟包";
+                    var scopeTitle = saddleScope == InventoryScope.SaddleBag ? "陆行鸟鞍囊" : "高级陆行鸟鞍囊";
                     var involved = item.Request.Target.Scope == saddleScope
                         || item.Request.KnownLocations.Any(l => l.Scope == saddleScope);
                     if (!involved)
@@ -289,7 +289,7 @@ public sealed partial class StackMergeService
 
                         if (hqNeedSpace)
                         {
-                            this.RecordSkipped(item.DisplayLabel, $"背包空位不足（已保留 {BagEmptySlotReserve} 格安全余量），未能从{scopeTitle}取出待降质 HQ");
+                            this.RecordSkipped(item.DisplayLabel, $"背包需要保留 {BagEmptySlotReserve} 格空位，待降低品质的物品仍在{scopeTitle}中");
                         }
                     }
 
@@ -323,7 +323,7 @@ public sealed partial class StackMergeService
 
                         if (needSpace)
                         {
-                            this.RecordSkipped(item.DisplayLabel, $"{scopeTitle}空间不足，背包中的零散件已安全保留");
+                            this.RecordSkipped(item.DisplayLabel, $"{scopeTitle}空间不足，剩余物品留在背包中");
                         }
                     }
                     else if (item.Request.Target.Scope != saddleScope)
@@ -351,7 +351,7 @@ public sealed partial class StackMergeService
 
                         if (needSpace)
                         {
-                            this.RecordSkipped(item.DisplayLabel, $"背包空位不足（已保留 {BagEmptySlotReserve} 格安全余量），未能从{scopeTitle}继续取出");
+                            this.RecordSkipped(item.DisplayLabel, $"背包需要保留 {BagEmptySlotReserve} 格空位，剩余物品仍在{scopeTitle}中");
                         }
                     }
                 }
@@ -373,11 +373,11 @@ public sealed partial class StackMergeService
             }
 
             var extraHint = this.useSaddleBagFlow && this.items.Any(static i => i.PendingDepositQuantity > 0)
-                ? "背包中仍有待存物品，请在传唤铃处核对并汇入目标雇员。"
+                ? "背包中还有待存入的物品，请打开传唤铃，核对后存入指定的雇员仓库。"
                 : string.Empty;
             if (this.HasPendingSourceRetainers())
             {
-                extraHint += "背包空位不足，请清理后继续取回剩余雇员物品。";
+                extraHint += "请腾出背包空间后继续从雇员仓库取回物品。";
             }
             this.CompleteTask(extraHint);
             return;
@@ -404,7 +404,7 @@ public sealed partial class StackMergeService
         if (timedOut)
         {
             this.activeMove.Item.TimedOutInCurrentStep = true;
-            this.RecordSkipped(this.activeMove.Item.DisplayLabel, $"本地移动超时未生效（{this.activeMove.Description}），已跳过");
+            this.RecordSkipped(this.activeMove.Item.DisplayLabel, $"移动超时（{this.activeMove.Description}），已跳过");
             this.activeMove = null;
             this.nextMoveReadyAtUtc = now.AddSeconds(MoveCooldownSeconds);
             this.EnterState(ExecState.DirectExecuteMove, now);
@@ -445,7 +445,7 @@ public sealed partial class StackMergeService
             return false;
         }
 
-        var desc = $"降低品质 {item.Request.ItemName}[HQ→NQ]（背包页{target.Page}×{target.Quantity}）";
+        var desc = $"降低 {item.Request.ItemName} 的品质（高品质变为普通品质，背包第 {target.Page} 页，共 {target.Quantity} 个）";
         this.CurrentStepDescription = $"正在{desc}";
         this.activeLowerQuality = new ActiveLowerQualityContext
         {
@@ -505,7 +505,7 @@ public sealed partial class StackMergeService
             {
                 this.LoweredStacksCount++;
                 this.freedBagSlotThisPass |= !isDirectState && emptiedIntoNq;
-                this.AppendLog($"已降质：{ctx.Description}");
+                this.AppendLog($"已完成操作：{ctx.Description}");
                 this.activeLowerQuality = null;
                 this.nextMoveReadyAtUtc = now.AddSeconds(MoveCooldownSeconds);
                 this.EnterState(resumeState, now);
@@ -516,7 +516,7 @@ public sealed partial class StackMergeService
         if ((now - this.stateEnteredAtUtc).TotalSeconds >= MoveVerifyTimeoutSeconds)
         {
             ctx.Item.TimedOutInCurrentStep = true;
-            this.RecordSkipped(ctx.Item.DisplayLabel, $"降低品质超时未生效（{ctx.Description}），物品安全保留在背包");
+            this.RecordSkipped(ctx.Item.DisplayLabel, $"降低品质超时，物品仍在背包中（{ctx.Description}）");
             this.activeLowerQuality = null;
             this.nextMoveReadyAtUtc = now.AddSeconds(MoveCooldownSeconds);
             this.EnterState(resumeState, now);

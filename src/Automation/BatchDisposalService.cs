@@ -164,7 +164,7 @@ public sealed partial class BatchDisposalService : IDisposable
 
     public string CurrentStepDescription { get; private set; } = "空闲";
 
-    public string LastSummaryMessage { get; private set; } = "尚未执行过npc商店售卖或丢弃任务。";
+    public string LastSummaryMessage { get; private set; } = "暂无npc商店售卖或丢弃记录。";
 
     public IReadOnlyList<string> RecentLogs => this.taskLog.RecentLogs;
 
@@ -185,7 +185,7 @@ public sealed partial class BatchDisposalService : IDisposable
 
         if (action == BatchDisposalAction.SellToNpcForGil && scope != InventoryScope.Retainer)
         {
-            reason = "当前仅支持在【雇员库存】通过雇员直接卖店换金币。";
+            reason = "请在【雇员库存】中选择物品进行npc商店售卖。";
             return false;
         }
 
@@ -193,7 +193,7 @@ public sealed partial class BatchDisposalService : IDisposable
         {
             if (!this.navigation.IsBellInterfaceAvailable())
             {
-                reason = "请先与传唤铃交互打开雇员列表（RetainerList）或停留在雇员界面后再执行。";
+                reason = "请打开传唤铃，停留在雇员列表或雇员界面。";
                 return false;
             }
         }
@@ -201,7 +201,7 @@ public sealed partial class BatchDisposalService : IDisposable
         {
             if (!RetainerAddonHelper.IsAnySaddleBagOpen(this.gameGui))
             {
-                reason = "请先在游戏内打开陆行鸟鞍囊窗口后再执行丢弃。";
+                reason = "请打开陆行鸟鞍囊后再丢弃物品。";
                 return false;
             }
         }
@@ -223,7 +223,7 @@ public sealed partial class BatchDisposalService : IDisposable
 
         if (requests.Count == 0)
         {
-            message = "未勾选任何待处理槽位。";
+            message = "请勾选要处理的物品。";
             return false;
         }
 
@@ -245,28 +245,28 @@ public sealed partial class BatchDisposalService : IDisposable
             if (req.Scope != scope || !RetainerAddonHelper.TryMapInventoryType(req.Scope, req.Page, out var invType))
             {
                 preSkipped++;
-                this.RecordSkipped($"{req.ItemName}[{(req.IsHq ? "HQ" : "NQ")}]", "容器页码无效");
+                this.RecordSkipped($"{req.ItemName}[{(req.IsHq ? "HQ" : "NQ")}]", "物品所在的页码有误");
                 continue;
             }
 
             if (this.isItemProtected(req.ItemId))
             {
                 preSkipped++;
-                this.RecordSkipped($"{req.ItemName}[{(req.IsHq ? "HQ" : "NQ")}]", "已加入个人永久保护名单，自动跳过");
+                this.RecordSkipped($"{req.ItemName}[{(req.IsHq ? "HQ" : "NQ")}]", "物品已开启永久保护");
                 continue;
             }
 
             if (action == BatchDisposalAction.SellToNpcForGil && req.NpcSellPrice == 0)
             {
                 preSkipped++;
-                this.RecordSkipped($"{req.ItemName}[{(req.IsHq ? "HQ" : "NQ")}]", "不可卖店（NPC 回收价为 0）");
+                this.RecordSkipped($"{req.ItemName}[{(req.IsHq ? "HQ" : "NQ")}]", "npc商店售卖价格为 0 金币");
                 continue;
             }
 
             if (action == BatchDisposalAction.Discard && req.IsIndisposable)
             {
                 preSkipped++;
-                this.RecordSkipped($"{req.ItemName}[{(req.IsHq ? "HQ" : "NQ")}]", "不可丢弃物品");
+                this.RecordSkipped($"{req.ItemName}[{(req.IsHq ? "HQ" : "NQ")}]", "该物品无法丢弃");
                 continue;
             }
 
@@ -290,7 +290,7 @@ public sealed partial class BatchDisposalService : IDisposable
                     preSkipped++;
                     this.RecordSkipped(
                         $"{req.RetainerName} · {req.ItemName}[{(req.IsHq ? "HQ" : "NQ")}]",
-                        "所属雇员当前不可用或未在列表中找到");
+                        "无法在雇员列表中选择该雇员");
                     continue;
                 }
 
@@ -331,7 +331,7 @@ public sealed partial class BatchDisposalService : IDisposable
             var actionableCount = this.retainerGroups.Sum(static g => g.Slots.Count);
             if (actionableCount == 0)
             {
-                message = "所选条目中没有可执行的雇员仓库物品（已全部跳过，例如不可卖店或雇员不可用）。";
+                message = "所选雇员仓库物品已全部跳过，请查看跳过原因。";
                 return false;
             }
 
@@ -346,7 +346,7 @@ public sealed partial class BatchDisposalService : IDisposable
 
             this.AppendLog(
                 $"开始【{this.ActionDisplayName}】：待处理 {actionableCount} 格（涉及 {this.retainerGroups.Count} 名雇员）"
-                + (preSkipped > 0 ? $"，预先自动跳过 {preSkipped} 格" : string.Empty)
+                + (preSkipped > 0 ? $"，已跳过 {preSkipped} 格" : string.Empty)
                 + "。");
             this.log.Information(
                 $"[StockMate] 启动雇员批量处置（{this.ActionDisplayName}）：{actionableCount} 格，{this.retainerGroups.Count} 名雇员。");
@@ -374,7 +374,7 @@ public sealed partial class BatchDisposalService : IDisposable
 
             if (this.directSlots.Count == 0)
             {
-                message = "所选条目均不可丢弃，未启动任务。";
+                message = "所选物品均无法丢弃。";
                 return false;
             }
 
@@ -386,8 +386,8 @@ public sealed partial class BatchDisposalService : IDisposable
             this.EnterState(ExecState.DirectDiscardSlot, now);
 
             this.AppendLog(
-                $"开始【{this.ActionDisplayName}】：容器 {scope}，待丢弃 {this.directSlots.Count} 格"
-                + (preSkipped > 0 ? $"，预先自动跳过 {preSkipped} 格" : string.Empty)
+                $"开始【{this.ActionDisplayName}】，{(scope == InventoryScope.SaddleBag ? "陆行鸟鞍囊" : scope == InventoryScope.PremiumSaddleBag ? "高级陆行鸟鞍囊" : "背包")}中待丢弃 {this.directSlots.Count} 格"
+                + (preSkipped > 0 ? $"，已跳过 {preSkipped} 格" : string.Empty)
                 + "。");
             this.log.Information($"[StockMate] 启动容器批量丢弃（{scope}）：{this.directSlots.Count} 格。");
             message = $"已启动批量丢弃任务（待处理 {this.directSlots.Count} 格）。";
@@ -395,7 +395,7 @@ public sealed partial class BatchDisposalService : IDisposable
         }
     }
 
-    public void Stop(string reason = "已手动停止当前批量处置任务。")
+    public void Stop(string reason = "已手动停止批量处理物品。")
     {
         if (!this.IsRunning)
         {
@@ -466,7 +466,7 @@ public sealed partial class BatchDisposalService : IDisposable
         catch (Exception ex)
         {
             this.log.Error(ex, "[StockMate] 批量处置状态机发生异常。");
-            this.Finish(BatchDisposalStatus.Aborted, $"批量处置发生异常已安全中止：{ex.Message}", printChat: true);
+            this.Finish(BatchDisposalStatus.Aborted, "处理物品时出错，任务已停止。请核对库存。", printChat: true);
         }
     }
 
@@ -493,7 +493,7 @@ public sealed partial class BatchDisposalService : IDisposable
             RetainerAddonHelper.TryCloseAddon(this.gameGui, RetainerAddonHelper.RetainerSellAddon);
             this.Finish(
                 BatchDisposalStatus.Aborted,
-                "安全拦截：检测到市场上架窗口（RetainerSell）被打开，已立即关闭并中止任务，防止误挂市场板！",
+                "出现市场上架窗口，npc商店售卖已停止。",
                 printChat: true);
             return true;
         }
@@ -502,7 +502,7 @@ public sealed partial class BatchDisposalService : IDisposable
         {
             if (!RetainerAddonHelper.IsAnySaddleBagOpen(this.gameGui))
             {
-                this.Finish(BatchDisposalStatus.Aborted, "检测到陆行鸟鞍囊窗口已关闭，批量丢弃已自动中止。", printChat: true);
+                this.Finish(BatchDisposalStatus.Aborted, "陆行鸟鞍囊已关闭，批量丢弃已停止。", printChat: true);
                 return true;
             }
         }
@@ -518,7 +518,7 @@ public sealed partial class BatchDisposalService : IDisposable
             var detail = string.IsNullOrWhiteSpace(prompt) ? string.Empty : $"（{prompt}）";
             this.Finish(
                 BatchDisposalStatus.Aborted,
-                $"检测到未预期的确认弹窗（SelectYesno）{detail}，为防止误操作已自动中止。",
+                $"出现其他确认窗口{detail}，任务已停止。请检查窗口内容。",
                 printChat: true);
             return true;
         }
@@ -529,7 +529,7 @@ public sealed partial class BatchDisposalService : IDisposable
     private void CompleteDirectTask()
     {
         this.inventory.RequestImmediateRefresh();
-        var summary = $"【{this.ActionDisplayName}】完成：成功 {this.CompletedSlots} 格"
+        var summary = $"【{this.ActionDisplayName}】完成，已处理 {this.CompletedSlots} 格"
             + (this.SkippedSlots > 0 ? $"，自动跳过 {this.SkippedSlots} 格" : string.Empty)
             + "。";
         this.Finish(BatchDisposalStatus.Completed, summary, printChat: true);
@@ -539,9 +539,9 @@ public sealed partial class BatchDisposalService : IDisposable
     {
         this.inventory.FlushSaveNow();
         var gilPart = this.activeAction == BatchDisposalAction.SellToNpcForGil
-            ? $"，按基础回收价预计获得约 {this.EstimatedGilGained.ToString("N0", CultureInfo.InvariantCulture)} Gil"
+            ? $"，预计获得 {this.EstimatedGilGained.ToString("N0", CultureInfo.InvariantCulture)} 金币"
             : string.Empty;
-        var summary = $"【{this.ActionDisplayName}】完成：成功 {this.CompletedSlots} 格{gilPart}"
+        var summary = $"【{this.ActionDisplayName}】完成，已处理 {this.CompletedSlots} 格{gilPart}"
             + (this.SkippedSlots > 0 ? $"，自动跳过 {this.SkippedSlots} 格（可在功能页查看明细）" : string.Empty)
             + "。";
         this.Finish(BatchDisposalStatus.Completed, summary, printChat: true);
@@ -556,7 +556,7 @@ public sealed partial class BatchDisposalService : IDisposable
         {
             BatchDisposalStatus.Completed => "已完成",
             BatchDisposalStatus.Stopped => "已手动停止",
-            BatchDisposalStatus.Aborted => "已安全中止",
+            BatchDisposalStatus.Aborted => "已中止",
             _ => "空闲",
         };
         this.LastSummaryMessage = summary;

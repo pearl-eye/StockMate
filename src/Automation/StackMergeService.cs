@@ -154,15 +154,15 @@ public sealed partial class StackMergeService : IDisposable
 
     public string CurrentStepDescription { get; private set; } = "空闲";
 
-    public string LastSummaryMessage { get; private set; } = "尚未执行过分散堆叠合并任务。";
+    public string LastSummaryMessage { get; private set; } = "暂无合并物品的记录。";
 
     public IReadOnlyList<string> RecentLogs => this.taskLog.RecentLogs;
 
     public IReadOnlyList<string> SkippedDetails => this.taskLog.SkippedDetails;
 
     public string ModeDisplayName => this.activeMode == StackMergeMode.FullConsolidate
-        ? "自动合并汇入"
-        : "仅取回至背包";
+        ? "自动合并并存入指定位置"
+        : "仅将物品取回背包";
 
     public unsafe int GetLivePlayerBagEmptySlots()
     {
@@ -182,7 +182,7 @@ public sealed partial class StackMergeService : IDisposable
 
         if (requests.Count == 0)
         {
-            reason = "请先勾选至少一条可合并的分散堆叠或同容器碎格项。";
+            reason = "请至少勾选一种可以合并的物品。";
             return false;
         }
 
@@ -199,13 +199,13 @@ public sealed partial class StackMergeService : IDisposable
                 return true;
             }
 
-            reason = "所选条目涉及雇员仓库，请先与传唤铃交互打开雇员列表（RetainerList）或停留在雇员界面后再执行。";
+            reason = "所选物品涉及雇员仓库。请打开传唤铃，停留在雇员列表或雇员界面。";
             return false;
         }
 
         if (!needsRetainers && hasSaddleBag && !atSaddleBag && !this.isAutoSaddleBagEnabled())
         {
-            reason = "所选条目涉及陆行鸟包，请先在游戏内打开陆行鸟鞍囊窗口后再执行。";
+            reason = "请打开陆行鸟鞍囊后再合并其中的物品。";
             return false;
         }
 
@@ -266,7 +266,7 @@ public sealed partial class StackMergeService : IDisposable
 
             if (req.LowerQualityToNq && this.isItemProtected(req.ItemId))
             {
-                this.RecordSkipped($"{req.ItemName}[NQ+HQ]", "已加入永久保护白名单，严格禁止降低品质，已自动跳过");
+                this.RecordSkipped($"{req.ItemName}[NQ+HQ]", "物品已开启永久保护，无法降低品质");
                 continue;
             }
 
@@ -301,7 +301,7 @@ public sealed partial class StackMergeService : IDisposable
                 if (!this.liveRetainerMap.TryGetValue(loc.RetainerKey, out var liveSource) || !liveSource.IsAvailable)
                 {
                     var tag = req.LowerQualityToNq ? "NQ+HQ" : (req.IsHq ? "HQ" : "NQ");
-                    this.RecordSkipped($"{req.ItemName}[{tag}]", $"源雇员“{loc.BaseLocationName}”当前不可用，已跳过该雇员");
+                    this.RecordSkipped($"{req.ItemName}[{tag}]", $"当前无法从雇员“{loc.BaseLocationName}”的仓库取出物品");
                     continue;
                 }
 
@@ -313,7 +313,7 @@ public sealed partial class StackMergeService : IDisposable
                 var tag = req.LowerQualityToNq ? "NQ+HQ" : (req.IsHq ? "HQ" : "NQ");
                 this.RecordSkipped(
                     $"{req.ItemName}[{tag}]",
-                    "该项另有部分位于陆行鸟包，传唤铃与陆行鸟鞍囊无法同时打开，已先处理雇员与背包部分");
+                    "使用传唤铃时无法打开陆行鸟鞍囊，当前只处理雇员仓库和背包中的物品");
             }
 
             if (this.useBellFlow
@@ -322,7 +322,7 @@ public sealed partial class StackMergeService : IDisposable
                 && (!this.liveRetainerMap.TryGetValue(req.Target.RetainerKey, out var liveTarget) || !liveTarget.IsAvailable))
             {
                 var tag = req.LowerQualityToNq ? "NQ+HQ" : (req.IsHq ? "HQ" : "NQ");
-                this.RecordSkipped($"{req.ItemName}[{tag}]", $"目标雇员“{req.Target.DisplayName}”当前不可用，已跳过");
+                this.RecordSkipped($"{req.ItemName}[{tag}]", $"当前无法将物品存入雇员“{req.Target.DisplayName}”的仓库");
                 continue;
             }
 
@@ -379,7 +379,7 @@ public sealed partial class StackMergeService : IDisposable
 
         if (plannedItems.Count == 0)
         {
-            message = "所选条目中没有当前可执行的合并项（请查看跳过明细）。";
+            message = "所选物品当前都无法合并，请查看跳过原因。";
             return false;
         }
 
@@ -412,14 +412,14 @@ public sealed partial class StackMergeService : IDisposable
         this.inventory.SuspendPassiveRetainerScan = this.useBellFlow;
 
         this.AppendLog(
-            $"开始堆叠合并（{this.ModeDisplayName}）：共 {this.TotalPlannedItems} 项，预计最多省 {this.EstimatedSaveableSlots} 格。");
+            $"开始合并物品（{this.ModeDisplayName}），共 {this.TotalPlannedItems} 项，预计最多节省 {this.EstimatedSaveableSlots} 格。");
         if (this.useSaddleBagFlow && !atSaddleBag)
         {
             this.BeginSaddleBagPhase(now);
         }
         else
         {
-            this.CurrentStepDescription = "准备执行本地容器原地合并……";
+            this.CurrentStepDescription = "准备合并背包或陆行鸟鞍囊中的物品……";
             this.EnterState(ExecState.DirectExecuteMove, now);
         }
         message = string.Empty;
@@ -435,7 +435,7 @@ public sealed partial class StackMergeService : IDisposable
 
         this.Finish(
             StackMergeStatus.Stopped,
-            $"已手动停止堆叠合并（已完成 {this.CompletedMoves} 次移动，实际腾出 {this.ActualSlotsSaved} 格）。",
+            $"已手动停止合并物品，已移动 {this.CompletedMoves} 次，节省 {this.ActualSlotsSaved} 格。",
             printChat: true);
     }
 
@@ -526,7 +526,7 @@ public sealed partial class StackMergeService : IDisposable
             && this.state is (ExecState.DirectExecuteMove or ExecState.DirectWaitMoveVerified or ExecState.DirectWaitLowerQuality)
             && !RetainerAddonHelper.IsAnySaddleBagOpen(this.gameGui))
         {
-            this.Finish(StackMergeStatus.Aborted, "检测到陆行鸟鞍囊窗口已关闭，已自动中止堆叠合并。", printChat: true);
+            this.Finish(StackMergeStatus.Aborted, "陆行鸟鞍囊已关闭，物品合并已停止。", printChat: true);
             return false;
         }
 
@@ -574,13 +574,13 @@ public sealed partial class StackMergeService : IDisposable
             {
                 this.Finish(
                     StackMergeStatus.Completed,
-                    $"已完成 {this.CompletedMoves} 次移动并实际腾出 {this.ActualSlotsSaved} 格；背包空位达到安全余量且暂无可释放暂存项，请先清理背包空位后再次执行剩余项。",
+                    $"已移动 {this.CompletedMoves} 次，节省 {this.ActualSlotsSaved} 格。背包空位不足，请腾出空间后继续合并。",
                     printChat: true);
                 return;
             }
 
             var pendingHint = this.retriedBellAfterSaddleBag && this.items.Any(static i => i.PendingDepositQuantity > 0)
-                ? "仍有物品留在背包，请检查目标雇员是否可用及仓库空位。"
+                ? "背包中还有待存入的物品，请检查雇员是否可用、仓库是否有空位。"
                 : string.Empty;
             this.CompleteTask(pendingHint);
             return;
@@ -617,8 +617,8 @@ public sealed partial class StackMergeService : IDisposable
         }
 
         var bagHint = this.hitBagSpaceReserve && this.HasPendingSourceRetainers()
-            ? "（因背包空位已达安全余量，仅取出部分零散堆叠；存入目标雇员后可再次继续）"
-            : "（已全部取回并合并到玩家背包，可在传唤铃打开目标雇员核对放入）";
+            ? "背包空位不足，仅取回部分物品。请将物品存入指定的雇员仓库后继续。"
+            : "物品已全部取回并在背包中合并。请打开传唤铃，核对物品后存入指定的雇员仓库。";
         this.CompleteTask(bagHint);
     }
 
@@ -700,10 +700,10 @@ public sealed partial class StackMergeService : IDisposable
 
     private void CompleteTask(string extraHint)
     {
-        var lowerPart = this.LoweredStacksCount > 0 ? $"已降低品质 {this.LoweredStacksCount} 组，" : string.Empty;
+        var lowerPart = this.LoweredStacksCount > 0 ? $"已将 {this.LoweredStacksCount} 组物品降低品质，" : string.Empty;
         var summary = (this.CompletedMoves > 0 || this.LoweredStacksCount > 0)
-            ? $"堆叠合并完成（{this.ModeDisplayName}）：{lowerPart}共执行 {this.CompletedMoves} 次移动，实际腾出 {this.ActualSlotsSaved} 格。{extraHint}"
-            : $"堆叠合并检查完成：所选条目当前无需移动或均已达最优堆叠。{extraHint}";
+            ? $"物品合并完成（{this.ModeDisplayName}），{lowerPart}已移动 {this.CompletedMoves} 次，节省 {this.ActualSlotsSaved} 格。{extraHint}"
+            : $"检查完成，本次移动了 0 件物品。{extraHint}";
         this.Finish(StackMergeStatus.Completed, summary.Trim(), printChat: true);
     }
 

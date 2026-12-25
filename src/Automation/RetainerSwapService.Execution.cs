@@ -90,7 +90,7 @@ public sealed partial class RetainerSwapService
                 }
                 else if (++this.noProgressVisits >= 2)
                 {
-                    this.Finish(RetainerSwapStatus.Aborted, "连续访问两名雇员均无法继续中转，已安全中止。");
+                    this.Finish(RetainerSwapStatus.Aborted, "两名雇员的仓库都无法继续转存物品，对换已停止。");
                     return;
                 }
 
@@ -134,7 +134,7 @@ public sealed partial class RetainerSwapService
 
         if (!live.CanExecute)
         {
-            this.Finish(RetainerSwapStatus.Aborted, $"实时仓库核对未通过：{live.BlockedReason}");
+            this.Finish(RetainerSwapStatus.Aborted, $"核对仓库后无法继续对换。{live.BlockedReason}");
             return false;
         }
 
@@ -151,7 +151,7 @@ public sealed partial class RetainerSwapService
 
         this.preflightComplete = true;
         this.pendingAtVisitStart = this.current.PendingSource.Count;
-        this.AppendLog($"实时仓库核对完成：{a.Target.Name} 可搬运 {live.MovableSlotsA} 格，{b.Target.Name} 可搬运 {live.MovableSlotsB} 格。");
+        this.AppendLog($"仓库核对完成，{a.Target.Name} 有 {live.MovableSlotsA} 格物品可移动，{b.Target.Name} 有 {live.MovableSlotsB} 格物品可移动。");
         if (live.IsCommentOnlySwap)
         {
             this.EndVisit(now, complete: true);
@@ -192,7 +192,7 @@ public sealed partial class RetainerSwapService
                 + $"预期物品={expected.ItemId}×{expected.Quantity}（HQ={expected.IsHq}），实际物品={src.ItemId}×{src.Quantity}（HQ={src.IsHq}）；"
                 + $"目标第 {decision.Destination.Page} 页第 {decision.Destination.Slot + 1} 格，dstRead={dstRead}，dstEmpty={dstEmpty}，"
                 + $"目标物品={dst.ItemId}×{dst.Quantity}，inFinalized={inFinalized}。");
-            this.Finish(RetainerSwapStatus.Aborted, "检测到源槽位或目标槽位发生变化，已安全中止雇员整仓对换。");
+            this.Finish(RetainerSwapStatus.Aborted, "取出或存入位置的物品已发生变化，仓库对换已停止。");
             return;
         }
 
@@ -203,7 +203,7 @@ public sealed partial class RetainerSwapService
                 (InventoryType)decision.Source.ContainerKey, decision.Source.Slot,
                 (InventoryType)decision.Destination.ContainerKey, decision.Destination.Slot, out var returnCode))
         {
-            this.Finish(RetainerSwapStatus.Aborted, $"无法发起移动：{description}。");
+            this.Finish(RetainerSwapStatus.Aborted, $"无法移动物品：{description}。");
             return;
         }
 
@@ -216,7 +216,7 @@ public sealed partial class RetainerSwapService
 
         this.activeMove = new(decision, expected, description, returnCode) { PendingObserved = pendingNow };
         this.navigation.LastActionAtUtc = now;
-        this.EnterState(ExecState.RetainerWaitMoveVerified, now, $"正在核验：{description}");
+        this.EnterState(ExecState.RetainerWaitMoveVerified, now, $"正在确认移动结果：{description}");
     }
 
     private readonly record struct LiveSlotContents(uint ItemId, bool IsHq, int Quantity)
@@ -278,7 +278,7 @@ public sealed partial class RetainerSwapService
             this.current.EverMutated = true;
             this.current.KnownEmpty = RetainerAddonHelper.CountEmptySlotsInScope(InventoryScope.Retainer, out _);
             this.log.Debug($"[StockMate] 整仓对换核验完成：{move.Description}（{elapsed.TotalMilliseconds:F0}ms，rc={move.ReturnCode}，pendingSeen={move.PendingObserved}）。");
-            this.AppendLog($"已搬运：{move.Description}");
+            this.AppendLog($"已移动：{move.Description}");
         }
         else if (elapsed.TotalSeconds < MoveVerifyTimeoutSeconds)
         {
@@ -292,21 +292,21 @@ public sealed partial class RetainerSwapService
         else
         {
             var unchanged = read && src.Matches(move.Item) && dst.IsEmpty;
-            this.RecordSkipped($"{move.Description}，{(unchanged ? "存入超时，物品仍在玩家背包。" : "移动结果无法核实。")}");
+            this.RecordSkipped($"{move.Description}，{(unchanged ? "存入超时，物品仍在玩家背包。" : "请核对背包和仓库中的物品。")}");
             if (unchanged)
             {
                 this.activeMove = null;
             }
 
             this.Finish(this.stopRequested ? RetainerSwapStatus.Stopped : RetainerSwapStatus.Aborted,
-                unchanged ? "雇员整仓对换已停止。" : "移动结果无法核实，已停止雇员整仓对换。");
+                unchanged ? "雇员仓库对换已停止。" : "无法确认移动结果，已停止对换雇员仓库。");
             return;
         }
 
         this.activeMove = null;
         if (this.stopRequested)
         {
-            this.Finish(RetainerSwapStatus.Stopped, "已手动停止雇员整仓对换。");
+            this.Finish(RetainerSwapStatus.Stopped, "已手动停止对换雇员仓库。");
         }
         else
         {
@@ -351,7 +351,7 @@ public sealed partial class RetainerSwapService
             this.current.SortedAfterFinalMutation = true;
             if (!sent)
             {
-                var message = $"未能触发自动整理：{this.current.Target.Name}，已跳过并继续。";
+                var message = $"无法开始自动整理，已跳过 {this.current.Target.Name} 的仓库。";
                 this.log.Debug($"[StockMate] {message} {this.sortCommandSummary}");
                 this.AppendLog(message);
                 this.EnterRefresh(now);
@@ -362,7 +362,7 @@ public sealed partial class RetainerSwapService
             this.sortSentAtUtc = now;
             this.navigation.LastActionAtUtc = now;
             this.SortedRetainerCount++;
-            var started = $"已触发游戏自带整理：{this.current.Target.Name}。";
+            var started = $"已开始整理雇员 {this.current.Target.Name} 的仓库。";
             RetainerAddonHelper.TryGetActiveRetainerSorterProgress(out var startIdx, out var startPct);
             this.log.Debug($"[StockMate] {started} {this.sortCommandSummary}，sortIdx={startIdx}，pct={startPct}。");
             this.AppendLog(started);
@@ -383,7 +383,7 @@ public sealed partial class RetainerSwapService
 
     private void EnterRefresh(DateTime now)
     {
-        this.EnterState(ExecState.RetainerSettleAndRefresh, now, $"正在刷新雇员仓库缓存：{this.current.Target.Name}");
+        this.EnterState(ExecState.RetainerSettleAndRefresh, now, $"正在更新雇员库存：{this.current.Target.Name}");
     }
 
     private void TickRefresh(DateTime now)

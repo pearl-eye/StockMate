@@ -70,7 +70,7 @@ public sealed class BagContextMenuService : IDisposable
             catch (Exception ex)
             {
                 this.log.Error(ex, $"[StockMate] 背包菜单操作失败，物品 {itemId}");
-                this.plugin.PrintNotice("背包菜单操作失败，请查看 /xllog。");
+                this.plugin.PrintNotice("背包菜单操作失败，请重新打开菜单后重试。");
             }
         }
 
@@ -82,7 +82,7 @@ public sealed class BagContextMenuService : IDisposable
             OnClicked = click => Invoke(() =>
             {
                 var isProtected = this.plugin.ManualOverrides.IsProtected(itemId);
-                var label = isProtected ? "取消永久保护白名单" : "加入永久保护白名单";
+                var label = isProtected ? "取消永久保护" : "开启永久保护";
                 List<IMenuItem> choices =
                 [
                     new MenuItem
@@ -92,7 +92,7 @@ public sealed class BagContextMenuService : IDisposable
                         {
                             this.plugin.ManualOverrides.SetProtected(itemId, !isProtected);
                             this.plugin.SaveConfiguration();
-                            this.plugin.PrintNotice($"物品 {itemId} 已{label}。");
+                            this.plugin.PrintNotice($"已{label}（物品编号 {itemId}）。");
                         }),
                     },
                     new MenuItem
@@ -102,7 +102,7 @@ public sealed class BagContextMenuService : IDisposable
                     },
                     new MenuItem
                     {
-                        Name = "在 StockMate【背包】中定位",
+                        Name = "在 StockMate 的【背包】中查看此物品",
                         OnClicked = _ => Invoke(() => this.locateItemInBagView(itemId)),
                     },
                 ];

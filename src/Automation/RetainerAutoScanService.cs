@@ -105,7 +105,7 @@ public sealed class RetainerAutoScanService : IDisposable
 
     public string CurrentStepDescription { get; private set; } = "空闲";
 
-    public string LastSummaryMessage { get; private set; } = "尚未执行过自动全量扫描。";
+    public string LastSummaryMessage { get; private set; } = "暂无自动扫描雇员仓库的记录。";
 
     public IReadOnlyList<string> RecentLogs => this.taskLog.RecentLogs;
 
@@ -120,20 +120,20 @@ public sealed class RetainerAutoScanService : IDisposable
 
         if (!this.navigation.IsListReady())
         {
-            reason = "请先与传唤铃交互并停留在雇员列表（RetainerList）界面。";
+            reason = "请打开传唤铃并停留在雇员列表。";
             return false;
         }
 
         var targets = this.inventory.GetRetainerTargetsForAutoScan();
         if (targets.Count == 0)
         {
-            reason = "未读取到雇员列表，请重新打开传唤铃后再试。";
+            reason = "雇员列表加载失败，请重新打开传唤铃。";
             return false;
         }
 
         if (!targets.Any(static t => t.IsAvailable))
         {
-            reason = "当前没有可用的雇员可供扫描。";
+            reason = "当前没有可用的雇员。";
             return false;
         }
 
@@ -163,13 +163,13 @@ public sealed class RetainerAutoScanService : IDisposable
         this.inventory.SuspendPassiveRetainerScan = true;
 
         this.BeginScanNavigation(now, openWarehouse: false);
-        this.AppendLog($"开始全量扫描：共 {available.Count} 名可用雇员"
+        this.AppendLog($"开始扫描仓库，共有 {available.Count} 名可用雇员"
             + (unavailableCount > 0 ? $"（已自动跳过 {unavailableCount} 名不可用雇员）" : string.Empty)
             + "。");
-        this.CurrentStepDescription = $"准备打开第 1/{available.Count} 名雇员：{available[0].Name}";
+        this.CurrentStepDescription = $"准备召唤雇员（1/{available.Count}）：{available[0].Name}";
         this.log.Information($"[StockMate] 启动传唤铃全量自动扫描，共 {available.Count} 名可用雇员。");
 
-        message = $"已开始全量扫描 {available.Count} 名雇员。";
+        message = $"已开始扫描 {available.Count} 名雇员的仓库。";
         return true;
     }
 
@@ -227,7 +227,7 @@ public sealed class RetainerAutoScanService : IDisposable
         catch (Exception ex)
         {
             this.log.Error(ex, "[StockMate] 自动扫描雇员状态机发生异常。");
-            this.Finish(AutoScanStatus.Aborted, $"自动扫描发生异常已安全中止：{ex.Message}", printChat: true);
+            this.Finish(AutoScanStatus.Aborted, "读取雇员库存时出错，扫描已停止。请稍后重试。", printChat: true);
         }
     }
 
@@ -251,7 +251,7 @@ public sealed class RetainerAutoScanService : IDisposable
         {
             this.Finish(
                 AutoScanStatus.Aborted,
-                "检测到未预期的确认弹窗（SelectYesno），为避免误操作已自动中止扫描。",
+                "出现其他确认窗口，扫描已停止。请检查窗口内容。",
                 printChat: true);
             return true;
         }
@@ -264,7 +264,7 @@ public sealed class RetainerAutoScanService : IDisposable
         var target = this.queue[this.currentIndex];
         this.captureAfterWarehouseOpen = openWarehouse;
         this.navigation.BeginOpen(target.RetainerId, target.Name, target.SortOrder, target.IsAvailable,
-            openWarehouse, $"正在打开雇员 ({this.currentIndex + 1}/{this.queue.Count})", now);
+            openWarehouse, $"正在选择雇员 ({this.currentIndex + 1}/{this.queue.Count})", now);
         this.EnterState(ScanState.NavigatingToRetainer, now);
     }
 
@@ -280,7 +280,7 @@ public sealed class RetainerAutoScanService : IDisposable
         {
             var target = this.queue[this.currentIndex];
             this.SkippedCount++;
-            this.AppendLog($"跳过雇员 {target.Name}：在传唤铃列表中不可用或未找到匹配项。");
+            this.AppendLog($"已跳过雇员 {target.Name}，当前无法在列表中选择这名雇员。");
             this.AdvanceToNextRetainer(now);
         }
         else if (outcome == NavOpenOutcome.Failed)
@@ -309,7 +309,7 @@ public sealed class RetainerAutoScanService : IDisposable
                 out var usedFallback))
         {
             this.CompletedCount++;
-            var fallbackNote = usedFallback ? "（兜底读取）" : string.Empty;
+            var fallbackNote = usedFallback ? "（按当前库存统计）" : string.Empty;
             this.AppendLog($"已扫描雇员 {target.Name}：共 {capturedStacks} 格物品{fallbackNote}。");
             this.EnterState(ScanState.ClosingRetainer, now);
             return;
@@ -321,7 +321,7 @@ public sealed class RetainerAutoScanService : IDisposable
             return;
         }
 
-        this.AppendLog($"雇员 {target.Name} 仓库尚未就绪，自动打开仓库页进行兜底读取……");
+        this.AppendLog($"雇员 {target.Name} 的库存尚未加载完成，正在打开仓库重新扫描……");
         this.BeginScanNavigation(now, openWarehouse: true);
     }
 
@@ -329,7 +329,7 @@ public sealed class RetainerAutoScanService : IDisposable
     {
         var target = this.queue[this.currentIndex];
         var elapsed = (now - this.stateEnteredAtUtc).TotalSeconds;
-        this.CurrentStepDescription = $"兜底读取雇员仓库页 ({this.currentIndex + 1}/{this.queue.Count})：{target.Name}";
+        this.CurrentStepDescription = $"正在重新扫描仓库 ({this.currentIndex + 1}/{this.queue.Count})：{target.Name}";
 
         if (!this.navigation.IsWarehouseReady(target.RetainerId))
         {
@@ -345,7 +345,7 @@ public sealed class RetainerAutoScanService : IDisposable
                 out var usedFallback))
         {
             this.CompletedCount++;
-            var fallbackNote = usedFallback ? "（兜底容器读取）" : "（打开仓库后读取）";
+            var fallbackNote = usedFallback ? "（按当前库存统计）" : string.Empty;
             this.AppendLog($"已扫描雇员 {target.Name}：共 {capturedStacks} 格物品{fallbackNote}。");
             this.EnterState(ScanState.ClosingRetainer, now);
             return;
@@ -354,7 +354,7 @@ public sealed class RetainerAutoScanService : IDisposable
         if (elapsed >= 3.5d)
         {
             this.SkippedCount++;
-            this.AppendLog($"跳过雇员 {target.Name}：仓库页未能完成加载，保留原有缓存。");
+            this.AppendLog($"雇员 {target.Name} 的仓库加载超时，已跳过并保留上次的库存记录。");
             this.EnterState(ScanState.ClosingRetainer, now);
         }
     }
@@ -385,8 +385,8 @@ public sealed class RetainerAutoScanService : IDisposable
     {
         this.inventory.FlushSaveNow();
         var summary = this.SkippedCount > 0
-            ? $"全部雇员全量扫描完成：成功 {this.CompletedCount} 名，跳过 {this.SkippedCount} 名。"
-            : $"全部雇员全量扫描完成：成功刷新 {this.CompletedCount} 名雇员的 7 页仓库缓存。";
+            ? $"仓库扫描完成，已扫描 {this.CompletedCount} 名雇员，跳过 {this.SkippedCount} 名。"
+            : $"仓库扫描完成，已更新 {this.CompletedCount} 名雇员的库存记录。";
         this.Finish(AutoScanStatus.Completed, summary, printChat: true);
     }
 

@@ -105,17 +105,17 @@ public static class RetainerSwapPlanner
         if (finalA > RetainerTotalSlots || finalB > RetainerTotalSlots)
         {
             var (name, slots) = finalA > RetainerTotalSlots ? (nameA, finalA) : (nameB, finalB);
-            blocked = $"对换后雇员“{name}”需要 {slots} 格，超过仓库上限 {RetainerTotalSlots} 格。";
+            blocked = $"对换后，雇员“{name}”的物品需要占用 {slots} 格，仓库最多可用 {RetainerTotalSlots} 格。";
         }
         else if (movableA + movableB > 0 && bagUsable < (bothFull ? 2 : 1))
         {
             blocked = bothFull
-                ? "两名雇员均已满仓，玩家背包至少需要 3 个空位（其中 1 格保留）。"
-                : "玩家背包至少需要 2 个空位（其中 1 格保留）。";
+                ? "两名雇员的仓库都已满，请在背包中至少留出 3 格空位，其中 1 格需要保留。"
+                : "请在背包中至少留出 2 格空位，其中 1 格需要保留。";
         }
         else if (movableA + movableB == 0 && !swapComments)
         {
-            blocked = "两名雇员均无可置换物品，且未勾选对换备注。";
+            blocked = "两名雇员都没有可对换的物品。仅交换备注时，请勾选“对换备注”。";
         }
 
         return new RetainerSwapPlanPreview
@@ -175,7 +175,7 @@ public static class RetainerSwapPlanner
             }
 
             return new(SwapStepActionKind.Stuck, default, default,
-                "目标雇员已满且无法再腾出空位，已安全停止，剩余中转物品保留在玩家背包中。");
+                "雇员仓库已满，对换已停止。剩余物品留在背包中。");
         }
 
         if (myPendingSourceSlots.Count > 0 && firstBagEmptySlot.HasValue)
@@ -201,7 +201,7 @@ public static class RetainerSwapPlanner
 
         if (myPendingSourceSlots.Count > 0)
         {
-            return new(SwapStepActionKind.Stuck, default, default, "玩家背包可用空位不足以继续中转，已安全停止。");
+            return new(SwapStepActionKind.Stuck, default, default, "背包空位不足，对换已停止。请腾出背包空间后重试。");
         }
 
         return new(SwapStepActionKind.Complete, default, default);
@@ -225,13 +225,13 @@ public static class RetainerSwapPlanner
             if (playerHolds)
             {
                 conflicts.Add(new(side, name, item.ItemId, item.ItemName, item.Page, item.Slot,
-                    SwapConflictKind.PlayerAlsoHoldsUnique, $"玩家已在{location}持有此唯一物品。"));
+                    SwapConflictKind.PlayerAlsoHoldsUnique, $"你在{location}中已有这件物品，每人只能持有一件。"));
             }
 
             if (bothHold)
             {
                 conflicts.Add(new(side, name, item.ItemId, item.ItemName, item.Page, item.Slot,
-                    SwapConflictKind.BothRetainersHoldSameUnique, $"雇员“{otherName}”也持有此唯一物品。"));
+                    SwapConflictKind.BothRetainersHoldSameUnique, $"雇员“{otherName}”已有这件物品，每名雇员只能持有一件。"));
             }
 
             if (playerHolds || bothHold)

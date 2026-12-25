@@ -27,7 +27,7 @@ public sealed partial class BatchDisposalService
 
         if (this.isItemProtected(slotTask.ItemId))
         {
-            this.SkipCurrentDirectSlot("已加入个人永久保护名单，自动跳过");
+            this.SkipCurrentDirectSlot("物品已开启永久保护");
             return;
         }
 
@@ -40,13 +40,13 @@ public sealed partial class BatchDisposalService
                 out var isLoaded)
             || !isLoaded)
         {
-            this.SkipCurrentDirectSlot("容器未就绪，已跳过防止误操作");
+            this.SkipCurrentDirectSlot("物品列表尚未加载完成");
             return;
         }
 
         if (liveQty <= 0 || liveItemId != slotTask.ItemId || liveIsHq != slotTask.IsHq)
         {
-            this.SkipCurrentDirectSlot("槽位物品已变动或已为空，已跳过防止误操作");
+            this.SkipCurrentDirectSlot("原位置的物品已改变或移走");
             return;
         }
 
@@ -55,7 +55,7 @@ public sealed partial class BatchDisposalService
         this.activeSlotCleared = false;
         if (!RetainerAddonHelper.TryDiscardLiveSlot(slotTask.InventoryType, slotTask.Slot))
         {
-            this.SkipCurrentDirectSlot("调用丢弃接口失败");
+            this.SkipCurrentDirectSlot("丢弃物品失败");
             return;
         }
 
@@ -78,7 +78,7 @@ public sealed partial class BatchDisposalService
         if (this.IsLiveSlotConsumed(slotTask))
         {
             this.CompletedSlots++;
-            this.AppendLog($"已丢弃：{slotTask.ItemName}[{(slotTask.IsHq ? "HQ" : "NQ")}] ×{this.beforeSlotQuantity}（页 {slotTask.Page}）。");
+            this.AppendLog($"已丢弃：{slotTask.ItemName}[{(slotTask.IsHq ? "HQ" : "NQ")}] ×{this.beforeSlotQuantity}（第 {slotTask.Page} 页）。");
             this.currentSlotIndex++;
             this.nextSlotReadyAtUtc = now.AddSeconds(SlotCooldownSeconds);
             this.EnterState(ExecState.DirectDiscardSlot, now);
@@ -87,7 +87,7 @@ public sealed partial class BatchDisposalService
 
         if ((now - this.stateEnteredAtUtc).TotalSeconds >= SlotVerifyTimeoutSeconds)
         {
-            this.SkipCurrentDirectSlot("丢弃在限定时间内未生效，已跳过");
+            this.SkipCurrentDirectSlot("等待丢弃结果超时");
         }
     }
 
@@ -122,7 +122,7 @@ public sealed partial class BatchDisposalService
                 this.SkippedSlots++;
                 this.RecordSkipped(
                     $"{group.Name} · {skippedSlot.ItemName}[{(skippedSlot.IsHq ? "HQ" : "NQ")}]",
-                    "雇员在传唤铃列表中不可用");
+                    "当前无法选择该雇员");
             }
 
             this.currentGroupIndex++;
@@ -156,7 +156,7 @@ public sealed partial class BatchDisposalService
 
         if (this.inventory.ActiveRetainerId != group.RetainerId)
         {
-            this.Finish(BatchDisposalStatus.Aborted, "检测到当前打开的雇员已变更，已自动中止批量操作。", printChat: true);
+            this.Finish(BatchDisposalStatus.Aborted, "已切换雇员，任务已停止。", printChat: true);
             return;
         }
 
@@ -168,11 +168,11 @@ public sealed partial class BatchDisposalService
 
         var slotTask = group.Slots[this.currentSlotIndex];
         this.CurrentStepDescription =
-            $"{group.Name} · {(this.activeAction == BatchDisposalAction.SellToNpcForGil ? "卖店换金币" : "丢弃")} ({this.ProcessedSlots + 1}/{this.TotalPlannedSlots})：{slotTask.ItemName}[{(slotTask.IsHq ? "HQ" : "NQ")}]";
+            $"{group.Name} · {(this.activeAction == BatchDisposalAction.SellToNpcForGil ? "npc商店售卖" : "丢弃")} ({this.ProcessedSlots + 1}/{this.TotalPlannedSlots})：{slotTask.ItemName}[{(slotTask.IsHq ? "HQ" : "NQ")}]";
 
         if (this.isItemProtected(slotTask.ItemId))
         {
-            this.SkipCurrentRetainerSlot("已加入个人永久保护名单，自动跳过");
+            this.SkipCurrentRetainerSlot("物品已开启永久保护");
             return;
         }
 
@@ -186,13 +186,13 @@ public sealed partial class BatchDisposalService
                 out var isLoaded)
             || !isLoaded)
         {
-            this.SkipCurrentRetainerSlot("雇员仓库页未就绪，已跳过");
+            this.SkipCurrentRetainerSlot("雇员仓库尚未加载完成");
             return;
         }
 
         if (liveQty <= 0 || liveItemId != slotTask.ItemId || liveIsHq != slotTask.IsHq)
         {
-            this.SkipCurrentRetainerSlot("槽位物品已变动或已为空，已跳过防止误操作");
+            this.SkipCurrentRetainerSlot("原位置的物品已改变或移走");
             return;
         }
 
@@ -204,7 +204,7 @@ public sealed partial class BatchDisposalService
         {
             if (!RetainerAddonHelper.TryDiscardLiveSlot(slotTask.InventoryType, slotTask.Slot))
             {
-                this.SkipCurrentRetainerSlot("调用丢弃接口失败");
+                this.SkipCurrentRetainerSlot("丢弃物品失败");
                 return;
             }
 
@@ -244,7 +244,7 @@ public sealed partial class BatchDisposalService
         if ((now - this.stateEnteredAtUtc).TotalSeconds >= ContextMenuTimeoutSeconds)
         {
             RetainerAddonHelper.TryCloseAddon(this.gameGui, RetainerAddonHelper.ContextMenuAddon);
-            this.SkipCurrentRetainerSlot("等待右键菜单超时，已跳过");
+            this.SkipCurrentRetainerSlot("等待右键菜单超时");
             return;
         }
 
@@ -256,7 +256,7 @@ public sealed partial class BatchDisposalService
         if (!RetainerAddonHelper.TrySelectNpcSellInContextMenu(contextMenu, out var matchedText, out var diagnostic))
         {
             RetainerAddonHelper.TryCloseAddon(this.gameGui, RetainerAddonHelper.ContextMenuAddon);
-            this.SkipCurrentRetainerSlot(diagnostic);
+            this.SkipCurrentRetainerSlot("无法通过右键菜单进行npc商店售卖");
             return;
         }
 
@@ -291,7 +291,7 @@ public sealed partial class BatchDisposalService
                 var gained = (long)this.beforeSlotQuantity * slotTask.NpcSellPrice;
                 this.EstimatedGilGained += gained;
                 this.AppendLog(
-                    $"已卖店换金币：{group.Name} · {slotTask.ItemName}[{(slotTask.IsHq ? "HQ" : "NQ")}] ×{this.beforeSlotQuantity}（约 {gained.ToString("N0", CultureInfo.InvariantCulture)} Gil）。");
+                    $"npc商店售卖成功：{group.Name} · {slotTask.ItemName}[{(slotTask.IsHq ? "HQ" : "NQ")}] ×{this.beforeSlotQuantity}（约 {gained.ToString("N0", CultureInfo.InvariantCulture)} 金币）。");
             }
             else
             {
@@ -308,14 +308,14 @@ public sealed partial class BatchDisposalService
         if ((now - this.stateEnteredAtUtc).TotalSeconds >= SlotVerifyTimeoutSeconds)
         {
             RetainerAddonHelper.TryCloseAddon(this.gameGui, RetainerAddonHelper.ContextMenuAddon);
-            this.SkipCurrentRetainerSlot("操作超时未生效（可能受商店/物品限制），已跳过");
+            this.SkipCurrentRetainerSlot("等待操作结果超时，请核对库存");
         }
     }
 
     private void TickRetainerSettleAndRefresh(DateTime now)
     {
         var group = this.retainerGroups[this.currentGroupIndex];
-        this.CurrentStepDescription = $"正在刷新雇员仓库缓存：{group.Name}";
+        this.CurrentStepDescription = $"正在更新雇员库存：{group.Name}";
 
         if (!AutomationGuards.CanCloseAfterMutation(
                 this.inventory, group.RetainerId, group.Name,
@@ -362,7 +362,7 @@ public sealed partial class BatchDisposalService
             {
                 this.Finish(
                     BatchDisposalStatus.Aborted,
-                    $"安全拦截：退出雇员时出现未预期的确认弹窗（{prompt}），已自动中止。",
+                    $"让雇员返回时出现其他确认窗口（{prompt}），任务已停止。",
                     printChat: true);
                 return true;
             }
@@ -397,7 +397,7 @@ public sealed partial class BatchDisposalService
         {
             this.Finish(
                 BatchDisposalStatus.Aborted,
-                $"安全拦截：确认弹窗包含“市场”字样（{prompt}），已中止任务。",
+                $"出现市场交易确认窗口（{prompt}），任务已停止。",
                 printChat: true);
             return false;
         }
@@ -415,7 +415,7 @@ public sealed partial class BatchDisposalService
         {
             this.Finish(
                 BatchDisposalStatus.Aborted,
-                $"安全拦截：出现与当前动作不匹配的确认弹窗（{prompt}），已中止任务。",
+                $"确认窗口与当前操作不符（{prompt}），任务已停止。",
                 printChat: true);
             return false;
         }

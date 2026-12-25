@@ -67,7 +67,7 @@ public sealed partial class ItemKnowledgeService
 
             var summary = mobNames.Count switch
             {
-                0 => $"怪物掉落索引命中（{bnpcIds.Count} 种怪物）",
+                0 => $"{bnpcIds.Count} 种怪物均可掉落",
                 <= 3 => string.Join("、", mobNames),
                 _ => $"{string.Join("、", mobNames.Take(3))} 等 {mobNames.Count} 种怪物",
             };
@@ -113,7 +113,7 @@ public sealed partial class ItemKnowledgeService
 
             var detail = names.Count switch
             {
-                0 => $"潜水艇探索航线（{routeIds.Count} 处）",
+                0 => $"潜水艇探索（{routeIds.Count} 条航线）",
                 <= 3 => $"潜水艇探索：{string.Join("、", names)}",
                 _ => $"潜水艇探索：{string.Join("、", names.Take(3))} 等 {names.Count} 条航线",
             };
@@ -154,9 +154,9 @@ public sealed partial class ItemKnowledgeService
 
             var detail = names.Count switch
             {
-                0 => $"飞空艇云海探索（{pointIds.Count} 处）",
+                0 => $"飞空艇探索（{pointIds.Count} 个地点）",
                 <= 3 => $"飞空艇探索：{string.Join("、", names)}",
-                _ => $"飞空艇探索：{string.Join("、", names.Take(3))} 等 {names.Count} 条航线",
+                _ => $"飞空艇探索：{string.Join("、", names.Take(3))} 等 {names.Count} 个地点",
             };
             GetCollector(collectors, itemId).AddSubmarineAirship(detail, EvidenceOrigin.BuiltInRulePack);
         }
@@ -236,14 +236,14 @@ public sealed partial class ItemKnowledgeService
                 : normal.FishingLog.RowId != 0
                     ? "捕鱼"
                     : string.IsNullOrEmpty(jobName) ? "采集" : jobName;
-            AddSupplementalNote(state, itemId, $"[游戏表] 支持雇员 1 小时筹集代收（{jobTag} Lv.{task.RetainerLevel}）");
+            AddSupplementalNote(state, itemId, $"雇员筹集委托：{jobTag} Lv.{task.RetainerLevel}，耗时 1 小时");
 
             if (isHunting)
             {
                 var collector = GetCollector(collectors, itemId);
                 if (!collector.HasMonsterDrop)
                 {
-                    collector.AddMonsterDrop($"怪物掉落（雇员狩猎筹集 Lv.{task.RetainerLevel} 确认）", EvidenceOrigin.GameTable);
+                    collector.AddMonsterDrop($"可委托 Lv.{task.RetainerLevel} 的雇员狩猎", EvidenceOrigin.GameTable);
                 }
             }
         }
@@ -316,10 +316,10 @@ public sealed partial class ItemKnowledgeService
 
             var modeTag = (hasBoss, hasMobDrop, hasChest) switch
             {
-                (true, _, _) => "副本首领/掉落",
+                (true, _, _) => "副本首领掉落",
                 (false, true, false) => "副本掉落",
                 (false, false, true) => "副本宝箱",
-                _ => "副本掉落/宝箱",
+                _ => "副本掉落或宝箱奖励",
             };
 
             var detail = dutyNames.Count switch
@@ -379,14 +379,14 @@ public sealed partial class ItemKnowledgeService
         foreach (var (itemId, samples) in reductionSamples)
         {
             var names = samples.Take(3).Select(this.GetItemDisplayName).Distinct(StringComparer.Ordinal).ToList();
-            var detail = names.Count > 0 ? $"精选获得（如：{string.Join("、", names)}）" : "精选获得";
+            var detail = names.Count > 0 ? $"精选以下物品可获得：{string.Join("、", names)}" : "精选获得";
             GetCollector(collectors, itemId).AddDesynthOrReduction(detail, EvidenceOrigin.BuiltInRulePack);
         }
 
         foreach (var (itemId, samples) in desynthSamples)
         {
             var names = samples.Take(3).Select(this.GetItemDisplayName).Distinct(StringComparer.Ordinal).ToList();
-            var detail = names.Count > 0 ? $"分解获得（如：{string.Join("、", names)}）" : "分解获得";
+            var detail = names.Count > 0 ? $"分解以下物品可获得：{string.Join("、", names)}" : "分解获得";
             GetCollector(collectors, itemId).AddDesynthOrReduction(detail, EvidenceOrigin.BuiltInRulePack);
         }
     }
@@ -413,7 +413,7 @@ public sealed partial class ItemKnowledgeService
                 && itemId > 0
                 && itemId <= MaxValidGameItemId)
             {
-                GetCollector(collectors, itemId).AddGardening("房屋田地园艺栽培 / 杂交收获", EvidenceOrigin.BuiltInRulePack);
+                GetCollector(collectors, itemId).AddGardening("在房屋田地种植或杂交后收获", EvidenceOrigin.BuiltInRulePack);
             }
         }
     }
@@ -456,7 +456,7 @@ public sealed partial class ItemKnowledgeService
             {
                 case "U":
                     target.UnobtainableItemIds.Add(itemId);
-                    AddSupplementalNote(target, itemId, "[内置规则包] 绝版 / 当前版本暂不可获取（请谨慎保留）");
+                    AddSupplementalNote(target, itemId, "当前版本暂时无法获取。");
                     break;
 
                 case "F":
@@ -501,19 +501,19 @@ public sealed partial class ItemKnowledgeService
         {
             var detail = fates.Count switch
             {
-                0 => "[内置规则包] FATE 奖励",
-                <= 2 => $"[内置规则包] FATE 奖励：{string.Join("、", fates)}",
-                _ => $"[内置规则包] FATE 奖励：{string.Join("、", fates.Take(2))} 等 {fates.Count} 个",
+                0 => "危命任务奖励",
+                <= 2 => $"危命任务奖励：{string.Join("、", fates)}",
+                _ => $"危命任务奖励：{string.Join("、", fates.Take(2))} 等 {fates.Count} 个任务",
             };
             AddSupplementalNote(target, itemId, detail);
-            target.PrimaryGreyTagByItem.TryAdd(itemId, "FATE奖励");
+            target.PrimaryGreyTagByItem.TryAdd(itemId, "危命任务奖励");
         }
 
         foreach (var (itemId, tags) in fieldOpTagsByItem)
         {
             var detail = tags.Count <= 3
-                ? $"[内置规则包] 特殊玩法/宝箱：{string.Join("、", tags)}"
-                : $"[内置规则包] 特殊玩法/宝箱：{string.Join("、", tags.Take(3))} 等";
+                ? $"玩法奖励：{string.Join("、", tags)}"
+                : $"玩法奖励：{string.Join("、", tags.Take(3))} 等";
             AddSupplementalNote(target, itemId, detail);
             target.PrimaryGreyTagByItem.TryAdd(itemId, tags[0]);
         }
@@ -565,8 +565,8 @@ public sealed partial class ItemKnowledgeService
 
     private static string MapSupplementHintLabel(int code) => code switch
     {
-        3 or 7 => "战利品/宝箱开启",
-        5 => "天穹街重建交纳",
+        3 or 7 => "战利品或宝箱奖励",
+        5 => "天穹街重建交纳奖励",
         8 => "死者宫殿埋藏宝藏",
         9 => "天之御柱埋藏宝藏",
         10 => "正统优雷卡埋藏宝藏",
@@ -574,8 +574,8 @@ public sealed partial class ItemKnowledgeService
         12 => "优雷卡恒冰宝箱",
         13 => "优雷卡涌火宝箱",
         14 => "优雷卡丰水宝箱",
-        15 or 16 => "博兹雅/碎晶鉴定",
-        17 or 18 or 19 => "探索玩法宝箱",
+        15 or 16 => "博兹雅碎晶鉴定",
+        17 or 18 or 19 => "探索宝箱",
         _ => string.Empty,
     };
 

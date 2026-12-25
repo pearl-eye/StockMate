@@ -76,7 +76,7 @@ public sealed class RecipeRestockService : IDisposable
     public int TotalPlannedMoves { get; private set; }
     public float Progress => this.TotalPlannedMoves == 0 ? 0 : (float)this.processed / this.TotalPlannedMoves;
     public string CurrentStepDescription { get; private set; } = "空闲";
-    public string LastSummaryMessage { get; private set; } = "尚未执行过制作笔记备料取料任务。";
+    public string LastSummaryMessage { get; private set; } = "暂无从雇员仓库提取材料的记录。";
     public IReadOnlyList<string> RecentLogs => this.taskLog.RecentLogs;
     public IReadOnlyList<string> SkippedDetails => this.taskLog.SkippedDetails;
 
@@ -87,14 +87,14 @@ public sealed class RecipeRestockService : IDisposable
             return false;
 
         if (this.disposed)
-            reason = "取料服务已关闭。";
+            reason = "提取材料的功能已关闭。";
         else if (tasks.Count == 0)
-            reason = "没有可从雇员取出的材料。";
+            reason = "雇员仓库中没有可提取的材料。";
         else if (tasks.Any(t => t.ItemId <= 19 || t.QuantityNeeded <= 0 || t.StackSize == 0
                      || string.IsNullOrWhiteSpace(t.RetainerKey)))
-            reason = "取料清单无效，请刷新库存。";
+            reason = "材料清单有误，请刷新库存。";
         else if (AutomationGuards.GetLivePlayerBagEmptySlots(this.clientState, this.playerState) < 1)
-            reason = "背包必须至少保留一个空格。";
+            reason = "请在背包中至少留出 1 格空位。";
         else if (!this.navigation.IsBellInterfaceAvailable()
                  && (this.bellInteract == null || this.isAutoBellEnabled?.Invoke() != true))
             reason = "请先打开传唤铃的雇员列表或雇员仓库。";
@@ -141,7 +141,7 @@ public sealed class RecipeRestockService : IDisposable
     public void Stop()
     {
         if (this.phase != Phase.Idle)
-            this.Finish(RecipeRestockStatus.Stopped, "已停止取料。");
+            this.Finish(RecipeRestockStatus.Stopped, "已停止提取材料。");
     }
 
     public void Dispose()
@@ -179,7 +179,7 @@ public sealed class RecipeRestockService : IDisposable
         catch (Exception ex)
         {
             this.log.Error(ex, "[StockMate] 制作笔记取料异常");
-            this.Abort("取料发生异常，请核对库存。");
+            this.Abort("提取材料时出错，请核对背包和雇员库存。");
         }
     }
 
@@ -200,7 +200,7 @@ public sealed class RecipeRestockService : IDisposable
             if (bell.Phase is BellPhase.Stopped or BellPhase.Idle || (now - this.entered).TotalSeconds > 55)
                 this.Abort($"未能打开传唤铃。{bell.StatusMessage}");
             else if (!bell.IsPending && this.isOtherTaskRunning())
-                this.Abort("其他自动任务已启动，已取消取料。");
+                this.Abort("其他自动任务已启动，已取消提取材料。");
             else if (!bell.IsPending && this.navigation.IsBellInterfaceAvailable())
                 this.BeginPreparation(now);
             return;
@@ -208,7 +208,7 @@ public sealed class RecipeRestockService : IDisposable
 
         if (this.isOtherTaskRunning())
         {
-            this.Abort("检测到其他自动任务，已停止取料。");
+            this.Abort("其他自动任务正在进行，已停止提取材料。");
             return;
         }
 
@@ -222,7 +222,7 @@ public sealed class RecipeRestockService : IDisposable
                 if (this.plan.Any(t => t.RetainerKey == target.RetainerKey))
                     this.visits.Enqueue(target);
             foreach (var task in this.plan.Where(t => !live.Any(r => r.RetainerKey == t.RetainerKey)))
-                this.Skip(task, "当前角色的雇员名单中不存在该雇员");
+                this.Skip(task, "当前角色的雇员名单中没有这名雇员");
             this.NextVisit(now);
             return;
         }
@@ -253,7 +253,7 @@ public sealed class RecipeRestockService : IDisposable
 
         if (this.inventory.ActiveRetainerId != current.RetainerId || !this.navigation.IsWarehouseReady(current.RetainerId))
         {
-            this.Abort("雇员或仓库界面已改变，已停止取料。");
+            this.Abort("雇员或仓库界面已切换，已停止提取材料。");
             return;
         }
 
@@ -301,11 +301,11 @@ public sealed class RecipeRestockService : IDisposable
             }
             this.navigation.BeginOpen(target.RetainerId, target.Name, target.SortOrder, target.IsAvailable,
                 true, "正在打开雇员仓库", now);
-            this.Enter(Phase.Opening, now, $"正在呼唤 {target.Name}");
+            this.Enter(Phase.Opening, now, $"正在召唤雇员 {target.Name}");
             return;
         }
 
-        this.Finish(RecipeRestockStatus.Completed, $"取料结束，已移动 {this.CompletedMoves} 次，跳过 {this.SkippedDetails.Count} 项。");
+        this.Finish(RecipeRestockStatus.Completed, $"材料提取结束，已移动 {this.CompletedMoves} 次，跳过 {this.SkippedDetails.Count} 项。");
     }
 
     private void MoveNext(DateTime now, AutoScanRetainerTarget target)
@@ -332,7 +332,7 @@ public sealed class RecipeRestockService : IDisposable
         }
         if (empty < 1)
         {
-            this.Abort("背包已无预留空位，已停止取料。");
+            this.Abort("背包已满，已停止提取材料。");
             return;
         }
 
@@ -347,18 +347,18 @@ public sealed class RecipeRestockService : IDisposable
                     partialSrcOnly: false, maxTransferQuantity: int.MaxValue, emptySlotReserve: 1,
                     excludedDstSlots: null, excludedSrcSlots: null, out this.pending, out var space))
             {
-                this.Enter(Phase.Verifying, now, $"正在确认取出 {task.ItemName}");
+                this.Enter(Phase.Verifying, now, $"正在确认是否已取出 {task.ItemName}");
                 return;
             }
             if (!space)
             {
-                this.Abort($"无法安全移动 {task.ItemName}，请核对库存。");
+                this.Abort($"无法取出 {task.ItemName}，请核对背包和雇员库存。");
                 return;
             }
             blocked = true;
         }
 
-        this.Skip(task, blocked ? "需保留一个背包空格" : "仓库实际库存不足");
+        this.Skip(task, blocked ? "背包需要保留 1 格空位" : "仓库中的材料不足");
         this.Advance(now);
     }
 
@@ -382,10 +382,10 @@ public sealed class RecipeRestockService : IDisposable
             this.TotalPlannedMoves++;
             this.processed++;
         }
-        this.taskLog.AppendLog($"{move.Description}，实取 {moved}");
+        this.taskLog.AppendLog($"{move.Description}，实际取出 {moved} 个");
         this.pending = null;
         this.lastMove = now;
-        this.Enter(Phase.Moving, now, "正在核对剩余需求");
+        this.Enter(Phase.Moving, now, "正在核对还需要多少材料");
     }
 
     private void Advance(DateTime now)

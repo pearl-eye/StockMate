@@ -149,10 +149,10 @@ public sealed class StackMergeGroup
 
     public string FormatIssueKindLabel() => this.IssueKind switch
     {
-        StackAuditIssueKind.CrossLocationFragmented => $"跨 {this.DistinctLocationCount} 处分散",
-        StackAuditIssueKind.SameLocationFragmented => "同容器内碎格",
-        StackAuditIssueKind.MixedQualitySplit => "NQ+HQ 双占格",
-        _ => "堆叠异常",
+        StackAuditIssueKind.CrossLocationFragmented => $"分散在 {this.DistinctLocationCount} 处",
+        StackAuditIssueKind.SameLocationFragmented => "同一位置可合并",
+        StackAuditIssueKind.MixedQualitySplit => "普通与优质物品分开存放",
+        _ => "堆叠情况",
     };
 
     public string FormatDistributionSummary()
@@ -166,49 +166,49 @@ public sealed class StackMergeGroup
         var sb = new StringBuilder();
         if (this.IssueKind == StackAuditIssueKind.MixedQualitySplit)
         {
-            sb.Append("NQ+HQ 双占格：NQ 共 ")
+            sb.Append("普通物品（NQ）共 ")
                 .Append(this.NqQuantity)
                 .Append(" 个（")
                 .Append(this.NqSlotCount)
-                .Append(" 格）+ HQ 共 ")
+                .Append(" 格），优质物品（HQ）共 ")
                 .Append(this.HqQuantity)
                 .Append(" 个（")
                 .Append(this.HqSlotCount)
-                .Append(" 格），上限 ")
+                .Append(" 格）。每格最多存放 ")
                 .Append(this.StackSize)
-                .AppendLine("。");
-            sb.Append("如无需保留 HQ，降质合并后可额外省出 ")
+                .AppendLine(" 个。");
+            sb.Append("将优质物品降为普通品质后合并，可额外节省 ")
                 .Append(this.SaveableSlots)
                 .AppendLine(" 格。");
         }
         else
         {
             var title = this.IssueKind == StackAuditIssueKind.CrossLocationFragmented
-                ? $"跨 {this.DistinctLocationCount} 处分散堆叠"
-                : "同容器内未合并碎格";
+                ? $"分散在 {this.DistinctLocationCount} 处"
+                : "同一位置分开堆叠";
             sb.Append(title)
                 .Append("：共 ")
                 .Append(this.TotalQuantity)
-                .Append(" 个（上限 ")
+                .Append(" 个，每格最多存放 ")
                 .Append(this.StackSize)
-                .Append("），当前占 ")
+                .Append(" 个。当前占用 ")
                 .Append(this.CurrentSlotCount)
-                .Append(" 格，合并后最少 ")
+                .Append(" 格，合并后最少占用 ")
                 .Append(this.MinSlotsNeeded)
-                .Append(" 格，立省 ")
+                .Append(" 格，可节省 ")
                 .Append(this.SaveableSlots)
                 .AppendLine(" 格。");
-            sb.Append("建议汇入：").AppendLine(this.RecommendedTargetName);
+            sb.Append("建议集中存放在：").AppendLine(this.RecommendedTargetName);
         }
 
-        sb.AppendLine("全部分布位置：");
+        sb.AppendLine("存放位置：");
         foreach (var loc in this.Locations)
         {
             sb.Append("• ")
                 .Append(loc.LocationName)
                 .Append("（")
                 .Append(loc.PageSummary)
-                .Append("，占 ")
+                .Append("，占用 ")
                 .Append(loc.SlotCount)
                 .AppendLine(" 格）");
         }
@@ -531,7 +531,7 @@ public static class StackFragmentationAnalyzer
             return metaName;
         }
 
-        return !string.IsNullOrEmpty(fallbackName) ? fallbackName : $"物品 #{itemId}";
+        return !string.IsNullOrEmpty(fallbackName) ? fallbackName : $"未知物品（编号 {itemId}）";
     }
 
     private static (string Key, string Name, int Order) ResolveLocation(
@@ -541,7 +541,7 @@ public static class StackFragmentationAnalyzer
         if (container.Scope == InventoryScope.Retainer)
         {
             var retKey = container.RetainerKey ?? string.Empty;
-            var name = container.RetainerName ?? retKey;
+            var name = container.RetainerName;
             var order = container.RetainerOrder ?? 900;
             if (liveRetainerMap is not null
                 && !string.IsNullOrEmpty(retKey)
@@ -562,7 +562,7 @@ public static class StackFragmentationAnalyzer
             InventoryScope.PlayerBag => ("bag", "背包", 1000),
             InventoryScope.SaddleBag => ("saddle", "陆行鸟包", 1001),
             InventoryScope.PremiumSaddleBag => ("psaddle", "高级陆行鸟包", 1002),
-            _ => ("other", "其他容器", 1003),
+            _ => ("other", "其他位置", 1003),
         };
     }
 
@@ -614,10 +614,10 @@ public static class StackFragmentationAnalyzer
             }
 
             var summary = string.Join(
-                "/",
+                "、",
                 this.qtyByPage
                     .OrderBy(static p => p.Key)
-                    .Select(static p => $"页{p.Key}×{p.Value.ToString(CultureInfo.InvariantCulture)}"));
+                    .Select(static p => $"第 {p.Key} 页 {p.Value.ToString(CultureInfo.InvariantCulture)} 个"));
             return new StackLocationSlice(
                 this.Scope,
                 this.Key,

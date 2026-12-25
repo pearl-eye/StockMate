@@ -17,8 +17,8 @@ public sealed record VerdictResult(
     {
         RuleVerdict.LowDifficulty => "可精简",
         RuleVerdict.HighDifficulty when this.DifficultyScore is double score =>
-            $"建议保留（{score.ToString("0.##", CultureInfo.InvariantCulture)}）",
+            $"建议保留（难度 {score.ToString("0.##", CultureInfo.InvariantCulture)}）",
         RuleVerdict.HighDifficulty => "建议保留",
-        _ => "待人工确认",
+        _ => "待确认",
     };
 }
