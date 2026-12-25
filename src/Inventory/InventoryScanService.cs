@@ -70,6 +70,7 @@ public sealed partial class InventoryScanService : IDisposable
     private readonly Dictionary<uint, ItemMetadata> itemMetadataCache = [];
 
     private ExcelSheet<Item>? itemSheet;
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<uint, string> worldNames = new();
     private uint[]? allCabinetRowIds;
     private string? activeCharacterKey;
     private CharacterInventorySnapshot? currentSnapshot;
@@ -129,6 +130,50 @@ public sealed partial class InventoryScanService : IDisposable
 
     public bool IsLoggedIn => this.clientState.IsLoggedIn && this.playerState.IsLoaded;
 
+    public uint CurrentHomeWorldId
+    {
+        get
+        {
+            try
+            {
+                return this.IsLoggedIn ? this.playerState.HomeWorld.RowId : 0u;
+            }
+            catch (InvalidOperationException)
+            {
+                return 0;
+            }
+        }
+    }
+
+    public string CurrentHomeWorldName =>
+        this.CurrentHomeWorldId is > 0 and var id ? this.GetWorldName(id) : string.Empty;
+
+    public string GetWorldName(uint worldId)
+    {
+        if (this.worldNames.TryGetValue(worldId, out var name))
+        {
+            return name;
+        }
+
+        try
+        {
+            if (this.dataManager.GetExcelSheet<World>().TryGetRow(worldId, out var world))
+            {
+                name = world.Name.ToString();
+                if (!string.IsNullOrWhiteSpace(name))
+                {
+                    return this.worldNames.GetOrAdd(worldId, name);
+                }
+            }
+        }
+        catch (InvalidOperationException)
+        {
+            // 角色切换期间可能暂时无法读取数据表。
+        }
+
+        return $"服务器 {worldId}";
+    }
+
     public string CacheFilePath => this.store.FilePath;
 
     /// <summary>
@@ -171,7 +216,8 @@ public sealed partial class InventoryScanService : IDisposable
                     row.PriceLow,
                     row.IsIndisposable,
                     Math.Max(1u, row.StackSize),
-                    IsUnique: row.IsUnique);
+                    IsUnique: row.IsUnique,
+                    IsMarketable: !row.IsUntradable && row.ItemSearchCategory.RowId != 0);
             }
         }
         catch (Exception ex)
