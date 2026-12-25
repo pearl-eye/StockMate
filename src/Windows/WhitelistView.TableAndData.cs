@@ -361,6 +361,7 @@ internal sealed partial class WhitelistView
         {
             VerdictFilter.LowDifficulty => query.Where(static r => r.AutoEvaluation.Verdict.Verdict == RuleVerdict.LowDifficulty),
             VerdictFilter.HighDifficulty => query.Where(static r => r.AutoEvaluation.Verdict.Verdict == RuleVerdict.HighDifficulty),
+            VerdictFilter.PriorityKeep => query.Where(static r => r.AutoEvaluation.Verdict.Verdict == RuleVerdict.PriorityKeep),
             VerdictFilter.PendingReview => query.Where(static r => r.AutoEvaluation.Verdict.Verdict == RuleVerdict.PendingReview),
             _ => query,
         };
@@ -448,22 +449,15 @@ internal sealed partial class WhitelistView
 
     private static int CompareAutoImportance(VerdictResult left, VerdictResult right)
     {
-        var leftKey = left.Verdict switch
+        static (int Rank, double Score) Key(VerdictResult result) => result.Verdict switch
         {
-            RuleVerdict.LowDifficulty => (0, 0d),
-            RuleVerdict.PendingReview => (1, 0d),
-            RuleVerdict.HighDifficulty => (2, left.DifficultyScore ?? 0d),
+            RuleVerdict.PriorityKeep => (3, result.DifficultyScore ?? 0d),
+            RuleVerdict.HighDifficulty => (2, result.DifficultyScore ?? 0d),
+            RuleVerdict.LowDifficulty => (0, result.DifficultyScore ?? 0d),
             _ => (1, 0d),
         };
-        var rightKey = right.Verdict switch
-        {
-            RuleVerdict.LowDifficulty => (0, 0d),
-            RuleVerdict.PendingReview => (1, 0d),
-            RuleVerdict.HighDifficulty => (2, right.DifficultyScore ?? 0d),
-            _ => (1, 0d),
-        };
-        var cmp = leftKey.Item1.CompareTo(rightKey.Item1);
-        return cmp != 0 ? cmp : leftKey.Item2.CompareTo(rightKey.Item2);
+
+        return Key(left).CompareTo(Key(right));
     }
 
     private void DrawMarkFilterOption(ManualMarkFilter filter, string label)

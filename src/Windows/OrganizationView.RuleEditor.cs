@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
@@ -132,32 +133,19 @@ internal sealed partial class OrganizationView
             changed = true;
         }
 
-        ImGui.SameLine(0f, UiTheme.Scaled(8f));
-        ImGui.SetNextItemWidth(UiTheme.Scaled(104f));
-        var verdictLabel = rule.VerdictFilter switch
+        ImGui.AlignTextToFramePadding();
+        UiFormat.DrawColoredText(UiFormat.ColorMuted, "整理建议");
+        ImGui.SameLine();
+        ImGui.SetNextItemWidth(UiTheme.Scaled(186f));
+        if (ImGui.BeginCombo("##rVerdict"u8, GetOrganizationVerdictLabel(rule.VerdictFilter)))
         {
-            OrganizationVerdictFilter.LowDifficultyOnly => "可精简",
-            OrganizationVerdictFilter.HighDifficultyOnly => "建议保留",
-            _ => "全部处理建议",
-        };
-        if (ImGui.BeginCombo("##rVerdict"u8, verdictLabel))
-        {
-            if (ImGui.Selectable("全部处理建议"u8, rule.VerdictFilter == OrganizationVerdictFilter.Any))
+            foreach (var filter in VerdictOptions)
             {
-                rule.VerdictFilter = OrganizationVerdictFilter.Any;
-                changed = true;
-            }
-
-            if (ImGui.Selectable("可精简"u8, rule.VerdictFilter == OrganizationVerdictFilter.LowDifficultyOnly))
-            {
-                rule.VerdictFilter = OrganizationVerdictFilter.LowDifficultyOnly;
-                changed = true;
-            }
-
-            if (ImGui.Selectable("建议保留"u8, rule.VerdictFilter == OrganizationVerdictFilter.HighDifficultyOnly))
-            {
-                rule.VerdictFilter = OrganizationVerdictFilter.HighDifficultyOnly;
-                changed = true;
+                if (ImGui.Selectable(GetOrganizationVerdictLabel(filter), rule.VerdictFilter == filter))
+                {
+                    rule.VerdictFilter = filter;
+                    changed = true;
+                }
             }
 
             ImGui.EndCombo();
@@ -177,12 +165,84 @@ internal sealed partial class OrganizationView
             ImGui.SetTooltip("输入关键词后，只选择白名单备注中含有该关键词的材料。");
         }
 
+        changed |= DrawDifficultyRange(rule);
+
         if (changed)
         {
             orgStore.TouchRevision();
         }
 
         return changed;
+    }
+
+    private static readonly OrganizationVerdictFilter[] VerdictOptions = Enum.GetValues<OrganizationVerdictFilter>();
+
+    private static string GetOrganizationVerdictLabel(OrganizationVerdictFilter filter) => filter switch
+    {
+        OrganizationVerdictFilter.LowDifficultyOnly => "仅可精简",
+        OrganizationVerdictFilter.HighDifficultyOnly => "仅建议保留",
+        OrganizationVerdictFilter.PriorityKeepOnly => "仅优先保留",
+        OrganizationVerdictFilter.KeepAndPriorityOnly => "建议保留及优先保留",
+        _ => "全部",
+    };
+
+    private static bool DrawDifficultyRange(RetainerOrganizationRule rule)
+    {
+        ImGui.AlignTextToFramePadding();
+        UiFormat.DrawColoredText(UiFormat.ColorMuted, "获取难度范围");
+        ImGui.SameLine();
+        var min = rule.MinDifficultyScore;
+        var max = rule.MaxDifficultyScore;
+        var validMin = DrawScoreBound("##rMinScore", "下限不限", ref min);
+        ImGui.SameLine();
+        ImGui.TextUnformatted("至"u8);
+        ImGui.SameLine();
+        var validMax = DrawScoreBound("##rMaxScore", "上限不限", ref max);
+        ImGui.SameLine();
+        if (ImGui.Button("清空##rScoreClear"u8))
+        {
+            min = max = null;
+        }
+        else if (!validMin || !validMax || min > max)
+        {
+            UiFormat.DrawColoredText(UiFormat.ColorWarning, !validMin || !validMax
+                ? "请输入非负数字，留空表示不限。" : "下限不能超过上限。");
+            return false;
+        }
+
+        if (min == rule.MinDifficultyScore && max == rule.MaxDifficultyScore)
+        {
+            return false;
+        }
+
+        rule.MinDifficultyScore = min;
+        rule.MaxDifficultyScore = max;
+        return true;
+    }
+
+    private static bool DrawScoreBound(string id, string hint, ref double? score)
+    {
+        var text = score?.ToString(CultureInfo.InvariantCulture) ?? string.Empty;
+        ImGui.SetNextItemWidth(UiTheme.Scaled(96f));
+        if (!ImGui.InputTextWithHint(id, hint, ref text, 32))
+        {
+            return true;
+        }
+
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            score = null;
+            return true;
+        }
+
+        if (!double.TryParse(text, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var value)
+            || !double.IsFinite(value))
+        {
+            return false;
+        }
+
+        score = value;
+        return true;
     }
 
     private static bool DrawToggleChip(string label, bool active)

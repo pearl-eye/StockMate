@@ -3,9 +3,6 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
-using StockMate.Automation;
-using StockMate.Inventory;
-using StockMate.Knowledge;
 using StockMate.Rules;
 
 namespace StockMate.Windows;
@@ -14,114 +11,264 @@ internal sealed partial class SettingsView
 {
     private const string ResetPopupId = "恢复默认规则###StockMateResetPolicy";
     private static Vector2 PopupButtonSize => new Vector2(116f, 0f) * UiTheme.Scale;
-    private static Vector2 CardHandleSize => new Vector2(34f, 28f) * UiTheme.Scale;
     private bool requestResetPopup;
     private bool resetPopupOpen;
 
+    private int lastRulesFrame = -2;
+    private (string? Character, long Snapshot, long Knowledge, long Overrides, int Policy) previewKey;
+    private readonly Dictionary<uint, RuleVerdict> initialSuggestions = [];
+    private readonly int[] suggestionCounts = new int[4];
+    private int affectedMaterials;
+    private bool rulesEdited;
+
     private void DrawRulesTab()
     {
-        PendingMove? pendingMove = null;
-        var policyChanged = false;
-
-        ImGui.TextWrapped(
-            "拖动卡片可以调整来源分类和顺序。物品只要有一种容易获取的来源，就会标为“可精简”。");
-        ImGui.TextWrapped(
-            "其他物品按各来源中最低的有效分数计算获取难度。分数为 0 的来源不计入。修改后自动保存并更新库存建议。");
-        if (!this.plugin.Knowledge.IsReady)
-        {
-            UiFormat.DrawColoredTextWrapped(
-                UiFormat.ColorWarning,
-                "正在加载材料和配方，完成后将更新来源统计和库存建议。");
-        }
-        else
-        {
-            var stats = this.plugin.Knowledge.Stats;
-            UiFormat.DrawColoredTextWrapped(
-                UiFormat.ColorMuted,
-                $"共 {stats.MaterialInScopeCount} 种制作材料，{stats.CraftableRecipeItemCount} 种可制作的物品。各类来源的物品数量：金币购买 {stats.GilShopItemCount}、随时采集 {stats.AnyTimeGatheringItemCount}、限时采集 {stats.TimedGatheringItemCount}、特殊货币兑换 {stats.SpecialCurrencyItemCount}、怪物掉落 {stats.MonsterDropItemCount}、潜水艇或飞空艇探索 {stats.SubmarineAirshipItemCount}、雇员探索 {stats.RetainerVentureItemCount}、副本掉落 {stats.DungeonDropItemCount}、分解或精选 {stats.DesynthOrReductionItemCount}、园艺种植 {stats.GardeningItemCount}。");
-        }
+        var policy = this.plugin.Policy;
+        var revision = policy.Revision;
+        this.DrawInventoryImpact(policy);
         ImGui.Separator();
 
-        var unconfigured = this.plugin.Policy.UnconfiguredRules;
-        if (unconfigured.Count > 0)
+        var height = MathF.Max(UiTheme.Scaled(120), ImGui.GetContentRegionAvail().Y - UiTheme.Scaled(48));
+        if (ImGui.BeginChild("StockMateRulesScroll"u8, new Vector2(0, height), false, ImGuiWindowFlags.None))
         {
-            UiFormat.DrawColoredTextWrapped(
-                UiFormat.ColorWarning,
-                $"有 {unconfigured.Count} 种新来源待分类。请将卡片拖到左栏或右栏，也可以全部加入“较难获取”。");
-            if (ImGui.SmallButton("全部加入较难获取（每项 1 分）"u8))
-            {
-                if (this.plugin.Policy.AssignAllUnconfiguredToDefaults())
-                {
-                    policyChanged = true;
-                }
-            }
-
-            ImGui.Spacing();
-            var pendingHeight = MathF.Min(UiTheme.Scaled(150), ImGui.GetContentRegionAvail().Y * 0.35f);
-            if (ImGui.BeginChild("##StockMateUnconfigured"u8, new Vector2(0, MathF.Max(UiTheme.Scaled(85), pendingHeight)), false, ImGuiWindowFlags.None))
-            {
-                for (var i = 0; i < unconfigured.Count; i++)
-                {
-                    this.DrawRuleCard(RuleTier.Unconfigured, unconfigured, i, ref pendingMove, ref policyChanged);
-                }
-            }
-
-            ImGui.EndChild();
-
-            ImGui.Separator();
-        }
-
-        var footerReserve = UiTheme.Scaled(50f);
-        var scrollHeight = MathF.Max(UiTheme.Scaled(180f), ImGui.GetContentRegionAvail().Y - footerReserve);
-        if (ImGui.BeginChild("StockMateRulesScroll"u8, new Vector2(0f, scrollHeight), false, ImGuiWindowFlags.None))
-        {
-            if (ImGui.BeginTable("StockMateTierTable"u8, 2,
-                ImGuiTableFlags.BordersInnerV | ImGuiTableFlags.Resizable | ImGuiTableFlags.SizingStretchSame))
-            {
-                ImGui.TableSetupColumn("容易获取"u8, ImGuiTableColumnFlags.WidthStretch);
-                ImGui.TableSetupColumn("较难获取"u8, ImGuiTableColumnFlags.WidthStretch);
-                // Keep card draw channels separate from the table's own splitter.
-                ImGui.TableNextColumn();
-                if (ImGui.BeginChild("##LowRules"u8, Vector2.Zero, false, ImGuiWindowFlags.None))
-                {
-                    this.DrawTierColumn(
-                        RuleTier.LowShortcut,
-                        "容易获取",
-                        "物品有任意一种此类来源，就按容易获取处理。",
-                        ref pendingMove,
-                        ref policyChanged);
-                }
-
-                ImGui.EndChild();
-                ImGui.TableNextColumn();
-                if (ImGui.BeginChild("##HighRules"u8, Vector2.Zero, false, ImGuiWindowFlags.None))
-                {
-                    this.DrawTierColumn(
-                        RuleTier.HighWeighted,
-                        "较难获取",
-                        "分数越高，获取难度越高，越建议保留。设为 0 分可忽略该来源。",
-                        ref pendingMove,
-                        ref policyChanged);
-                }
-
-                ImGui.EndChild();
-                ImGui.EndTable();
-            }
+            DrawThresholds(policy);
+            DrawNpcPrices(policy);
+            DrawSourceCards(policy);
         }
 
         ImGui.EndChild();
-
-        if (pendingMove is not null)
-        {
-            this.plugin.Policy.MoveToTier(pendingMove.Type, pendingMove.Tier, pendingMove.Index);
-            policyChanged = true;
-        }
-
-        if (policyChanged)
+        if (revision != policy.Revision)
         {
             this.plugin.SaveConfiguration();
         }
 
+        this.DrawResetRules();
+        this.rulesEdited |= revision != policy.Revision;
+    }
+
+    private void DrawInventoryImpact(RulePolicy policy)
+    {
+        var inventory = this.plugin.Inventory;
+        var knowledge = this.plugin.Knowledge;
+        var manual = this.plugin.ManualOverrides;
+        var frame = ImGui.GetFrameCount();
+        var entering = this.lastRulesFrame + 1 != frame;
+        this.lastRulesFrame = frame;
+
+        if (!knowledge.IsReady || inventory.CurrentSnapshot is null)
+        {
+            this.lastRulesFrame = -2;
+            UiFormat.DrawColoredText(UiFormat.ColorMuted, !knowledge.IsReady
+                ? "正在读取材料和配方，完成后显示库存建议。" : "当前角色暂无库存记录。");
+            return;
+        }
+
+        var key = (inventory.ActiveCharacterKey, inventory.SnapshotRevision,
+            knowledge.IndexRevision, manual.Revision, policy.Revision);
+        var reset = entering || this.previewKey.Character != inventory.ActiveCharacterKey
+            || this.previewKey.Knowledge != knowledge.IndexRevision || this.previewKey.Overrides != manual.Revision;
+        if (reset || this.previewKey != key)
+        {
+            if (reset)
+            {
+                this.rulesEdited = false;
+            }
+
+            this.previewKey = key;
+            this.affectedMaterials = 0;
+            Array.Clear(this.suggestionCounts);
+            if (!this.rulesEdited)
+            {
+                this.initialSuggestions.Clear();
+            }
+
+            foreach (var itemId in inventory.GetOwnedQuantityByItem().Keys)
+            {
+                if (!knowledge.GetProfile(itemId).IsMaterialInScope)
+                {
+                    continue;
+                }
+
+                var verdict = manual.GetVerdictOverride(itemId) switch
+                {
+                    ManualVerdictOverride.ForceLowDifficulty => RuleVerdict.LowDifficulty,
+                    ManualVerdictOverride.ForceHighDifficulty => RuleVerdict.HighDifficulty,
+                    _ => knowledge.EvaluateItem(itemId, policy).Verdict.Verdict,
+                };
+                this.suggestionCounts[(int)verdict]++;
+                if (!this.rulesEdited)
+                {
+                    this.initialSuggestions[itemId] = verdict;
+                }
+                else if (this.initialSuggestions.TryGetValue(itemId, out var original) && original != verdict)
+                {
+                    this.affectedMaterials++;
+                }
+            }
+        }
+
+        UiFormat.DrawColoredText(UiFormat.ColorGold, "库存材料");
+        DrawCount(RuleVerdict.LowDifficulty, "可精简");
+        DrawCount(RuleVerdict.HighDifficulty, "建议保留");
+        DrawCount(RuleVerdict.PriorityKeep, "优先保留");
+        DrawCount(RuleVerdict.PendingReview, "待确认");
+        UiFormat.DrawColoredTextWrapped(this.rulesEdited ? UiFormat.ColorAccent : UiFormat.ColorMuted,
+            this.rulesEdited ? $"本次调整影响了 {this.affectedMaterials} 种库存材料的整理建议。"
+                : "按材料种类统计，包含手动设置的建议。修改后自动保存。");
+
+        void DrawCount(RuleVerdict verdict, string label)
+        {
+            ImGui.SameLine();
+            UiFormat.DrawColoredText(UiFormat.ColorMuted, "|");
+            ImGui.SameLine();
+            UiFormat.DrawColoredText(UiFormat.GetVerdictColor(verdict), $"{label} {this.suggestionCounts[(int)verdict]}");
+        }
+    }
+
+    private static bool DrawScoreInput(string label, ref double score)
+    {
+        ImGui.SetNextItemWidth(UiTheme.Scaled(140f));
+        return ImGui.InputDouble(label, ref score, 0.5, 1, "%.2f");
+    }
+
+    private static void DrawThresholds(RulePolicy policy)
+    {
+        UiFormat.DrawSectionHeader("整理建议");
+        var low = policy.LowDifficultyMaxScore;
+        var priority = policy.PriorityKeepMinScore;
+        var changed = DrawScoreInput("可精简上限##lowMax", ref low);
+        if (ImGui.GetContentRegionAvail().X >= UiTheme.Scaled(560))
+        {
+            ImGui.SameLine(0, UiTheme.Scaled(28));
+        }
+
+        changed |= DrawScoreInput("优先保留下限##priorityMin", ref priority);
+        if (changed && !policy.TrySetThresholds(low, priority))
+        {
+            UiFormat.DrawColoredText(UiFormat.ColorWarning, "可精简上限须大于 0，并低于优先保留下限。");
+        }
+
+        low = policy.LowDifficultyMaxScore;
+        priority = policy.PriorityKeepMinScore;
+        UiFormat.DrawColoredTextWrapped(UiFormat.ColorMuted,
+            $"可精简  0 < 难度 ≤ {low}    |    建议保留  {low} < 难度 < {priority}    |    优先保留  难度 ≥ {priority}");
+        ImGui.Spacing();
+    }
+
+    private static void DrawNpcPrices(RulePolicy policy)
+    {
+        UiFormat.DrawSectionHeader("金币商店购买");
+        var price = (double)policy.NpcGilPurchaseMaxUnitPrice;
+        var weight = policy.ExpensiveNpcGilWeight;
+        ImGui.SetNextItemWidth(UiTheme.Scaled(140));
+        var changed = ImGui.InputDouble("平价购买单价上限（金币）##npcPrice", ref price, 100, 1000, "%.0f");
+        if (ImGui.GetContentRegionAvail().X >= UiTheme.Scaled(640))
+        {
+            ImGui.SameLine(0, UiTheme.Scaled(28));
+        }
+
+        changed |= DrawScoreInput("高价金币购买难度##npcExpensive", ref weight);
+        if (changed && (price < 0 || price > uint.MaxValue || price != Math.Truncate(price)
+            || !policy.TrySetNpcPurchase((uint)price, weight)))
+        {
+            UiFormat.DrawColoredText(UiFormat.ColorWarning, "单价请填写非负整数，难度不能小于 0。");
+        }
+
+        UiFormat.DrawColoredTextWrapped(UiFormat.ColorMuted,
+            "默认上限为 1,000 金币，高价购买默认难度为 8。超过上限时按高价购买计算，若还能随时采集，自动取较低的难度。");
+        ImGui.Spacing();
+    }
+
+    private static void DrawSourceCards(RulePolicy policy)
+    {
+        UiFormat.DrawSectionHeader("获取来源", "多种来源取最低难度。难度设为 0 可停用该途径，没有有效来源时显示待确认。");
+        var pending = policy.UnconfiguredRules;
+        if (pending.Count > 0)
+        {
+            UiFormat.DrawColoredTextWrapped(UiFormat.ColorWarning,
+                $"以下来源尚未启用：{string.Join("、", pending.Select(static rule => RulePolicy.GetDisplayName(rule.Type)))}。修改分数可单独启用。");
+            if (ImGui.Button("按默认规则启用"u8))
+            {
+                foreach (var rule in pending)
+                {
+                    policy.TrySetWeight(rule.Type, RulePolicy.GetDefaultWeight(rule.Type));
+                }
+
+                policy.AssignAllUnconfiguredToDefaults();
+            }
+        }
+
+        var gap = UiTheme.Scaled(10);
+        var width = ImGui.GetContentRegionAvail().X;
+        var columns = width >= UiTheme.Scaled(740) ? 2 : 1;
+        var cardWidth = (width - (columns - 1) * gap) / columns;
+        // 启用待配置来源会调整顺序，当前画面保持原有排列。
+        var cards = pending.Count > 0 ? policy.Rules.ToArray() : policy.Rules;
+        for (var i = 0; i < cards.Count; i++)
+        {
+            if (i % columns != 0)
+            {
+                ImGui.SameLine(0, gap);
+            }
+
+            DrawRuleCard(policy, cards[i], cardWidth);
+        }
+    }
+
+    private static void DrawRuleCard(RulePolicy policy, SourceRule rule, float width)
+    {
+        ImGui.PushID((int)rule.Type);
+        var draw = ImGui.GetWindowDrawList();
+        var min = ImGui.GetCursorScreenPos();
+        var pad = UiTheme.Scaled(12);
+        draw.ChannelsSplit(2);
+        draw.ChannelsSetCurrent(1);
+        ImGui.BeginGroup();
+        ImGui.Dummy(new Vector2(width, UiTheme.Scaled(2)));
+        ImGui.Indent(pad);
+        ImGui.PushTextWrapPos(ImGui.GetCursorPosX() + width - 2 * pad);
+        var name = rule.Type == AcquisitionSourceType.NpcGilPurchase ? "平价金币购买" : RulePolicy.GetDisplayName(rule.Type);
+        ImGui.TextUnformatted(name);
+        ImGui.SameLine();
+        UiFormat.DrawColoredText(UiFormat.ColorMuted, $"默认 {RulePolicy.GetDefaultWeight(rule.Type)}");
+        var weight = rule.Weight;
+        var edited = DrawScoreInput("分数##weight", ref weight);
+        var valid = !edited || policy.TrySetWeight(rule.Type, weight);
+        if (edited && valid && rule.Tier == RuleTier.Unconfigured)
+        {
+            policy.MoveToTier(rule.Type, RulePolicy.GetDefaultTier(rule.Type));
+        }
+
+        var pending = rule.Tier == RuleTier.Unconfigured;
+        var verdict = policy.ClassifyScore(pending ? null : rule.Weight);
+        var color = UiFormat.GetVerdictColor(verdict);
+        var label = verdict switch
+        {
+            RuleVerdict.LowDifficulty => "可精简",
+            RuleVerdict.HighDifficulty => "建议保留",
+            RuleVerdict.PriorityKeep => "优先保留",
+            _ => pending ? "待启用" : "已停用",
+        };
+        ImGui.SameLine();
+        UiFormat.DrawColoredText(color, label);
+        if (!valid)
+        {
+            UiFormat.DrawColoredText(UiFormat.ColorWarning, "请输入非负数字。");
+        }
+
+        UiFormat.DrawColoredText(UiFormat.ColorMuted, GetSourceDescription(rule.Type));
+        ImGui.PopTextWrapPos();
+        ImGui.Unindent(pad);
+        ImGui.Dummy(new Vector2(0, UiTheme.Scaled(2)));
+        ImGui.EndGroup();
+        draw.ChannelsSetCurrent(0);
+        UiFormat.DrawStripeCardFrame(min, new Vector2(min.X + width, ImGui.GetItemRectMax().Y), color);
+        draw.ChannelsMerge();
+        ImGui.PopID();
+    }
+
+    private void DrawResetRules()
+    {
         ImGui.Separator();
         if (ImGui.Button("恢复默认规则"u8))
         {
@@ -130,7 +277,7 @@ internal sealed partial class SettingsView
         }
 
         ImGui.SameLine();
-        ImGui.TextWrapped("恢复来源的默认分类、顺序和分数。");
+        ImGui.TextWrapped("恢复默认分档、购买单价上限和来源难度。");
 
         if (this.requestResetPopup)
         {
@@ -140,7 +287,7 @@ internal sealed partial class SettingsView
 
         if (ImGui.BeginPopupModal(ResetPopupId, ref this.resetPopupOpen, ImGuiWindowFlags.AlwaysAutoResize))
         {
-            ImGui.TextWrapped("恢复默认规则会替换你设置的来源分类、顺序和分数。");
+            ImGui.TextWrapped("恢复默认规则会重置分档、购买单价上限和全部来源难度。");
             ImGui.Spacing();
             UiFormat.PushAmberButtonStyle();
             if (UiControls.HoldButton(
@@ -167,189 +314,6 @@ internal sealed partial class SettingsView
         }
     }
 
-    private void DrawTierColumn(
-        RuleTier tier,
-        string title,
-        string hint,
-        ref PendingMove? pendingMove,
-        ref bool policyChanged)
-    {
-        ImGui.TextUnformatted(title);
-        ImGui.TextWrapped(hint);
-        ImGui.Separator();
-
-        var rules = tier == RuleTier.LowShortcut
-            ? this.plugin.Policy.LowShortcutRules
-            : this.plugin.Policy.HighWeightedRules;
-
-        if (rules.Count == 0)
-        {
-            if (ImGui.Button(
-                    tier == RuleTier.LowShortcut
-                        ? "将来源拖到这里###StockMateEmptyLow"u8
-                        : "将来源拖到这里###StockMateEmptyHigh"u8,
-                    new Vector2(-1f, UiTheme.Scaled(80f))))
-            {
-                // 仅作为拖放目标使用。
-            }
-
-            if (pendingMove is null && ImGui.BeginDragDropTarget())
-            {
-                if (ImGuiDragDrop.TryAcceptSourcePayload(out var sourceType, ImGuiDragDropFlags.AcceptBeforeDelivery))
-                {
-                    pendingMove = new PendingMove(sourceType, tier, 0);
-                }
-
-                ImGui.EndDragDropTarget();
-            }
-
-            return;
-        }
-
-        for (var index = 0; index < rules.Count; index++)
-        {
-            this.DrawRuleCard(tier, rules, index, ref pendingMove, ref policyChanged);
-            if (index < rules.Count - 1)
-            {
-                ImGui.Separator();
-            }
-        }
-
-        ImGui.Spacing();
-        ImGui.TextDisabled("拖到卡片上半部分可排在前面，拖到下半部分可排在后面。");
-    }
-
-    private void DrawRuleCard(
-        RuleTier tier,
-        IReadOnlyList<SourceRule> rules,
-        int index,
-        ref PendingMove? pendingMove,
-        ref bool policyChanged)
-    {
-        var rule = rules[index];
-        var displayName = RulePolicy.GetDisplayName(rule.Type);
-
-        ImGui.PushID((int)rule.Type);
-        var draw = ImGui.GetWindowDrawList();
-        var min = ImGui.GetCursorScreenPos();
-        var width = ImGui.GetContentRegionAvail().X;
-        draw.ChannelsSplit(2);
-        draw.ChannelsSetCurrent(1);
-        ImGui.BeginGroup();
-        ImGui.Dummy(new Vector2(width, UiTheme.Scaled(1)));
-        ImGui.Indent(UiTheme.Scaled(12));
-        ImGui.PushTextWrapPos(ImGui.GetCursorPosX() + width - UiTheme.Scaled(24));
-
-        if (ImGui.Button("::##drag"u8, CardHandleSize))
-        {
-            // 仅作为拖拽把手使用。
-        }
-
-        if (ImGui.IsItemHovered())
-        {
-            ImGui.SetTooltip("按住鼠标左键拖动卡片，调整分类或顺序。");
-        }
-
-        if (ImGui.BeginDragDropSource())
-        {
-            ImGuiDragDrop.SetSourcePayload(rule.Type);
-            ImGui.TextUnformatted($"正在移动：{displayName}");
-            ImGui.EndDragDropSource();
-        }
-
-        ImGui.SameLine();
-        ImGui.AlignTextToFramePadding();
-        ImGui.TextUnformatted(displayName);
-
-        ImGui.TextWrapped(GetSourceDescription(rule.Type));
-
-        if (tier == RuleTier.HighWeighted)
-        {
-            var weight = rule.Weight;
-            ImGui.SetNextItemWidth(UiTheme.Scaled(132f));
-            if (ImGui.InputDouble("分数##weight"u8, ref weight, 0.5, 1.0, "%.2f"))
-            {
-                if (this.plugin.Policy.TrySetWeight(rule.Type, weight))
-                {
-                    policyChanged = true;
-                }
-            }
-
-            if (ImGui.IsItemHovered())
-            {
-                ImGui.SetTooltip("分数越高，获取越难。设为 0 分可忽略该来源。");
-            }
-
-            if (rule.Weight <= RulePolicy.DisabledWeight)
-            {
-                ImGui.SameLine();
-                ImGui.AlignTextToFramePadding();
-                ImGui.TextDisabled("已忽略此来源");
-            }
-        }
-        else if (tier == RuleTier.Unconfigured)
-        {
-            ImGui.TextDisabled("将新来源拖到左栏或右栏即可启用。");
-        }
-        else
-        {
-            ImGui.TextDisabled("此来源按容易获取处理。移回“较难获取”后沿用原来的分数。");
-        }
-
-        ImGui.PopTextWrapPos();
-        ImGui.Unindent(UiTheme.Scaled(12));
-        ImGui.Dummy(new Vector2(0, UiTheme.Scaled(1)));
-        ImGui.EndGroup();
-
-        var stripe = tier switch
-        {
-            RuleTier.LowShortcut => UiFormat.ColorSuccess,
-            RuleTier.HighWeighted => UiFormat.ColorWarning,
-            _ => UiFormat.ColorMuted,
-        };
-        draw.ChannelsSetCurrent(0);
-        UiFormat.DrawStripeCardFrame(min, new Vector2(min.X + width, ImGui.GetItemRectMax().Y), stripe);
-        draw.ChannelsMerge();
-
-        if (pendingMove is not null)
-        {
-            ImGui.PopID();
-            return;
-        }
-
-        var cardCenterY = (ImGui.GetItemRectMin().Y + ImGui.GetItemRectMax().Y) * 0.5f;
-        if (ImGui.BeginDragDropTarget())
-        {
-            if (ImGuiDragDrop.TryAcceptSourcePayload(out var sourceType, ImGuiDragDropFlags.AcceptBeforeDelivery))
-            {
-                var sameTier = false;
-                var sourceIndex = -1;
-                for (var i = 0; i < rules.Count; i++)
-                {
-                    if (rules[i].Type != sourceType)
-                    {
-                        continue;
-                    }
-
-                    sameTier = true;
-                    sourceIndex = i;
-                    break;
-                }
-
-                if (!sameTier || sourceIndex != index)
-                {
-                    var insertAfter = ImGui.GetMousePos().Y > cardCenterY;
-                    var baseIndex = index - (sameTier && sourceIndex < index ? 1 : 0);
-                    pendingMove = new PendingMove(sourceType, tier, insertAfter ? baseIndex + 1 : baseIndex);
-                }
-            }
-
-            ImGui.EndDragDropTarget();
-        }
-
-        ImGui.PopID();
-    }
-
     private static string GetSourceDescription(AcquisitionSourceType type) => type switch
     {
         AcquisitionSourceType.NpcGilPurchase => "在 NPC 商店用金币购买。",
@@ -364,6 +328,4 @@ internal sealed partial class SettingsView
         AcquisitionSourceType.Gardening => "在房屋田地里种植或杂交获得。",
         _ => string.Empty,
     };
-
-    private sealed record PendingMove(AcquisitionSourceType Type, RuleTier Tier, int Index);
 }

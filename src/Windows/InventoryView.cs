@@ -1,3 +1,4 @@
+using StockMate.Rules;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -19,6 +20,7 @@ internal sealed partial class InventoryView
     private readonly Plugin plugin;
     private readonly InventoryScope scope;
     private readonly InventoryPageModel model;
+    private readonly MarketWorldPricesModal marketModal;
     private readonly DisposalConfirmModal confirmModal;
     private readonly UsageDetailModal usageModal;
     private readonly ManualOverrideNoteModal manualNoteModal;
@@ -35,8 +37,10 @@ internal sealed partial class InventoryView
         InventoryPageModel model,
         DisposalConfirmModal confirmModal,
         UsageDetailModal usageModal,
-        ManualOverrideNoteModal manualNoteModal)
+        ManualOverrideNoteModal manualNoteModal,
+        MarketWorldPricesModal marketModal)
     {
+        this.marketModal = marketModal;
         this.plugin = plugin;
         this.model = model;
         this.scope = model.Scope;
@@ -150,14 +154,16 @@ internal sealed partial class InventoryView
             ? $"显示 {stats.MaterialCount} 项制作材料，已隐藏 {stats.NonMaterialCount} 项其他物品"
             : $"共 {stats.TotalRows} 项物品（制作材料 {stats.MaterialCount} 项，其他物品 {stats.NonMaterialCount} 项）";
         UiFormat.DrawColoredText(UiFormat.ColorTextSoft, scopeLabel);
-        ImGui.SameLine();
         UiFormat.DrawStatusPill($"可精简 {lowCount}", UiFormat.ColorSuccess);
         ImGui.SameLine();
-        UiFormat.DrawStatusPill($"建议保留 {highCount}", UiFormat.ColorAccent);
+        UiFormat.DrawStatusPill($"建议保留 {highCount}", UiFormat.GetVerdictColor(RuleVerdict.HighDifficulty));
         ImGui.SameLine();
-        UiFormat.DrawStatusPill($"待确认 {pendingCount}", UiFormat.ColorWarning);
+        var priority = this.model.OnlyCraftingMaterials ? this.model.MaterialPriorityKeepCount : this.model.PriorityKeepCount;
+        UiFormat.DrawStatusPill($"优先保留 {priority}", UiFormat.GetVerdictColor(RuleVerdict.PriorityKeep));
         ImGui.SameLine();
-        UiFormat.DrawColoredText(UiFormat.ColorMuted, "右键点击物品或整理建议，可设置保护、修改建议或添加备注。");
+        UiFormat.DrawStatusPill($"待确认 {pendingCount}", UiFormat.GetVerdictColor(RuleVerdict.PendingReview));
+        ImGui.SameLine();
+        UiFormat.DrawColoredText(UiFormat.ColorMuted, "右键点击物品可修改建议或设置保护。");
     }
 
     private void DrawCoverageHeader(IReadOnlyList<ContainerSnapshot> containers, InventoryScanService inventory)
@@ -193,15 +199,18 @@ internal sealed partial class InventoryView
 
     private void DrawSelectionAndActionBar(IReadOnlyList<InventoryRowViewModel> visibleRows)
     {
+        this.DrawMarketActions(visibleRows);
         if (ImGui.SmallButton("全选当前列表"u8))
         {
             this.model.SelectAllVisible(visibleRows);
+            this.RequestSelected();
         }
 
         ImGui.SameLine();
         if (ImGui.SmallButton("勾选可精简物品"u8))
         {
             this.model.SelectLowDifficultyVisible(visibleRows);
+            this.RequestSelected();
         }
 
         if (ImGui.IsItemHovered())
@@ -213,6 +222,7 @@ internal sealed partial class InventoryView
         if (ImGui.SmallButton("反向选择"u8))
         {
             this.model.InvertVisibleSelection(visibleRows);
+            this.RequestSelected();
         }
 
         ImGui.SameLine();
@@ -280,18 +290,14 @@ internal sealed partial class InventoryView
             UiFormat.PushAmberButtonStyle();
             if (ImGui.Button("npc商店售卖"u8))
             {
-                this.confirmModal.Open(
-                    this.scope,
-                    DisposalActionKind.SellToNpcForGil,
-                    selectedRows.ToList(),
-                    () => this.model.ClearSelection());
+                this.OpenConfirmation(DisposalActionKind.SellToNpcForGil);
             }
 
             UiFormat.PopButtonStyle();
             if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
             {
                 ImGui.SetTooltip(
-                    "委托雇员直接卖给 NPC 商店换取金币。\n"
+                    "委托雇员执行 npc商店售卖。\n"
                     + "核对清单并确认后，系统会依次切换雇员，跳过受保护或无法售卖的物品。");
             }
 
@@ -301,11 +307,7 @@ internal sealed partial class InventoryView
         UiFormat.PushDangerButtonStyle();
         if (ImGui.Button("丢弃所选物品"u8))
         {
-            this.confirmModal.Open(
-                this.scope,
-                DisposalActionKind.Discard,
-                selectedRows.ToList(),
-                () => this.model.ClearSelection());
+            this.OpenConfirmation(DisposalActionKind.Discard);
         }
 
         UiFormat.PopButtonStyle();

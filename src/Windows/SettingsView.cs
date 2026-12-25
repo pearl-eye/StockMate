@@ -36,6 +36,12 @@ internal sealed partial class SettingsView
             ImGui.EndTabItem();
         }
 
+        if (ImGui.BeginTabItem("市场价格"u8))
+        {
+            this.DrawMarketTab();
+            ImGui.EndTabItem();
+        }
+
         ImGui.EndTabBar();
     }
 

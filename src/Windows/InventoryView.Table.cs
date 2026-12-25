@@ -1,3 +1,4 @@
+using StockMate.Ui;
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -15,10 +16,14 @@ internal sealed partial class InventoryView
 {
     private void DrawInventoryTable(IReadOnlyList<InventoryRowViewModel> rows)
     {
+        var config = this.plugin.Configuration.Market;
+        var showPrice = config.Enabled && config.ShowMarketPriceColumn;
+        var fetchVisible = config.Enabled && config.AutoFetchVisibleItems;
+        this.visibleIds.Clear();
         var tableHeight = MathF.Max(UiTheme.Scaled(180f), ImGui.GetContentRegionAvail().Y);
         if (!ImGui.BeginTable(
                 "StockMateScopeTableV3"u8,
-                8,
+                showPrice ? 9 : 8,
                 ImGuiTableFlags.BordersOuter
                     | ImGuiTableFlags.BordersInnerV
                     | ImGuiTableFlags.PadOuterX
@@ -42,8 +47,13 @@ internal sealed partial class InventoryView
             ImGuiTableColumnFlags.WidthFixed,
             UiTheme.Scaled(196f));
         ImGui.TableSetupColumn("回收单价"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(82f));
+        if (showPrice)
+        {
+            ImGui.TableSetupColumn("市场最低价"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(112f));
+        }
+
         ImGui.TableSetupColumn("用途 / 版本"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(136f));
-        ImGui.TableSetupColumn("重要程度 / 整理建议"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(244f));
+        ImGui.TableSetupColumn("重要程度 / 整理建议"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(config.Enabled ? 310f : 244f));
         ImGui.TableHeadersRow();
 
         var clipper = ImGui.ImGuiListClipper();
@@ -55,6 +65,11 @@ internal sealed partial class InventoryView
                 for (var i = clipper.DisplayStart; i < clipper.DisplayEnd; i++)
                 {
                     var row = rows[i];
+                    if (fetchVisible && row.IsMarketable)
+                    {
+                        this.visibleIds.Add(row.ItemId);
+                    }
+
                     ImGui.TableNextRow();
                     ImGui.PushID(row.SelectionKey);
 
@@ -84,6 +99,10 @@ internal sealed partial class InventoryView
                         if (ImGui.Checkbox("##chk"u8, ref isSelected))
                         {
                             this.model.SetSelected(row.SelectionKey, isSelected);
+                            if (isSelected)
+                            {
+                                this.RequestSelected();
+                            }
                         }
                     }
 
@@ -117,9 +136,7 @@ internal sealed partial class InventoryView
                         var specialNote = !string.IsNullOrEmpty(row.SpecialWeaponClassificationText)
                             ? $"\n特殊武器分类：{row.SpecialWeaponClassificationText}"
                             : string.Empty;
-                        var priceNote = row.CanSellToNpc
-                            ? $"npc商店售卖单价：{UiFormat.FormatGil(row.NpcSellPrice)}（合计约 {UiFormat.FormatGil(row.EstimatedNpcGil)}）"
-                            : "NPC 商店不收购此物品";
+                        var priceNote = InventoryPageModelBinder.PriceTooltip(row, this.plugin);
                         var usageBrief = row.Usage.HasUsage
                             ? $"\n制作用途：{row.Usage.FormatCompactLabel()}（点击“用途 / 版本”查看全部配方）"
                             : "\n暂无制作用途";
@@ -180,7 +197,7 @@ internal sealed partial class InventoryView
                         ImGui.SetTooltip(tip);
                     }
 
-                    // 6. 卖店单价
+                    // npc商店售卖单价
                     ImGui.TableNextColumn();
                     if (row.CanSellToNpc)
                     {
@@ -191,7 +208,17 @@ internal sealed partial class InventoryView
                         UiFormat.DrawColoredText(UiFormat.ColorMuted, "无法售卖");
                     }
 
-                    // 7. 用途 / 版本（悬停看前 10 种代表成品，点击打开完整反查弹窗）
+                    if (showPrice)
+                    {
+                        ImGui.TableNextColumn();
+                        UiFormat.DrawColoredText(row.Market?.IsPriceStale == true || row.MarketUnitPrice == null
+                            ? UiFormat.ColorMuted : UiFormat.ColorGold, row.MarketPriceText);
+                        if (ImGui.IsItemHovered())
+                        {
+                            ImGui.SetTooltip(InventoryPageModelBinder.PriceTooltip(row, this.plugin));
+                        }
+                    }
+
                     ImGui.TableNextColumn();
                     var usageLabel = row.Usage.FormatCompactLabel();
                     if (row.Usage.HasUsage)
@@ -228,7 +255,17 @@ internal sealed partial class InventoryView
 
                     if (ImGui.IsItemHovered())
                     {
-                        ImGui.SetTooltip(row.SourceSummary);
+                        ImGui.SetTooltip(InventoryPageModelBinder.PriceTooltip(row, this.plugin) + "\n" + row.SourceSummary);
+                    }
+
+                    if (row.IsCheapMarketAlternative)
+                    {
+                        ImGui.SameLine();
+                        UiFormat.DrawColoredText(UiFormat.ColorSuccess, "· 市场廉价");
+                        if (ImGui.IsItemHovered())
+                        {
+                            ImGui.SetTooltip(InventoryPageModelBinder.PriceTooltip(row, this.plugin));
+                        }
                     }
 
                     ImGui.PopID();
@@ -241,6 +278,10 @@ internal sealed partial class InventoryView
         }
 
         ImGui.EndTable();
+        if (fetchVisible)
+        {
+            this.RequestVisible();
+        }
 
         if (this.openContextMenuPopup && this.contextMenuRow is not null)
         {
@@ -268,6 +309,24 @@ internal sealed partial class InventoryView
         UiFormat.DrawColoredText(UiFormat.ColorGold, $"{row.DisplayName}（ID：{row.ItemId}）");
         UiFormat.TryCopyItemNameOnClick(row.DisplayName);
         ImGui.Separator();
+
+        if (this.plugin.Configuration.Market.Enabled)
+        {
+            ImGui.BeginDisabled(!row.IsMarketable);
+            if (ImGui.MenuItem("查看各服务器市价…"))
+            {
+                this.marketModal.Open(row);
+            }
+
+            if (ImGui.MenuItem("刷新此物品市价"))
+            {
+                var world = this.plugin.Inventory.CurrentHomeWorldId;
+                this.plugin.Market.RequestImmediatePrices([row.ItemId], world, forceRefresh: true);
+            }
+
+            ImGui.EndDisabled();
+            ImGui.Separator();
+        }
 
         var protLabel = isProtected ? "移出白名单" : "加入白名单（永久保护）";
         if (ImGui.MenuItem(protLabel))
