@@ -51,7 +51,7 @@ internal sealed class RecipeNoteOverlay(
         var book = new LayoutRect(view.X, view.Y, view.ScaledWidth, view.ScaledHeight);
         var mode = config.RecipeNoteDockMode;
         var free = mode == RecipeNoteDockMode.Free;
-        var layout = this.Place(book, screen, mode, data.Materials.Count, now);
+        var layout = this.Place(book, screen, mode, controller.GetVisibleMaterials(data).Count, now);
         var position = new Vector2(layout.X, layout.Y);
         if (free && config.RecipeNoteX >= 0 && config.RecipeNoteY >= 0)
             position = ClampPosition(new(config.RecipeNoteX, config.RecipeNoteY), screen, layout);
@@ -107,8 +107,9 @@ internal sealed class RecipeNoteOverlay(
         return Vector2.Clamp(pos, min, Vector2.Max(min, screen - new Vector2(layout.Width, layout.Height) - min));
     }
 
-    private RecipeDockPlacement Place(LayoutRect book, Vector2 screen, RecipeNoteDockMode mode, int rows, long now)
+    private RecipeDockPlacement Place(LayoutRect book, Vector2 screen, RecipeNoteDockMode mode, int visibleCount, long now)
     {
+        var rows = Math.Min(visibleCount, 12);
         var scale = UiTheme.Scale;
         var key = (book, screen, scale, mode, rows);
         if (this.layoutKey == key && now < this.layoutAfter)
@@ -217,7 +218,22 @@ internal sealed class RecipeNoteOverlay(
         ImGui.SameLine();
         this.DrawDockSelector();
 
-        var tableHeight = Math.Max(UiTheme.Scaled(74), ImGui.GetContentRegionAvail().Y - UiTheme.Scaled(148));
+        var recursive = controller.RecursiveProtect;
+        if (ImGui.Checkbox("包含各级配方材料", ref recursive))
+        {
+            controller.RecursiveProtect = recursive;
+            this.layoutAfter = 0;
+            if (!controller.TrySyncSelectedRecipe(Environment.TickCount64, out data))
+                return;
+        }
+        ImGui.SameLine();
+        if (ImGui.Button("加入白名单"))
+            controller.ProtectMaterials(data);
+        ImGui.SameLine();
+        if (ImGui.Button("打开主窗口"))
+            openMainWindow();
+
+        var tableHeight = Math.Max(UiTheme.Scaled(74), ImGui.GetContentRegionAvail().Y - UiTheme.Scaled(118));
         if (ImGui.BeginTable("##recipeMaterials", 6, ImGuiTableFlags.RowBg | ImGuiTableFlags.ScrollY
                 | ImGuiTableFlags.BordersInnerH, new Vector2(0, tableHeight)))
         {
@@ -232,7 +248,7 @@ internal sealed class RecipeNoteOverlay(
                 ImGui.TableSetupScrollFreeze(0, 1);
                 ImGui.TableHeadersRow();
                 foreach (var line in controller.GetVisibleMaterials(data))
-                    this.DrawRow(line);
+                    this.DrawRow(line, data.CraftCount);
             }
             finally
             {
@@ -287,15 +303,23 @@ internal sealed class RecipeNoteOverlay(
         }
     }
 
-    private void DrawRow(RecipeRestockLine line)
+    private void DrawRow(RecipeRestockLine line, int craftCount)
     {
         ImGui.TableNextRow();
         ImGui.TableNextColumn();
-        UiFormat.DrawGameIcon(plugin.TextureProvider, controller.GetMaterialIconId(line.ItemId), false, 18f);
+        UiFormat.DrawGameIcon(plugin.TextureProvider, line.IconId, false, 18f);
         UiFormat.TryCopyItemNameOnClick(line.DisplayName);
         var hovered = ImGui.IsItemHovered();
         ImGui.SameLine(0f, UiTheme.Scaled(4f));
-        UiFormat.DrawCopyableItemName(line.DisplayName, alignToFrame: false);
+        if (line.Depth > 0)
+        {
+            UiFormat.DrawColoredText(UiFormat.ColorMuted, RecipeNoteRestockController.FormatMaterialName(line));
+            UiFormat.TryCopyItemNameOnClick(line.DisplayName);
+        }
+        else
+        {
+            UiFormat.DrawCopyableItemName(line.DisplayName, alignToFrame: false);
+        }
         hovered |= ImGui.IsItemHovered();
         ImGui.TableNextColumn();
         ImGui.TextUnformatted(line.RequiredTotal.ToString());
@@ -304,7 +328,7 @@ internal sealed class RecipeNoteOverlay(
         ImGui.TableNextColumn();
         ImGui.TextUnformatted($"{line.RetainerQuantity} / {line.SaddleBagQuantity}");
         if (hovered || ImGui.IsItemHovered())
-            ImGui.SetTooltip(RecipeNoteRestockController.FormatMaterialTooltip(line, hovered));
+            ImGui.SetTooltip(RecipeNoteRestockController.FormatMaterialTooltip(line, craftCount, hovered));
         ImGui.TableNextColumn();
         UiFormat.DrawColoredText(line.ToWithdrawFromRetainers > 0 ? UiFormat.ColorGold : UiFormat.ColorMuted,
             line.ToWithdrawFromRetainers.ToString());
@@ -314,16 +338,6 @@ internal sealed class RecipeNoteOverlay(
 
     private void DrawActions(RecipeRestockSummary data)
     {
-        if (ImGui.Button("加入白名单"))
-            controller.ProtectMaterials(data);
-        ImGui.SameLine();
-        var recursive = controller.RecursiveProtect;
-        if (ImGui.Checkbox("包含各级配方材料", ref recursive))
-            controller.RecursiveProtect = recursive;
-        ImGui.SameLine();
-        if (ImGui.Button("打开主窗口"))
-            openMainWindow();
-
         var service = plugin.RecipeRestock;
         if (service.IsRunning || service.IsOpeningBell)
         {

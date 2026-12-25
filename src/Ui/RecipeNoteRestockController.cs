@@ -22,7 +22,9 @@ internal sealed class RecipeNoteRestockController
     private readonly IDataManager dataManager;
     private readonly IDalamudPluginInterface pluginInterface;
 
-    private readonly Dictionary<uint, uint> materialIcons = [];
+    private Dictionary<uint, RecipeSubRecipeSpec>? subRecipes;
+    private IReadOnlyList<RecipeRestockLine> missingMaterials = [];
+    private bool lastEvaluatedRecursive;
     private RecipeRestockSummary? summary;
     private List<RecipeWithdrawTask> tasks = [];
     private uint resultIconId;
@@ -83,6 +85,7 @@ internal sealed class RecipeNoteRestockController
             if (this.recursiveProtect != value)
             {
                 this.recursiveProtect = value;
+                this.refreshAfterTick = 0;
                 this.stateVersion++;
             }
         }
@@ -115,9 +118,6 @@ internal sealed class RecipeNoteRestockController
 
         return this.artisanLoaded;
     }
-
-    public uint GetMaterialIconId(uint itemId)
-        => this.materialIcons.TryGetValue(itemId, out var icon) ? icon : 0u;
 
     public void SetCraftCount(int value)
     {
@@ -199,6 +199,7 @@ internal sealed class RecipeNoteRestockController
             || this.summary.RecipeId != selected->RecipeId
             || this.summary.ResultItemId != selected->ItemId
             || this.summary.CraftCount != this.craftCount
+            || this.lastEvaluatedRecursive != this.recursiveProtect
             || this.snapshotRevision != this.plugin.Inventory.SnapshotRevision
             || nowTick >= this.refreshAfterTick)
         {
@@ -214,34 +215,12 @@ internal sealed class RecipeNoteRestockController
     }
 
     public IReadOnlyList<RecipeRestockLine> GetVisibleMaterials(RecipeRestockSummary data)
-    {
-        if (!this.onlyNeeded)
-        {
-            return data.Materials;
-        }
-
-        var filtered = new List<RecipeRestockLine>(data.Materials.Count);
-        foreach (var line in data.Materials)
-        {
-            if (line.BagQuantity < line.RequiredTotal)
-            {
-                filtered.Add(line);
-            }
-        }
-
-        return filtered;
-    }
+        => this.onlyNeeded ? this.missingMaterials : data.Materials;
 
     public void ProtectMaterials(RecipeRestockSummary data)
     {
-        if (this.recursiveProtect && !this.plugin.Knowledge.IsReady)
-        {
-            this.Notify("正在读取配方，请稍后再试。");
-            return;
-        }
-
         var seen = new HashSet<uint> { data.ResultItemId };
-        var pending = new Stack<uint>(data.Materials.Select(static m => m.ItemId));
+        var pending = new Stack<uint>(data.Materials.Where(static m => !m.IsCrystal).Select(static m => m.ItemId));
         while (pending.TryPop(out var id))
         {
             if (id == 0 || id is >= 2 and <= 19 || !seen.Add(id))
@@ -254,7 +233,17 @@ internal sealed class RecipeNoteRestockController
                 continue;
             }
 
-            foreach (var recipe in this.plugin.Knowledge.GetCraftingRecipes(id))
+            var recipes = this.plugin.Knowledge.GetCraftingRecipes(id);
+            if (recipes.Count == 0 && this.subRecipes != null && this.subRecipes.TryGetValue(id, out var subRecipe))
+            {
+                foreach (var item in subRecipe.Ingredients)
+                {
+                    if (!item.IsCrystal && !seen.Contains(item.ItemId))
+                        pending.Push(item.ItemId);
+                }
+            }
+
+            foreach (var recipe in recipes)
             {
                 foreach (var ingredient in recipe.Ingredients)
                 {
@@ -277,7 +266,7 @@ internal sealed class RecipeNoteRestockController
     }
 
     public bool CanStartWithdraw(RecipeRestockSummary data)
-        => this.tasks.Count > 0 && data.CraftCount == this.craftCount;
+        => this.tasks.Count > 0 && data.CraftCount == this.craftCount && this.lastEvaluatedRecursive == this.recursiveProtect;
 
     public void StartWithdraw(RecipeRestockSummary data)
     {
@@ -291,16 +280,22 @@ internal sealed class RecipeNoteRestockController
         this.stateVersion++;
     }
 
-    public static string FormatMaterialTooltip(RecipeRestockLine line, bool includeCopyHint)
+    public static string FormatMaterialName(RecipeRestockLine line)
+        => line.Depth > 0 ? new string(' ', line.Depth * 2) + "└ " + line.DisplayName : line.DisplayName;
+
+    public static string FormatMaterialTooltip(RecipeRestockLine line, int craftCount, bool includeCopyHint)
     {
         var locations = line.Sources.Select(static s =>
             $"{s.LocationName} ×{s.Quantity}（普通品质 {s.NqQuantity} / 高品质 {s.HqQuantity}） {s.PageSummary}"
             + (s.IsFreshThisSession ? string.Empty : " · 本次登录前的记录"));
         var hint = includeCopyHint ? " · 左键点击可复制名称" : string.Empty;
-        var body = string.Join("\n", locations);
-        return string.IsNullOrEmpty(body)
-            ? $"{line.DisplayName} · 每次制作需要 {line.AmountPerCraft}{hint}\n当前库存为零"
-            : $"{line.DisplayName} · 每次制作需要 {line.AmountPerCraft}{hint}\n{body}";
+        var body = line.IsCrystal ? $"背包 ×{line.BagQuantity}" : string.Join("\n", locations);
+        var need = line.Depth > 0
+            ? $"次级配方材料 · 制作 {craftCount} 次共需 {line.RequiredTotal}"
+            : line.RequiredTotal != line.AmountPerCraft * craftCount
+                ? $"含次级配方 · 制作 {craftCount} 次共需 {line.RequiredTotal}"
+                : $"每次制作需要 {line.AmountPerCraft}";
+        return $"{line.DisplayName} · {need}{hint}\n{(body.Length == 0 ? "当前库存为零" : body)}";
     }
 
     public static string FormatCrystalsInline(RecipeRestockSummary data)
@@ -321,13 +316,27 @@ internal sealed class RecipeNoteRestockController
         return $"水晶（背包 / 需求）：{string.Join("  ·  ", parts)}";
     }
 
-    private bool RefreshCore(uint recipeId, uint resultId, long nowTick)
+    private Dictionary<uint, RecipeSubRecipeSpec> BuildSubRecipes()
     {
-        if (!this.dataManager.GetExcelSheet<Recipe>().TryGetRow(recipeId, out var row) || row.ItemResult.RowId != resultId)
+        var selected = new Dictionary<uint, Recipe>();
+        foreach (var recipe in this.dataManager.GetExcelSheet<Recipe>())
         {
-            return false;
+            var id = recipe.ItemResult.RowId;
+            if (id == 0 || id is >= 2 and <= 19 || recipe.AmountResult == 0)
+                continue;
+            if (!selected.TryGetValue(id, out var current) || Rank(recipe).CompareTo(Rank(current)) < 0)
+                selected[id] = recipe;
         }
 
+        return selected.ToDictionary(pair => pair.Key, pair =>
+            new RecipeSubRecipeSpec(pair.Key, pair.Value.AmountResult, ReadIngredients(pair.Value)));
+
+        static (bool Quest, bool Expert, uint RowId) Rank(Recipe recipe)
+            => (recipe.Quest.RowId != 0, recipe.IsExpert, recipe.RowId);
+    }
+
+    private static IReadOnlyList<RecipeIngredientSpec> ReadIngredients(Recipe row)
+    {
         var ingredients = new List<RecipeIngredientSpec>();
         for (var i = 0; i < Math.Min(row.Ingredient.Count, row.AmountIngredient.Count); i++)
         {
@@ -337,6 +346,22 @@ internal sealed class RecipeNoteRestockController
             {
                 ingredients.Add(new(id, amount, id is >= 2 and <= 19));
             }
+        }
+
+        return ingredients;
+    }
+
+    private bool RefreshCore(uint recipeId, uint resultId, long nowTick)
+    {
+        if (!this.dataManager.GetExcelSheet<Recipe>().TryGetRow(recipeId, out var row) || row.ItemResult.RowId != resultId)
+            return false;
+
+        var ingredients = ReadIngredients(row);
+        if (this.recursiveProtect)
+        {
+            var recipes = this.subRecipes ??= this.BuildSubRecipes();
+            ingredients = RecipeRestockPlanner.ExpandIngredients(resultId, this.craftCount, ingredients,
+                id => recipes.GetValueOrDefault(id));
         }
 
         var crystals = new Dictionary<uint, int>();
@@ -367,12 +392,8 @@ internal sealed class RecipeNoteRestockController
 
         this.tasks = RecipeRestockPlanner.BuildWithdrawTasks(data, inventory.GetItemMetadata);
         this.resultIconId = result.IconId;
-        this.materialIcons.Clear();
-        foreach (var line in data.Materials)
-        {
-            this.materialIcons[line.ItemId] = inventory.GetItemMetadata(line.ItemId).IconId;
-        }
-
+        this.missingMaterials = data.Materials.Where(static line => line.BagQuantity < line.RequiredTotal).ToArray();
+        this.lastEvaluatedRecursive = this.recursiveProtect;
         this.summary = data;
         this.snapshotRevision = inventory.SnapshotRevision;
         this.refreshAfterTick = nowTick + 400;

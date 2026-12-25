@@ -20,7 +20,6 @@ namespace StockMate.NativeUi;
 /// </summary>
 internal sealed partial class RecipeNoteAddon : AttachedAddon
 {
-    private const int MaxMaterialRowPool = 8;
     private const float PanelContentWidth = 556f;
     private const float SummaryContentWidth = 446f;
     private const float ColNameWidth = 212f;
@@ -62,6 +61,7 @@ internal sealed partial class RecipeNoteAddon : AttachedAddon
     private NumericInputNode? craftCountInput;
     private CheckboxNode? onlyNeededCheckbox;
     private DropDownNode<RecipeNoteDockMode>? dockDropDown;
+    private ScrollingNode? materialScroll;
     private TextNode? emptyMaterialsNode;
     private TextNode? crystalsNode;
     private CheckboxNode? recursiveCheckbox;
@@ -187,6 +187,7 @@ internal sealed partial class RecipeNoteAddon : AttachedAddon
         this.craftCountInput = null;
         this.onlyNeededCheckbox = null;
         this.dockDropDown = null;
+        this.materialScroll = null;
         this.emptyMaterialsNode = null;
         this.crystalsNode = null;
         this.recursiveCheckbox = null;
@@ -318,6 +319,7 @@ internal sealed partial class RecipeNoteAddon : AttachedAddon
             var visibleMaterials = this.controller.GetVisibleMaterials(data);
             if (visibleMaterials.Count != this.lastVisibleMaterialCount)
             {
+                this.ResizeMaterialList(visibleMaterials.Count);
                 this.lastVisibleMaterialCount = visibleMaterials.Count;
                 needsResize = true;
             }
@@ -329,11 +331,11 @@ internal sealed partial class RecipeNoteAddon : AttachedAddon
                 {
                     var line = visibleMaterials[i];
                     rowNodes.BoundDisplayName = line.DisplayName;
-                    rowNodes.Row.IsVisible = true;
-                    rowNodes.Icon.IconID = this.controller.GetMaterialIconId(line.ItemId);
+                    rowNodes.Icon.IconID = line.IconId;
                     rowNodes.Icon.ItemTooltip = line.ItemId;
-                    rowNodes.Name.String = line.DisplayName;
-                    var tooltip = RecipeNoteRestockController.FormatMaterialTooltip(line, includeCopyHint: true);
+                    rowNodes.Name.String = RecipeNoteRestockController.FormatMaterialName(line);
+                    rowNodes.Name.Role = line.Depth > 0 ? UITextRole.Secondary : UITextRole.Body;
+                    var tooltip = RecipeNoteRestockController.FormatMaterialTooltip(line, data.CraftCount, includeCopyHint: true);
                     rowNodes.Name.TextTooltip = tooltip;
                     rowNodes.Need.String = line.RequiredTotal.ToString();
                     rowNodes.Bag.String = line.BagQuantity.ToString();
@@ -354,13 +356,7 @@ internal sealed partial class RecipeNoteAddon : AttachedAddon
                 else
                 {
                     rowNodes.BoundDisplayName = string.Empty;
-                    rowNodes.Row.IsVisible = false;
                 }
-            }
-
-            if (this.emptyMaterialsNode is not null)
-            {
-                this.emptyMaterialsNode.IsVisible = visibleMaterials.Count == 0;
             }
 
             if (this.crystalsNode is not null)
@@ -430,6 +426,33 @@ internal sealed partial class RecipeNoteAddon : AttachedAddon
             this.panelRoot.RecalculateLayout();
             this.SetContentSize(new Vector2(PanelContentWidth, MathF.Max(140f, this.panelRoot.Height) + this.ContentPadding.Y));
         }
+    }
+
+    private unsafe void ResizeMaterialList(int count)
+    {
+        if (this.materialScroll is not { } scroll || this.emptyMaterialsNode is null)
+            return;
+
+        using (scroll.SuspendLayout())
+        {
+            scroll.Height = count == 0 ? 22f : MathF.Min(count * 25f + 4f, 248f);
+            this.emptyMaterialsNode.IsVisible = count == 0;
+            while (this.materialRows.Count < count)
+            {
+                var row = this.CreateMaterialRow();
+                this.materialRows.Add(row);
+                scroll.AddNode(row.Row);
+                row.Icon.AddLinkedEvent(scroll.ScrollBarNode, 5, AtkEventType.MouseWheel);
+                row.Name.AddLinkedEvent(scroll.ScrollBarNode, 5, AtkEventType.MouseWheel);
+                row.Other.AddLinkedEvent(scroll.ScrollBarNode, 5, AtkEventType.MouseWheel);
+            }
+
+            for (var i = 0; i < this.materialRows.Count; i++)
+                this.materialRows[i].Row.IsVisible = i < count;
+        }
+
+        scroll.RecalculateLayout();
+        scroll.ScrollToStart();
     }
 
     private void CopyResultName()
