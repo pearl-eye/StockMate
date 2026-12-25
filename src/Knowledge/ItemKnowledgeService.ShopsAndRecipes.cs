@@ -462,7 +462,7 @@ public sealed partial class ItemKnowledgeService
                     ? $"{shopName}（{buyPrice.ToString("N0", CultureInfo.InvariantCulture)} 金币）"
                     : shopName;
 
-                GetCollector(collectors, itemId).AddGilShop(label, hasGate);
+                GetCollector(collectors, itemId).AddGilShop(label, hasGate, buyPrice);
             }
         }
     }
@@ -545,7 +545,7 @@ public sealed partial class ItemKnowledgeService
                 foreach (var recv in listing.ReceiveItems)
                 {
                     var itemId = recv.Item.RowId;
-                    if (recv.ReceiveCount == 0 || itemId <= GilItemId || itemId > MaxValidGameItemId)
+                    if (itemId <= GilItemId || itemId > MaxValidGameItemId)
                     {
                         continue;
                     }
@@ -553,7 +553,10 @@ public sealed partial class ItemKnowledgeService
                     var collector = GetCollector(collectors, itemId);
                     if (isPureGilListing)
                     {
-                        collector.AddGilShop($"{shopName}（{costText}）", hasGate);
+                        var total = validCosts.Sum(static cost => (long)cost.Count);
+                        var count = Math.Max(1L, (long)recv.ReceiveCount);
+                        var unitPrice = (uint)Math.Min(uint.MaxValue, (total + count - 1) / count);
+                        collector.AddGilShop($"{shopName}（{costText}）", hasGate, unitPrice);
                     }
                     else
                     {

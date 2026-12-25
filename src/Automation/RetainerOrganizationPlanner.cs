@@ -41,7 +41,8 @@ public sealed record OrganizationItemFact(
     IReadOnlyList<AcquisitionSourceType> EffectiveSources,
     RuleVerdict EffectiveVerdict,
     bool IsWhitelisted,
-    string WhitelistNote);
+    string WhitelistNote,
+    double? DifficultyScore = null);
 
 /// <summary>
 /// 单条待搬运/待归位物品记录（按来源容器 + 物品 ID + NQ/HQ 聚合）。
@@ -49,33 +50,23 @@ public sealed record OrganizationItemFact(
 public sealed class OrganizationMoveEntry
 {
     public required string EntryKey { get; init; }
-
     public required uint ItemId { get; init; }
-
     public required string DisplayName { get; init; }
-
     public required uint IconId { get; init; }
-
     public required bool IsHq { get; init; }
 
     public required int TotalQuantity { get; init; }
-
     public required int SourceSlotCount { get; init; }
-
     public required uint StackSize { get; init; }
 
     public required InventoryScope SourceScope { get; init; }
-
     public string? SourceRetainerKey { get; init; }
-
     public required string SourceName { get; init; }
 
     public required string MatchedRuleId { get; init; }
-
     public required string MatchedRuleName { get; init; }
 
     public string? TargetRetainerKey { get; init; }
-
     public required string TargetRetainerName { get; init; }
 
     public required IReadOnlyList<string> RuleCandidateRetainerKeys { get; init; }
@@ -95,33 +86,23 @@ public sealed class RetainerCapacityProjection
     public const int DefaultMaxSlots = 175;
 
     public required string RetainerKey { get; init; }
-
     public required string RetainerName { get; init; }
-
     public required int SortOrder { get; init; }
-
     public required bool IsAvailable { get; init; }
 
     public string? AssignedRuleId { get; init; }
-
     public string? AssignedRuleName { get; init; }
 
     public required int CurrentUsedSlots { get; init; }
-
     public int MaxSlots { get; init; } = DefaultMaxSlots;
 
     public required int OutboundSlots { get; init; }
-
     public required int InboundNewSlots { get; init; }
-
     public required int InboundStackedGroups { get; init; }
-
     public required int ProjectedUsedSlots { get; init; }
-
     public required int OverflowSlotCount { get; init; }
 
     public int NetSlotDelta => this.ProjectedUsedSlots - this.CurrentUsedSlots;
-
     public bool IsOverCapacity => this.OverflowSlotCount > 0 || this.ProjectedUsedSlots > this.MaxSlots;
 }
 
@@ -211,14 +192,7 @@ public static class RetainerOrganizationPlanner
             return false;
         }
 
-        if (rule.VerdictFilter == OrganizationVerdictFilter.LowDifficultyOnly
-            && fact.EffectiveVerdict != RuleVerdict.LowDifficulty)
-        {
-            return false;
-        }
-
-        if (rule.VerdictFilter == OrganizationVerdictFilter.HighDifficultyOnly
-            && fact.EffectiveVerdict != RuleVerdict.HighDifficulty)
+        if (!rule.MatchesDifficulty(fact.EffectiveVerdict, fact.DifficultyScore))
         {
             return false;
         }

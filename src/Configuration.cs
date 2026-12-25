@@ -1,3 +1,4 @@
+using StockMate.Market;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -67,9 +68,16 @@ public sealed class Configuration : IPluginConfiguration
 
     public bool SpecialWeaponLinearProgress { get; set; } = true;
 
+    public MarketConfiguration Market { get; set; } = new();
+
     public int Version { get; set; } = RulePolicy.CurrentVersion;
 
     public int RulePolicyVersion { get; set; } = RulePolicy.CurrentVersion;
+
+    public double LowDifficultyMaxScore { get; set; } = RulePolicy.DefaultLowDifficultyMaxScore;
+    public double PriorityKeepMinScore { get; set; } = RulePolicy.DefaultPriorityKeepMinScore;
+    public uint NpcGilPurchaseMaxUnitPrice { get; set; } = RulePolicy.DefaultNpcGilPurchaseMaxUnitPrice;
+    public double ExpensiveNpcGilWeight { get; set; } = RulePolicy.DefaultExpensiveNpcGilWeight;
 
     public List<SourceRule> Rules { get; set; } = RulePolicy.CreateDefaultRules();
 
@@ -83,6 +91,8 @@ public sealed class Configuration : IPluginConfiguration
     /// </summary>
     public void Normalize()
     {
+        this.Market ??= new();
+        this.Market.Normalize();
         if (!Enum.IsDefined(this.ThemeMode))
         {
             this.ThemeMode = UiThemeMode.AutoGameTheme;
@@ -103,13 +113,13 @@ public sealed class Configuration : IPluginConfiguration
             this.RecipeNoteDockMode = RecipeNoteDockMode.Auto;
         }
 
-        this.Rules = RulePolicy.NormalizeRules(this.Rules, this.RulePolicyVersion);
-        this.RulePolicyVersion = RulePolicy.CurrentVersion;
+        this.ApplyPolicy(this.CreatePolicy());
         this.ManualOverrides = ManualOverrideStore.NormalizeEntries(this.ManualOverrides);
         this.OrganizationRulesByCharacter = RetainerOrganizationStore.NormalizeDictionary(this.OrganizationRulesByCharacter);
     }
 
-    public RulePolicy CreatePolicy() => new(this.Rules, this.RulePolicyVersion);
+    public RulePolicy CreatePolicy() => new(this.Rules, this.RulePolicyVersion,
+        this.LowDifficultyMaxScore, this.PriorityKeepMinScore, this.NpcGilPurchaseMaxUnitPrice, this.ExpensiveNpcGilWeight);
 
     public ManualOverrideStore CreateManualOverrides() => new(this.ManualOverrides);
 
@@ -119,6 +129,10 @@ public sealed class Configuration : IPluginConfiguration
     {
         ArgumentNullException.ThrowIfNull(policy);
         this.Rules = policy.Rules.Select(static rule => rule.Clone()).ToList();
+        this.LowDifficultyMaxScore = policy.LowDifficultyMaxScore;
+        this.PriorityKeepMinScore = policy.PriorityKeepMinScore;
+        this.NpcGilPurchaseMaxUnitPrice = policy.NpcGilPurchaseMaxUnitPrice;
+        this.ExpensiveNpcGilWeight = policy.ExpensiveNpcGilWeight;
         this.RulePolicyVersion = RulePolicy.CurrentVersion;
     }
 
@@ -136,7 +150,6 @@ public sealed class Configuration : IPluginConfiguration
 
     public void ResetRulePolicyToDefaults()
     {
-        this.Rules = RulePolicy.CreateDefaultRules();
-        this.RulePolicyVersion = RulePolicy.CurrentVersion;
+        this.ApplyPolicy(new RulePolicy());
     }
 }

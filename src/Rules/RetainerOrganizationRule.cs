@@ -39,6 +39,8 @@ public enum OrganizationVerdictFilter
     Any = 0,
     LowDifficultyOnly = 1,
     HighDifficultyOnly = 2,
+    PriorityKeepOnly = 3,
+    KeepAndPriorityOnly = 4,
 }
 
 /// <summary>
@@ -73,6 +75,10 @@ public sealed class RetainerOrganizationRule
 
     public OrganizationVerdictFilter VerdictFilter { get; set; } = OrganizationVerdictFilter.Any;
 
+    public double? MinDifficultyScore { get; set; }
+
+    public double? MaxDifficultyScore { get; set; }
+
     public string WhitelistNoteKeyword { get; set; } = string.Empty;
 
     public bool HasAnyCondition =>
@@ -82,7 +88,28 @@ public sealed class RetainerOrganizationRule
         || this.RequireWhitelisted
         || this.RequireMasterOrExpert
         || this.VerdictFilter != OrganizationVerdictFilter.Any
+        || this.MinDifficultyScore.HasValue || this.MaxDifficultyScore.HasValue
         || !string.IsNullOrWhiteSpace(this.WhitelistNoteKeyword);
+
+    public bool MatchesDifficulty(RuleVerdict verdict, double? score)
+    {
+        if ((this.MinDifficultyScore.HasValue || this.MaxDifficultyScore.HasValue)
+            && (score is not double value || !double.IsFinite(value) || value <= 0
+                || value < this.MinDifficultyScore || value > this.MaxDifficultyScore))
+        {
+            return false;
+        }
+
+        return this.VerdictFilter switch
+        {
+            OrganizationVerdictFilter.Any => true,
+            OrganizationVerdictFilter.LowDifficultyOnly => verdict == RuleVerdict.LowDifficulty,
+            OrganizationVerdictFilter.HighDifficultyOnly => verdict == RuleVerdict.HighDifficulty,
+            OrganizationVerdictFilter.PriorityKeepOnly => verdict == RuleVerdict.PriorityKeep,
+            OrganizationVerdictFilter.KeepAndPriorityOnly => verdict is RuleVerdict.HighDifficulty or RuleVerdict.PriorityKeep,
+            _ => false,
+        };
+    }
 
     public string GetEffectiveTitle()
     {
@@ -144,6 +171,24 @@ public sealed class RetainerOrganizationRule
         {
             blocks.Add("建议保留");
         }
+        else if (this.VerdictFilter == OrganizationVerdictFilter.PriorityKeepOnly)
+        {
+            blocks.Add("优先保留");
+        }
+        else if (this.VerdictFilter == OrganizationVerdictFilter.KeepAndPriorityOnly)
+        {
+            blocks.Add("建议保留及优先保留");
+        }
+
+        if (this.MinDifficultyScore is double min)
+        {
+            blocks.Add($"获取难度 ≥ {min}");
+        }
+
+        if (this.MaxDifficultyScore is double max)
+        {
+            blocks.Add($"获取难度 ≤ {max}");
+        }
 
         if (!string.IsNullOrWhiteSpace(this.WhitelistNoteKeyword))
         {
@@ -166,6 +211,8 @@ public sealed class RetainerOrganizationRule
         RequireWhitelisted = this.RequireWhitelisted,
         RequireMasterOrExpert = this.RequireMasterOrExpert,
         VerdictFilter = this.VerdictFilter,
+        MinDifficultyScore = this.MinDifficultyScore,
+        MaxDifficultyScore = this.MaxDifficultyScore,
         WhitelistNoteKeyword = this.WhitelistNoteKeyword,
     };
 
@@ -208,6 +255,16 @@ public sealed class RetainerOrganizationRule
             (raw.AssignedRetainerKeys ?? []).Select(static key => key?.Trim() ?? string.Empty),
             usedRetainerKeys);
 
+        static double? Bound(double? value) =>
+            value is double score && double.IsFinite(score) && score >= 0 ? score : null;
+
+        var min = Bound(raw.MinDifficultyScore);
+        var max = Bound(raw.MaxDifficultyScore);
+        if (min > max)
+        {
+            (min, max) = (max, min);
+        }
+
         return new RetainerOrganizationRule
         {
             RuleId = id,
@@ -230,6 +287,8 @@ public sealed class RetainerOrganizationRule
             RequireWhitelisted = raw.RequireWhitelisted,
             RequireMasterOrExpert = raw.RequireMasterOrExpert,
             VerdictFilter = Enum.IsDefined(raw.VerdictFilter) ? raw.VerdictFilter : OrganizationVerdictFilter.Any,
+            MinDifficultyScore = min,
+            MaxDifficultyScore = max,
             WhitelistNoteKeyword = noteKw,
         };
     }

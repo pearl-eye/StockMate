@@ -21,6 +21,10 @@ public sealed class ItemKnowledgeProfile
 
     public IReadOnlyList<AcquisitionEvidence> Evidences { get; init; } = [];
 
+    public uint? LowestNpcBuyPrice { get; init; }
+
+    public bool LowestNpcBuyPriceHasGate { get; init; }
+
     public IReadOnlyList<AcquisitionSourceType> DistinctSources { get; init; } = [];
 
     public bool IsUnobtainable { get; init; }

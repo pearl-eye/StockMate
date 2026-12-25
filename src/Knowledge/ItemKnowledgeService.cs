@@ -106,15 +106,10 @@ public sealed partial class ItemKnowledgeService : IDisposable
     public ItemEvaluationResult EvaluateItem(uint itemId, RulePolicy policy)
     {
         var result = this.currentState.RecursiveEvaluator.Evaluate(itemId, policy);
-        if (this.specialWeapons.IsSpecialWeapon(itemId) && result.Verdict.Verdict != RuleVerdict.HighDifficulty)
+        if (this.specialWeapons.IsSpecialWeapon(itemId)
+            && result.Verdict.Verdict is RuleVerdict.LowDifficulty or RuleVerdict.PendingReview)
         {
-            var elevatedVerdict = new VerdictResult(
-                RuleVerdict.HighDifficulty,
-                result.Verdict.DifficultyScore ?? double.MaxValue,
-                result.Verdict.LowShortcutHits,
-                result.Verdict.HighWeightedHits,
-                result.Verdict.EasiestHighSources);
-            return result with { Verdict = elevatedVerdict };
+            return result with { Verdict = result.Verdict with { Verdict = RuleVerdict.HighDifficulty } };
         }
 
         return result;
@@ -149,6 +144,9 @@ public sealed partial class ItemKnowledgeService : IDisposable
             ? []
             : evidences.Select(static e => e.SourceType).Distinct().ToArray();
 
+        var prices = evidences.Where(static e => e.SourceType == AcquisitionSourceType.NpcGilPurchase
+            && e.NpcBuyUnitPrice > 0);
+        var lowest = prices.Min(static e => e.NpcBuyUnitPrice);
         var specialWeapon = this.specialWeapons.TryClassify(itemId, out var sw) ? sw : null;
         var profile = new ItemKnowledgeProfile
         {
@@ -158,6 +156,9 @@ public sealed partial class ItemKnowledgeService : IDisposable
             IsCraftable = isCraftable,
             ExclusionReason = exclusionReason,
             Evidences = evidences,
+            LowestNpcBuyPrice = lowest,
+            LowestNpcBuyPriceHasGate = lowest.HasValue && prices
+                .Where(e => e.NpcBuyUnitPrice == lowest).All(static e => !string.IsNullOrEmpty(e.GateNote)),
             DistinctSources = distinctSources,
             IsUnobtainable = state.UnobtainableItemIds.Contains(itemId),
             PrimaryGreyHintTag = state.PrimaryGreyTagByItem.TryGetValue(itemId, out var greyTag) ? greyTag : null,
@@ -238,7 +239,8 @@ public sealed partial class ItemKnowledgeService : IDisposable
         new(
             id => this.GetProfileFromState(state, id).DistinctSources,
             id => state.RecipesByResultItem.TryGetValue(id, out var list) ? list : [],
-            this.GetItemDisplayName);
+            this.GetItemDisplayName,
+            getLowestNpcBuyPrice: id => this.GetProfileFromState(state, id).LowestNpcBuyPrice);
 
     private KnowledgeIndexState CreateEmptyState(bool isReady)
     {
