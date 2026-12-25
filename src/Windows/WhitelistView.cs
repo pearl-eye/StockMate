@@ -575,7 +575,11 @@ internal sealed partial class WhitelistView
 
         ImGui.BeginDisabled(store.ProtectedCount == 0);
         UiFormat.PushAmberButtonStyle();
-        if (ImGui.Button($"仅清空全部保护 ({store.ProtectedCount})##clrProtOnly", new Vector2(UiTheme.Scaled(180f), 0f)))
+        if (UiControls.HoldButton(
+                $"长按仅清空全部保护 ({store.ProtectedCount})##clrProtOnly",
+                new Vector2(UiTheme.Scaled(210f), 0f),
+                duration: 0.9f,
+                holdTooltip: "按住鼠标左键约 0.9 秒蓄力确认，仅解除永久保护（保留备注与人工结论），松手即取消。"))
         {
             var unlocked = store.ClearAllProtection();
             if (unlocked > 0)
@@ -599,7 +603,11 @@ internal sealed partial class WhitelistView
 
         ImGui.SameLine(0f, UiTheme.Scaled(8f));
         UiFormat.PushDangerButtonStyle();
-        if (ImGui.Button($"清空全部标记 ({store.Count})##clrAllMarks", new Vector2(UiTheme.Scaled(180f), 0f)))
+        if (UiControls.HoldButton(
+                $"长按清空全部标记 ({store.Count})##clrAllMarks",
+                new Vector2(UiTheme.Scaled(198f), 0f),
+                duration: 1.0f,
+                holdTooltip: "按住鼠标左键约 1 秒蓄力确认，将清空全部白名单、备注与人工覆盖（不可撤销），松手即取消。"))
         {
             var cleared = store.ClearAll();
             if (cleared > 0)
@@ -626,6 +634,7 @@ internal sealed partial class WhitelistView
             ImGui.CloseCurrentPopup();
         }
 
+        UiFormat.DrawOrnateGoldWindowFrame(compact: true);
         ImGui.EndPopup();
     }
 

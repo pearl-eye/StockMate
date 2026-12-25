@@ -141,13 +141,20 @@ internal sealed partial class SettingsView
         if (ImGui.BeginPopupModal(ResetPopupId, ref this.resetPopupOpen, ImGuiWindowFlags.AlwaysAutoResize))
         {
             ImGui.TextWrapped("将把两档来源分布、同档排序和所有高难度权重恢复为初始默认值。");
-            if (ImGui.Button("确认恢复"u8, PopupButtonSize))
+            ImGui.Spacing();
+            UiFormat.PushAmberButtonStyle();
+            if (UiControls.HoldButton(
+                    "长按确认恢复默认##confirmResetPolicy",
+                    new Vector2(UiTheme.Scaled(168f), 0f),
+                    duration: 0.8f,
+                    holdTooltip: "按住鼠标左键约 0.8 秒蓄力确认恢复默认策略，松手即取消。"))
             {
                 this.plugin.ResetPolicyToDefaults();
                 this.resetPopupOpen = false;
                 ImGui.CloseCurrentPopup();
             }
 
+            UiFormat.PopButtonStyle();
             ImGui.SameLine();
             if (ImGui.Button("取消"u8, PopupButtonSize))
             {
@@ -155,6 +162,7 @@ internal sealed partial class SettingsView
                 ImGui.CloseCurrentPopup();
             }
 
+            UiFormat.DrawOrnateGoldWindowFrame(compact: true);
             ImGui.EndPopup();
         }
     }
