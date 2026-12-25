@@ -9,6 +9,7 @@ using Lumina.Excel;
 using Lumina.Excel.Sheets;
 using StockMate.Inventory;
 using StockMate.Rules;
+using StockMate.SpecialWeapons;
 
 namespace StockMate.Knowledge;
 
@@ -54,6 +55,7 @@ public sealed partial class ItemKnowledgeService : IDisposable
     private readonly IDataManager dataManager;
     private readonly IPluginLog log;
     private readonly string configDirectory;
+    private readonly SpecialWeaponCatalog specialWeapons;
     private readonly Task indexBuildTask;
     private readonly object catalogBuildLock = new();
 
@@ -67,11 +69,16 @@ public sealed partial class ItemKnowledgeService : IDisposable
     private Dictionary<uint, CatalogItemEntry> catalogById = [];
     private IReadOnlyList<WhitelistPresetDefinition> whitelistPresets = [];
 
-    public ItemKnowledgeService(IDataManager dataManager, IPluginLog log, string configDirectory)
+    public ItemKnowledgeService(
+        IDataManager dataManager,
+        IPluginLog log,
+        string configDirectory,
+        SpecialWeaponCatalog? specialWeapons = null)
     {
         this.dataManager = dataManager;
         this.log = log;
         this.configDirectory = configDirectory;
+        this.specialWeapons = specialWeapons ?? SpecialWeaponCatalog.Empty;
         this.itemSheet = dataManager.GetExcelSheet<Item>();
         this.currentState = this.CreateEmptyState(isReady: false);
 
@@ -93,12 +100,24 @@ public sealed partial class ItemKnowledgeService : IDisposable
     }
 
     /// <summary>
-    /// 结合直接获取来源与半成品子配方递归查询，按当前策略评估物品结论。
+    /// 结合直接获取来源、半成品子配方递归查询与特殊武器内置分类，按当前策略评估物品结论。
     /// 结果按策略 Revision 缓存，后台索引就绪或修改规则后自动实时重算。
     /// </summary>
     public ItemEvaluationResult EvaluateItem(uint itemId, RulePolicy policy)
     {
-        return this.currentState.RecursiveEvaluator.Evaluate(itemId, policy);
+        var result = this.currentState.RecursiveEvaluator.Evaluate(itemId, policy);
+        if (this.specialWeapons.IsSpecialWeapon(itemId) && result.Verdict.Verdict != RuleVerdict.HighDifficulty)
+        {
+            var elevatedVerdict = new VerdictResult(
+                RuleVerdict.HighDifficulty,
+                result.Verdict.DifficultyScore ?? double.MaxValue,
+                result.Verdict.LowShortcutHits,
+                result.Verdict.HighWeightedHits,
+                result.Verdict.EasiestHighSources);
+            return result with { Verdict = elevatedVerdict };
+        }
+
+        return result;
     }
 
     public IReadOnlyList<CraftingRecipeInfo> GetCraftingRecipes(uint itemId)
@@ -130,6 +149,7 @@ public sealed partial class ItemKnowledgeService : IDisposable
             ? []
             : evidences.Select(static e => e.SourceType).Distinct().ToArray();
 
+        var specialWeapon = this.specialWeapons.TryClassify(itemId, out var sw) ? sw : null;
         var profile = new ItemKnowledgeProfile
         {
             ItemId = itemId,
@@ -143,6 +163,7 @@ public sealed partial class ItemKnowledgeService : IDisposable
             PrimaryGreyHintTag = state.PrimaryGreyTagByItem.TryGetValue(itemId, out var greyTag) ? greyTag : null,
             SupplementalNotes = state.SupplementalNotesByItem.TryGetValue(itemId, out var notes) ? notes : [],
             Usage = state.UsageByItem.TryGetValue(itemId, out var usage) ? usage : MaterialUsageSummary.Empty,
+            SpecialWeapon = specialWeapon,
         };
 
         state.ProfileCache.TryAdd(itemId, profile);
@@ -165,7 +186,7 @@ public sealed partial class ItemKnowledgeService : IDisposable
     {
         if (itemId == 0)
         {
-            exclusionReason = "无效物品";
+            exclusionReason = "未知物品";
             return false;
         }
 
@@ -175,7 +196,7 @@ public sealed partial class ItemKnowledgeService : IDisposable
             return ClassifyItemScope(item, isIngredient, out exclusionReason).IsMaterialInScope;
         }
 
-        exclusionReason = IsCrystal(itemId, 0) ? "水晶" : !isIngredient ? "非配方原料" : null;
+        exclusionReason = IsCrystal(itemId, 0) ? "水晶" : !isIngredient ? "其他物品" : null;
         return exclusionReason is null;
     }
 
@@ -196,7 +217,7 @@ public sealed partial class ItemKnowledgeService : IDisposable
         exclusionReason = isCrystal ? "水晶"
             : equippable ? "装备"
             : isConsumable ? "消耗品"
-            : !isIngredient ? "非配方原料"
+            : !isIngredient ? "其他物品"
             : null;
         return (isCrystal, isGear, isConsumable, isMeal, isMedicine, exclusionReason is null);
     }

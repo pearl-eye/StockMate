@@ -1,9 +1,6 @@
 using System;
 using System.Collections.Generic;
-using Dalamud.Game.Inventory;
 using Dalamud.Plugin.Services;
-using FFXIVClientStructs.FFXIV.Client.Game;
-using FFXIVClientStructs.FFXIV.Client.UI.Agent;
 using FFXIVClientStructs.FFXIV.Component.Exd;
 using Lumina.Excel;
 using Lumina.Excel.Sheets;
@@ -19,7 +16,7 @@ namespace StockMate.Achievements;
 /// <summary>
 /// 成就奖励与收藏柜检索服务：
 /// 1) 从本地游戏表构建全部 192 个「成就界面道具奖励」目录（含 94 个可入收藏柜装备与 98 个坐骑/宠物/鸟甲/幻卡等其他道具，以及失物管理人回购信息）；
-/// 2) 实时读取角色成就完成位图、成就奖励领取位图、收藏柜（实时优先 + 本地持久化缓存兜底）、投影台（实时优先 + 本地持久化缓存兜底）、非入柜消耗品解锁状态与各容器持有位置；
+/// 2) 复用共享全容器持有读取器与共享成就读取器，评估每个道具奖励的领取、入柜、持有与解锁状态；
 /// 3) 生成「待领取 / 待存入收藏柜 / 已领取未使用 / 疑似丢弃可回购 / 待确认收藏柜 / 已入收藏柜 / 已解锁」分类报告；
 /// 4) 支持调用 AgentAchievement.OpenById 一键定位到游戏内对应成就。
 /// 全程只读本地游戏状态与数据表，不会自动领取奖励或移动任何物品。
@@ -40,31 +37,12 @@ public sealed class AchievementArmoireService
 
     private const string RepurchaseShopNamePrefix = "再次购买成就报酬";
     private const double EvaluationIntervalSeconds = 0.75d;
-    private const double AutoRequestRetrySeconds = 6.0d;
-    private const int MaxAutoRequestAttempts = 3;
-
-    private static readonly (GameInventoryType Type, string Label)[] LiveHeldContainers =
-    [
-        (GameInventoryType.EquippedItems, "已装备"),
-        (GameInventoryType.ArmoryMainHand, "兵装库"),
-        (GameInventoryType.ArmoryOffHand, "兵装库"),
-        (GameInventoryType.ArmoryHead, "兵装库"),
-        (GameInventoryType.ArmoryBody, "兵装库"),
-        (GameInventoryType.ArmoryHands, "兵装库"),
-        (GameInventoryType.ArmoryWaist, "兵装库"),
-        (GameInventoryType.ArmoryLegs, "兵装库"),
-        (GameInventoryType.ArmoryFeets, "兵装库"),
-        (GameInventoryType.ArmoryEar, "兵装库"),
-        (GameInventoryType.ArmoryNeck, "兵装库"),
-        (GameInventoryType.ArmoryWrist, "兵装库"),
-        (GameInventoryType.ArmoryRings, "兵装库"),
-        (GameInventoryType.ArmorySoulCrystal, "兵装库"),
-    ];
 
     private readonly IDataManager dataManager;
-    private readonly IGameInventory gameInventory;
     private readonly IPluginLog log;
     private readonly InventoryScanService inventory;
+    private readonly CharacterItemOwnershipReader ownershipReader;
+    private readonly CharacterAchievementReader achievementReader;
 
     private CatalogData? catalog;
     private bool catalogBuildFailed;
@@ -72,41 +50,27 @@ public sealed class AchievementArmoireService
     private DateTime lastEvaluationUtc = DateTime.MinValue;
     private long lastEvaluatedSnapshotRevision = -1;
     private AchievementArmoireReport cachedReport = AchievementArmoireReport.Empty;
-    private DateTime lastRequestAttemptUtc = DateTime.MinValue;
-    private int autoRequestAttempts;
     private bool bitmapDiagnosticLogged;
 
     public AchievementArmoireService(
         IDataManager dataManager,
-        IGameInventory gameInventory,
         IPluginLog log,
-        InventoryScanService inventory)
+        InventoryScanService inventory,
+        CharacterItemOwnershipReader ownershipReader,
+        CharacterAchievementReader achievementReader)
     {
         this.dataManager = dataManager;
-        this.gameInventory = gameInventory;
         this.log = log;
         this.inventory = inventory;
+        this.ownershipReader = ownershipReader;
+        this.achievementReader = achievementReader;
     }
 
     /// <summary>是否已成功读取到当前角色的成就完成位图（需先请求成就列表或打开过游戏内成就界面）。</summary>
-    public unsafe bool IsAchievementDataLoaded
-    {
-        get
-        {
-            var achievement = CsAchievement.Instance();
-            return achievement != null && achievement->IsLoaded();
-        }
-    }
+    public bool IsAchievementDataLoaded => this.achievementReader.IsLoaded;
 
     /// <summary>是否正在等待服务端返回角色成就数据。</summary>
-    public unsafe bool IsAchievementRequestPending
-    {
-        get
-        {
-            var achievement = CsAchievement.Instance();
-            return achievement != null && achievement->State == CsAchievement.AchievementState.Requested;
-        }
-    }
+    public bool IsAchievementRequestPending => this.achievementReader.IsRequestPending;
 
     /// <summary>
     /// 返回当前角色成就与收藏柜检索报告（0.75 秒节流 + 库存快照修订号 + 角色切换检测，可在绘制循环中安全调用）。
@@ -143,111 +107,25 @@ public sealed class AchievementArmoireService
         this.lastEvaluatedSnapshotRevision = -1;
     }
 
-    /// <summary>
-    /// 进入本页时自动请求一次成就数据（等价于打开游戏内成就界面时的数据拉取）。
-    /// 失败后间隔重试，最多自动尝试 3 次，之后由玩家手动点击「读取成就数据」或打开游戏成就界面。
-    /// </summary>
-    public unsafe void EnsureAchievementDataRequested()
+    /// <summary>进入本页时自动请求一次成就数据（复用共享成就读取器）。</summary>
+    public void EnsureAchievementDataRequested()
     {
         this.HandleCharacterChangeIfNeeded();
-
-        if (!this.inventory.IsLoggedIn)
-        {
-            return;
-        }
-
-        var achievement = CsAchievement.Instance();
-        if (achievement == null)
-        {
-            return;
-        }
-
-        if (achievement->IsLoaded())
-        {
-            this.autoRequestAttempts = 0;
-            return;
-        }
-
-        if (achievement->State == CsAchievement.AchievementState.Requested
-            || this.autoRequestAttempts >= MaxAutoRequestAttempts)
-        {
-            return;
-        }
-
-        var now = DateTime.UtcNow;
-        if ((now - this.lastRequestAttemptUtc).TotalSeconds < AutoRequestRetrySeconds)
-        {
-            return;
-        }
-
-        this.lastRequestAttemptUtc = now;
-        this.autoRequestAttempts++;
-        achievement->RequestCompletedAchievements();
-        this.log.Information($"[StockMate] 已自动请求角色成就数据（第 {this.autoRequestAttempts} 次）。");
+        this.achievementReader.EnsureRequested();
     }
 
     /// <summary>手动请求角色成就数据（由玩家点击按钮触发）。</summary>
-    public unsafe bool RequestAchievementData()
+    public bool RequestAchievementData()
     {
         this.HandleCharacterChangeIfNeeded();
-
-        if (!this.inventory.IsLoggedIn)
-        {
-            return false;
-        }
-
-        var achievement = CsAchievement.Instance();
-        if (achievement == null || achievement->IsLoaded())
-        {
-            return false;
-        }
-
-        this.lastRequestAttemptUtc = DateTime.UtcNow;
-        this.autoRequestAttempts = 0;
-        if (achievement->State != CsAchievement.AchievementState.Requested)
-        {
-            achievement->RequestCompletedAchievements();
-            this.log.Information("[StockMate] 已手动请求角色成就数据。");
-        }
-
-        return true;
+        return this.achievementReader.RequestManual();
     }
 
     /// <summary>打开游戏内成就界面（角色 → 成就）。</summary>
-    public unsafe bool OpenAchievementUi()
-    {
-        if (!this.inventory.IsLoggedIn)
-        {
-            return false;
-        }
-
-        var agent = AgentAchievement.Instance();
-        if (agent == null)
-        {
-            return false;
-        }
-
-        agent->Show();
-        return true;
-    }
+    public bool OpenAchievementUi() => this.achievementReader.OpenAchievementUi();
 
     /// <summary>一键打开游戏内成就界面并直接定位到指定成就（便于直接点击领取奖励）。</summary>
-    public unsafe bool OpenAchievementById(uint achievementId)
-    {
-        if (!this.inventory.IsLoggedIn || achievementId == 0)
-        {
-            return false;
-        }
-
-        var agent = AgentAchievement.Instance();
-        if (agent == null)
-        {
-            return false;
-        }
-
-        agent->OpenById(achievementId);
-        return true;
-    }
+    public bool OpenAchievementById(uint achievementId) => this.achievementReader.OpenAchievementById(achievementId);
 
     private void HandleCharacterChangeIfNeeded()
     {
@@ -258,8 +136,7 @@ public sealed class AchievementArmoireService
         }
 
         this.lastCharacterKey = currentKey;
-        this.autoRequestAttempts = 0;
-        this.lastRequestAttemptUtc = DateTime.MinValue;
+        this.achievementReader.SyncCharacterState();
         this.lastEvaluationUtc = DateTime.MinValue;
         this.lastEvaluatedSnapshotRevision = -1;
         this.bitmapDiagnosticLogged = false;
@@ -554,120 +431,18 @@ public sealed class AchievementArmoireService
 
     private unsafe AchievementArmoireReport Evaluate(CatalogData data, DateTime nowUtc)
     {
-        var snapshot = this.inventory.CurrentSnapshot;
-
         var achievement = CsAchievement.Instance();
         var achievementLoaded = this.inventory.IsLoggedIn && achievement != null && achievement->IsLoaded();
 
         var uiState = CsUIState.Instance();
-        var (cabinetLive, cabinetSynced, dresserItemIds) = this.inventory.ReadAndSyncWardrobe(nowUtc);
-        var dresserLive = dresserItemIds is not null;
+        // 复用共享全容器持有定位器（收藏柜单独按 InArmoire 判定，不重复混入 HeldLocations，与历史语义一致）。
+        var ownership = this.ownershipReader.Capture(
+            nowUtc,
+            filterItemIds: achievementLoaded ? data.ItemIds : [],
+            includeArmoireInLocations: false,
+            includeDresserInLocations: true);
 
-        var cabinetCachedAtUtc = snapshot?.ArmoireScannedAtUtc ?? default;
-        var hasCabinetData = cabinetLive || cabinetCachedAtUtc != default;
-        HashSet<uint>? cachedCabinetRows = null;
-        if ((!cabinetLive || cabinetSynced) && snapshot is not null && cabinetCachedAtUtc != default)
-        {
-            cachedCabinetRows = [.. snapshot.ArmoireCabinetRowIds];
-        }
-
-        var dresserCachedAtUtc = snapshot?.GlamourDresserScannedAtUtc ?? default;
-        if (!dresserLive && snapshot is not null && dresserCachedAtUtc != default)
-        {
-            dresserItemIds = [.. snapshot.GlamourDresserItemIds];
-        }
-
-        var liveHeld = new Dictionary<uint, List<string>>();
-        var snapshotHeld = new Dictionary<uint, List<string>>();
-        if (achievementLoaded)
-        {
-            // 1) 实时兵装库 / 装备栏（不在库存快照范围内，单独读取）。
-            foreach (var (type, label) in LiveHeldContainers)
-            {
-                var items = this.gameInventory.GetInventoryItems(type);
-                foreach (var item in items)
-                {
-                    if (item.IsEmpty || item.Quantity <= 0)
-                    {
-                        continue;
-                    }
-
-                    var itemId = item.BaseItemId;
-                    if (data.ItemIds.Contains(itemId))
-                    {
-                        AddLocation(liveHeld, itemId, label);
-                    }
-                }
-            }
-
-            // 1.5) 实时当前打开雇员的装备栏（若当前正打开雇员，实时优先于本地缓存）。
-            string? liveRetainerEquippedKey = null;
-            if (this.inventory.ActiveRetainerId != 0)
-            {
-                var invManager = InventoryManager.Instance();
-                var retEqContainer = invManager != null
-                    ? invManager->GetInventoryContainer((InventoryType)GameInventoryType.RetainerEquippedItems)
-                    : null;
-                if (retEqContainer != null && (retEqContainer->IsLoaded || (retEqContainer->Items != null && retEqContainer->Size > 0)))
-                {
-                    liveRetainerEquippedKey = this.inventory.ActiveRetainerKey;
-                    var activeRetName = this.inventory.ActiveRetainerName;
-                    var eqLabel = string.IsNullOrWhiteSpace(activeRetName)
-                        ? "当前雇员装备中"
-                        : $"雇员「{activeRetName}」装备中";
-                    var eqItems = this.gameInventory.GetInventoryItems(GameInventoryType.RetainerEquippedItems);
-                    foreach (var item in eqItems)
-                    {
-                        if (item.IsEmpty || item.Quantity <= 0)
-                        {
-                            continue;
-                        }
-
-                        var itemId = item.BaseItemId;
-                        if (data.ItemIds.Contains(itemId))
-                        {
-                            AddLocation(liveHeld, itemId, eqLabel);
-                        }
-                    }
-                }
-            }
-
-            // 2) 背包 / 陆行鸟包 / 已缓存的雇员仓库与雇员装备栏（复用库存快照）。
-            if (snapshot is not null)
-            {
-                foreach (var container in snapshot.Containers)
-                {
-                    var label = FormatContainerLocation(container);
-                    foreach (var stack in container.Items)
-                    {
-                        if (stack.Quantity > 0 && data.ItemIds.Contains(stack.ItemId))
-                        {
-                            AddLocation(snapshotHeld, stack.ItemId, label);
-                        }
-                    }
-                }
-
-                foreach (var (retKey, equippedSnap) in snapshot.RetainerEquippedByKey)
-                {
-                    if (string.Equals(retKey, liveRetainerEquippedKey, StringComparison.Ordinal))
-                    {
-                        continue;
-                    }
-
-                    var eqLabel = string.IsNullOrWhiteSpace(equippedSnap.RetainerName)
-                        ? "雇员装备中"
-                        : $"雇员「{equippedSnap.RetainerName}」装备中";
-                    foreach (var itemId in equippedSnap.ItemIds)
-                    {
-                        if (data.ItemIds.Contains(itemId))
-                        {
-                            AddLocation(snapshotHeld, itemId, eqLabel);
-                        }
-                    }
-                }
-            }
-        }
-
+        var hasCabinetData = ownership.HasCabinetData;
         var rewardBitmapSpan = achievementLoaded
             ? new ReadOnlySpan<byte>((byte*)achievement + RewardBitmapOffset, RewardBitmapByteLength)
             : ReadOnlySpan<byte>.Empty;
@@ -679,12 +454,9 @@ public sealed class AchievementArmoireService
             var rawBit = completed && AchievementArmoireEvaluator.ReadRewardBitmapBit(rewardBitmapSpan, entry.RewardIndex);
             var claimed = rawBit;
 
-            var inArmoire = false;
-            if (entry.CanStoreInArmoire && hasCabinetData)
-            {
-                inArmoire = cachedCabinetRows?.Contains(entry.CabinetRowId)
-                    ?? (cabinetLive && uiState != null && uiState->Cabinet.IsItemInCabinet(entry.CabinetRowId));
-            }
+            var inArmoire = entry.CanStoreInArmoire
+                && hasCabinetData
+                && ownership.IsInArmoireByCabinetRow(entry.CabinetRowId);
 
             var unlockStatus = ItemUnlockStatus.NotApplicable;
             if (completed && !entry.CanStoreInArmoire && uiState != null)
@@ -701,25 +473,8 @@ public sealed class AchievementArmoireService
                 }
             }
 
-            var heldLocations = new List<string>();
-            if (completed)
-            {
-                if (liveHeld.TryGetValue(entry.ItemId, out var liveLocations))
-                {
-                    AddUniqueRange(heldLocations, liveLocations);
-                }
-
-                if (snapshotHeld.TryGetValue(entry.ItemId, out var snapshotLocations))
-                {
-                    AddUniqueRange(heldLocations, snapshotLocations);
-                }
-            }
-
-            var heldInDresser = completed && dresserItemIds is not null && dresserItemIds.Contains(entry.ItemId);
-            if (heldInDresser)
-            {
-                AddUnique(heldLocations, dresserLive ? "投影台" : "投影台(缓存)");
-            }
+            var heldLocations = completed ? ownership.GetLocations(entry.ItemId) : [];
+            var heldInDresser = completed && ownership.IsInGlamourDresser(entry.ItemId);
 
             var state = AchievementArmoireEvaluator.DetermineState(
                 completed: completed,
@@ -764,49 +519,12 @@ public sealed class AchievementArmoireService
         return new AchievementArmoireReport(
             catalogReady: true,
             achievementDataLoaded: achievementLoaded,
-            cabinetDataLive: cabinetLive,
-            cabinetCachedAtUtc: cabinetCachedAtUtc,
-            glamourDresserDataLive: dresserLive,
-            glamourDresserCachedAtUtc: dresserCachedAtUtc,
+            cabinetDataLive: ownership.CabinetDataLive,
+            cabinetCachedAtUtc: ownership.CabinetCachedAtUtc,
+            glamourDresserDataLive: ownership.GlamourDresserDataLive,
+            glamourDresserCachedAtUtc: ownership.GlamourDresserCachedAtUtc,
             entries: statuses,
             kindOptions: data.KindOptions);
-    }
-
-    private static string FormatContainerLocation(ContainerSnapshot container) => container.Scope switch
-    {
-        InventoryScope.PlayerBag or InventoryScope.SaddleBag or InventoryScope.PremiumSaddleBag =>
-            $"{InventoryKeys.GetScopeTitle(container.Scope)}第{container.Page}页",
-        InventoryScope.Retainer => string.IsNullOrWhiteSpace(container.RetainerName)
-            ? "雇员仓库"
-            : $"雇员「{container.RetainerName}」",
-        _ => "库存",
-    };
-
-    private static void AddLocation(Dictionary<uint, List<string>> map, uint itemId, string label)
-    {
-        if (!map.TryGetValue(itemId, out var labels))
-        {
-            labels = [];
-            map[itemId] = labels;
-        }
-
-        AddUnique(labels, label);
-    }
-
-    private static void AddUnique(List<string> labels, string label)
-    {
-        if (!labels.Contains(label))
-        {
-            labels.Add(label);
-        }
-    }
-
-    private static void AddUniqueRange(List<string> target, List<string> source)
-    {
-        foreach (var label in source)
-        {
-            AddUnique(target, label);
-        }
     }
 
     private sealed record RepurchaseOffer(string ShopName, uint Price, bool IsAchievementRepurchaseShop);

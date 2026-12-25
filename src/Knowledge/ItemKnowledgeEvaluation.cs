@@ -40,17 +40,22 @@ public sealed record ItemEvaluationResult(
 {
     public string FormatCompactVerdictLabel(ItemKnowledgeProfile profile)
     {
+        if (profile.SpecialWeapon is { } specialWeapon)
+        {
+            return specialWeapon.FormatShortTag();
+        }
+
         var baseText = this.Verdict.FormatBaseLabel();
 
         if (this.ResolvedViaSubRecipe)
         {
             var subTag = this.Verdict.Verdict switch
             {
-                RuleVerdict.LowDifficulty => "子配方易得",
+                RuleVerdict.LowDifficulty => "原料容易获取",
                 RuleVerdict.HighDifficulty when this.Verdict.EasiestHighSources.Count > 0 =>
-                    $"子配方·{RulePolicy.GetShortName(this.Verdict.EasiestHighSources[0])}",
-                RuleVerdict.HighDifficulty => "子配方高难",
-                _ => "子配方待确认",
+                    $"原料来源：{RulePolicy.GetShortName(this.Verdict.EasiestHighSources[0])}",
+                RuleVerdict.HighDifficulty => "原料较难获取",
+                _ => "原料来源待确认",
             };
             return $"{baseText} · {subTag}";
         }
@@ -62,7 +67,7 @@ public sealed record ItemEvaluationResult(
             RuleVerdict.HighDifficulty when this.Verdict.EasiestHighSources.Count > 0 =>
                 RulePolicy.GetShortName(this.Verdict.EasiestHighSources[0]),
             RuleVerdict.PendingReview when profile.IsUnobtainable =>
-                "绝版物品",
+                "暂时无法获取",
             RuleVerdict.PendingReview when profile.Evidences.Count > 0 =>
                 RulePolicy.GetShortName(profile.Evidences[0].SourceType),
             RuleVerdict.PendingReview when !string.IsNullOrEmpty(profile.PrimaryGreyHintTag) =>
@@ -81,17 +86,23 @@ public sealed record ItemEvaluationResult(
     {
         var sb = new StringBuilder();
 
+        if (profile.SpecialWeapon is { } specialWeapon)
+        {
+            sb.Append("特殊武器分类：").AppendLine(specialWeapon.FormatFullClassification());
+            sb.AppendLine("特殊武器默认建议保留。");
+        }
+
         if (!profile.IsMaterialInScope && !string.IsNullOrEmpty(profile.ExclusionReason))
         {
-            sb.Append("材料范围：非制作材料（").Append(profile.ExclusionReason).AppendLine("）");
+            sb.Append("物品类别：").AppendLine(profile.ExclusionReason);
         }
         else if (profile.IsCraftable)
         {
-            sb.AppendLine("材料范围：制作配方原料（可制作半成品）");
+            sb.AppendLine("物品类别：可制作的半成品");
         }
         else
         {
-            sb.AppendLine("材料范围：制作配方原料");
+            sb.AppendLine("物品类别：制作原料");
         }
 
         if (this.ResolvedViaSubRecipe && this.ChosenRecipe is not null)
@@ -99,7 +110,7 @@ public sealed record ItemEvaluationResult(
             switch (this.Verdict.Verdict)
             {
                 case RuleVerdict.LowDifficulty:
-                    sb.AppendLine("判定依据：递归查询子配方后，全部底层原料均可低难度获取。");
+                    sb.AppendLine("制作所需的原料都容易获取。");
                     break;
 
                 case RuleVerdict.HighDifficulty:
@@ -107,15 +118,15 @@ public sealed record ItemEvaluationResult(
                     var bottleneck = this.ChosenRecipe.BottleneckNames.Count > 0
                         ? string.Join("、", this.ChosenRecipe.BottleneckNames)
                         : string.Join("、", this.Verdict.EasiestHighSources.Select(RulePolicy.GetDisplayName));
-                    sb.Append("判定依据：递归子配方判定为高难度（难度分 ").Append(scoreText)
-                        .Append("，瓶颈原料：").Append(bottleneck).AppendLine("）");
+                    sb.Append("原料获取难度：").Append(scoreText)
+                        .Append("，主要难点：").Append(bottleneck).AppendLine("。");
                     break;
 
                 default:
                     var pendingNames = this.ChosenRecipe.BottleneckNames.Count > 0
                         ? string.Join("、", this.ChosenRecipe.BottleneckNames)
                         : "未知原料";
-                    sb.Append("判定依据：子配方含待人工确认原料（").Append(pendingNames).AppendLine("），保守归入待人工确认。");
+                    sb.Append("以下原料的获取方式待确认：").Append(pendingNames).AppendLine("。");
                     break;
             }
         }
@@ -124,32 +135,32 @@ public sealed record ItemEvaluationResult(
             switch (this.Verdict.Verdict)
             {
                 case RuleVerdict.LowDifficulty:
-                    sb.Append("判定依据：命中低难度捷径 -> ")
+                    sb.Append("容易获取的渠道：")
                         .AppendLine(string.Join("、", this.Verdict.LowShortcutHits.Select(RulePolicy.GetDisplayName)));
                     break;
 
                 case RuleVerdict.HighDifficulty:
                     var scoreText = this.Verdict.DifficultyScore?.ToString("0.##", CultureInfo.InvariantCulture) ?? "1";
                     var easiest = string.Join("、", this.Verdict.EasiestHighSources.Select(RulePolicy.GetDisplayName));
-                    sb.Append("判定依据：高难度加权（难度分 ").Append(scoreText).Append("，最易路线：").Append(easiest).AppendLine("）");
+                    sb.Append("获取难度：").Append(scoreText).Append("，最容易的获取方式：").Append(easiest).AppendLine("。");
                     break;
 
                 default:
                     if (profile.IsUnobtainable)
                     {
-                        sb.AppendLine("判定依据：索引标记为【绝版 / 暂不可获取】物品，归入待人工确认，请谨慎保留。");
+                        sb.AppendLine("当前版本暂时无法获取。");
                     }
                     else if (profile.DistinctSources.Count > 0)
                     {
-                        sb.AppendLine("判定依据：已识别获取来源但当前未启用（待配置或权重为 0），归入待人工确认。");
+                        sb.AppendLine("这些获取渠道的难度规则尚未启用。");
                     }
                     else if (!string.IsNullOrEmpty(profile.PrimaryGreyHintTag))
                     {
-                        sb.Append("判定依据：来源属于灰色补充范围（").Append(profile.PrimaryGreyHintTag).AppendLine("），归入待人工确认。");
+                        sb.Append("已知来源：").Append(profile.PrimaryGreyHintTag).AppendLine("。");
                     }
                     else
                     {
-                        sb.AppendLine("判定依据：未命中已接入来源索引（可能来自任务、成就、活动限定或版本新增渠道，待人工确认）。");
+                        sb.AppendLine("暂未记录获取渠道。");
                     }
 
                     break;
@@ -158,14 +169,14 @@ public sealed record ItemEvaluationResult(
 
         if (profile.Evidences.Count > 0)
         {
-            sb.AppendLine("直接来源证据：");
+            sb.AppendLine("获取渠道：");
             const int maxLines = 10;
             var shown = 0;
             foreach (var ev in profile.Evidences)
             {
                 if (shown >= maxLines)
                 {
-                    sb.Append("• ……另有 ").Append(profile.Evidences.Count - shown).AppendLine(" 条直接来源证据");
+                    sb.Append("• 另有 ").Append(profile.Evidences.Count - shown).AppendLine(" 条获取记录");
                     break;
                 }
 
@@ -176,7 +187,7 @@ public sealed record ItemEvaluationResult(
 
         if (profile.SupplementalNotes.Count > 0)
         {
-            sb.AppendLine("补充来源与备注：");
+            sb.AppendLine("补充说明：");
             foreach (var note in profile.SupplementalNotes.Take(5))
             {
                 sb.Append("• ").AppendLine(note);
@@ -186,7 +197,7 @@ public sealed record ItemEvaluationResult(
         if (this.ChosenRecipe is not null)
         {
             var bookNote = this.ChosenRecipe.Recipe.RequiresMasterBook ? "（秘籍配方）" : string.Empty;
-            sb.Append("子配方展开").Append(bookNote).AppendLine("（已排除水晶，采纳最易配方）：");
+            sb.Append("推荐配方").Append(bookNote).AppendLine("：");
             sb.Append("└─ ").Append(rootItemName);
             if (this.ChosenRecipe.Recipe.AmountResult > 1)
             {
@@ -198,7 +209,7 @@ public sealed record ItemEvaluationResult(
             AppendRecipeTree(sb, this.ChosenRecipe, "   ", ref lineBudget);
             if (lineBudget <= 0)
             {
-                sb.AppendLine("   ……（子配方较深，已省略其余分支）");
+                sb.AppendLine("   ……");
             }
         }
 
@@ -230,7 +241,7 @@ public sealed record ItemEvaluationResult(
                 .Append(ing.ItemName)
                 .Append(" ×")
                 .Append(ing.Amount)
-                .Append(" -> ")
+                .Append(" · ")
                 .AppendLine(verdictSummary);
 
             if (ing.Evaluation.ResolvedViaSubRecipe && ing.Evaluation.ChosenRecipe is not null && lineBudget > 0)
@@ -246,12 +257,12 @@ public sealed record ItemEvaluationResult(
 
         if (eval.HitCycleOrDepthLimit)
         {
-            return $"{label}（循环配方保护）";
+            return label;
         }
 
         if (eval.ResolvedViaSubRecipe)
         {
-            return $"{label}（子配方）";
+            return $"{label}（制作获得）";
         }
 
         if (eval.Verdict.Verdict == RuleVerdict.LowDifficulty && eval.Verdict.LowShortcutHits.Count > 0)
@@ -264,6 +275,6 @@ public sealed record ItemEvaluationResult(
             return $"{label} [{string.Join("/", eval.Verdict.EasiestHighSources.Select(RulePolicy.GetShortName))}]";
         }
 
-        return $"{label}（未命中已启用来源）";
+        return label;
     }
 }
