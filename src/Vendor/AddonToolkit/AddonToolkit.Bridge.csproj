@@ -1,0 +1,55 @@
+<Project Sdk="Dalamud.NET.Sdk/15.0.0">
+  <PropertyGroup>
+    <AssemblyName>AddonToolkit</AssemblyName>
+    <RootNamespace>AddonToolkit</RootNamespace>
+    <LangVersion>preview</LangVersion>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Use_DalamudPackager>false</Use_DalamudPackager>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+    <NoWarn>$(NoWarn);CS1591;CS0618</NoWarn>
+    <AddonToolkitDir Condition="'$(AddonToolkitDir)' == ''">$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)/../../../../../references/AddonToolkit'))</AddonToolkitDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Using Include="System.Drawing" />
+    <Compile Include="$(AddonToolkitDir)/src/AddonToolkit/**/*.cs"
+             Exclude="$(AddonToolkitDir)/src/AddonToolkit/bin/**;$(AddonToolkitDir)/src/AddonToolkit/obj/**;$(AddonToolkitDir)/src/AddonToolkit/Classes/NativeListDragReorderController.cs;$(AddonToolkitDir)/src/AddonToolkit/Presets/NodePresets.cs;$(AddonToolkitDir)/src/AddonToolkit/Classes/NineGridSpec.cs" />
+    <Content Include="$(AddonToolkitDir)/src/AddonToolkit/Assets/**/*.webp"
+             Link="Assets/%(RecursiveDir)%(Filename)%(Extension)"
+             CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <Target Name="GeneratePatchedNodePresets" BeforeTargets="CoreCompile">
+    <PropertyGroup>
+      <_NodePresetsSrc>$(AddonToolkitDir)/src/AddonToolkit/Presets/NodePresets.cs</_NodePresetsSrc>
+      <_NodePresetsOut>$(IntermediateOutputPath)NodePresets.Patched.cs</_NodePresetsOut>
+      <_NodePresetsContent>$([System.IO.File]::ReadAllText('$(_NodePresetsSrc)'))</_NodePresetsContent>
+      <_NeedsSocialShim Condition="!$(_NodePresetsContent.Contains('ApplySocialIcon'))">true</_NeedsSocialShim>
+      <_PatchedContent Condition="'$(_NeedsSocialShim)' == 'true'">$(_NodePresetsContent.Replace('public static class NodePresets', 'public static partial class NodePresets'))</_PatchedContent>
+      <_PatchedContent Condition="'$(_NeedsSocialShim)' != 'true'">$(_NodePresetsContent)</_PatchedContent>
+
+      <!-- 防护上游 NineGridSpec.Single(..., partsRenderType: 1)（如 CosmicExplorationWindowChrome.OVERLAY_TOP_BAR_SPEC）：
+           AtkNineGridNode.PartsTypeRenderType 的 bit 0 表示 9-Part 模式，单图节点设为 1 会在游戏 Draw 时越界读取 Parts[1..8] 崩溃。 -->
+      <_NineGridSpecSrc>$(AddonToolkitDir)/src/AddonToolkit/Classes/NineGridSpec.cs</_NineGridSpecSrc>
+      <_NineGridSpecOut>$(IntermediateOutputPath)NineGridSpec.Patched.cs</_NineGridSpecOut>
+      <_NineGridSpecContent>$([System.IO.File]::ReadAllText('$(_NineGridSpecSrc)'))</_NineGridSpecContent>
+      <_NineGridSpecPatched>$(_NineGridSpecContent.Replace('node.PartsRenderType = PartsRenderType;', 'node.PartsRenderType = (parts is { Count: >= 9 } || uldPartList is not null) ? PartsRenderType : (byte)(PartsRenderType &amp; ~1);'))</_NineGridSpecPatched>
+    </PropertyGroup>
+    <WriteLinesToFile File="$(_NodePresetsOut)" Lines="$([MSBuild]::Escape($(_PatchedContent)))" Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <WriteLinesToFile File="$(_NineGridSpecOut)" Lines="$([MSBuild]::Escape($(_NineGridSpecPatched)))" Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <ItemGroup>
+      <Compile Include="$(_NodePresetsOut)" />
+      <Compile Include="$(_NineGridSpecOut)" />
+      <Compile Include="NodePresets.SocialCompat.cs" Condition="'$(_NeedsSocialShim)' == 'true'" />
+    </ItemGroup>
+  </Target>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Expansion\FFXIVClientStructs.Expansion.Bridge.csproj" />
+    <PackageReference Include="Microsoft.Net.Compilers.Toolset" Version="5.9.0" PrivateAssets="all" />
+  </ItemGroup>
+</Project>

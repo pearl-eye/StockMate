@@ -1,0 +1,234 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using StockMate.Inventory;
+using StockMate.Knowledge;
+using StockMate.Rules;
+using StockMate.Windows;
+
+namespace StockMate.Presentation;
+
+internal sealed partial class InventoryPageModel
+{
+    public static string GetSourceFilterLabel(int code) => code switch
+    {
+        -1 => "全部来源",
+        SourceFilterUnobtainable => "绝版物品",
+        SourceFilterUnidentified => "未识别来源",
+        SourceFilterSpecialWeapon => "特殊武器",
+        _ when Enum.IsDefined((AcquisitionSourceType)code) => RulePolicy.GetShortName((AcquisitionSourceType)code),
+        _ => "全部来源",
+    };
+
+    private List<InventoryRowViewModel> ApplyFilterAndSort(IReadOnlyList<InventoryRowViewModel> rows)
+    {
+        IEnumerable<InventoryRowViewModel> query = rows;
+
+        if (this.onlyCraftingMaterials)
+        {
+            query = query.Where(static row => row.IsMaterialInScope);
+        }
+
+        if (this.onlySelected)
+        {
+            query = query.Where(row => this.selectedKeys.Contains(row.SelectionKey));
+        }
+
+        var term = this.searchText.Trim();
+        if (term.Length > 0)
+        {
+            query = query.Where(row =>
+                row.DisplayName.Contains(term, StringComparison.OrdinalIgnoreCase)
+                || row.ItemId.ToString(CultureInfo.InvariantCulture).Contains(term, StringComparison.Ordinal));
+        }
+
+        query = this.qualityFilter switch
+        {
+            QualityFilter.NormalOnly => query.Where(static row => !row.IsHq),
+            QualityFilter.HqOnly => query.Where(static row => row.IsHq),
+            _ => query,
+        };
+
+        query = this.verdictFilter switch
+        {
+            VerdictFilter.LowDifficulty => query.Where(static row => row.Verdict.Verdict == RuleVerdict.LowDifficulty),
+            VerdictFilter.HighDifficulty => query.Where(static row => row.Verdict.Verdict == RuleVerdict.HighDifficulty),
+            VerdictFilter.PendingReview => query.Where(static row => row.Verdict.Verdict == RuleVerdict.PendingReview),
+            _ => query,
+        };
+
+        if (this.sourceFilterCode == SourceFilterUnobtainable)
+        {
+            query = query.Where(static row => row.IsUnobtainable);
+        }
+        else if (this.sourceFilterCode == SourceFilterSpecialWeapon)
+        {
+            query = query.Where(static row => row.IsSpecialWeapon);
+        }
+        else if (this.sourceFilterCode == SourceFilterUnidentified)
+        {
+            query = query.Where(static row => row.Evidences.Count == 0 && !row.ResolvedViaSubRecipe && !row.IsUnobtainable && !row.IsSpecialWeapon);
+        }
+        else if (this.sourceFilterCode >= 0 && Enum.IsDefined((AcquisitionSourceType)this.sourceFilterCode))
+        {
+            var targetType = (AcquisitionSourceType)this.sourceFilterCode;
+            query = query.Where(row =>
+                row.Evidences.Any(e => e.SourceType == targetType)
+                || row.Verdict.LowShortcutHits.Contains(targetType)
+                || row.Verdict.HighWeightedHits.Contains(targetType));
+        }
+
+        if (this.selectedExpansions.Count > 0 && this.selectedExpansions.Count < InventoryRowViewModel.AllExpansionBands.Length)
+        {
+            query = query.Where(row => InventoryRowViewModel.MatchesExpansionFilter(row.Usage, this.selectedExpansions));
+        }
+
+        var minLevel = InventoryRowViewModel.ParseOptionalLevel(this.usageLevelMinText);
+        var maxLevel = InventoryRowViewModel.ParseOptionalLevel(this.usageLevelMaxText);
+        if (minLevel.HasValue || maxLevel.HasValue)
+        {
+            query = query.Where(row => InventoryRowViewModel.MatchesUsageLevelRange(row.Usage, minLevel, maxLevel));
+        }
+
+        if (this.recipeFeatureFilter != RecipeFeatureFilter.All)
+        {
+            query = query.Where(row => InventoryRowViewModel.MatchesRecipeFeatureFilter(row.Usage, this.recipeFeatureFilter));
+        }
+
+        if (this.manualMarkFilter != ManualMarkFilter.All)
+        {
+            query = query.Where(row => InventoryRowViewModel.MatchesManualMarkFilter(
+                row.IsProtected,
+                row.ManualVerdict,
+                row.ManualNote,
+                this.manualMarkFilter));
+        }
+
+        if (this.stackStatusFilter != StackStatusFilter.All)
+        {
+            query = query.Where(row => InventoryRowViewModel.MatchesStackStatusFilter(
+                row.MergeGroup,
+                row.MixedQualityGroup,
+                this.stackStatusFilter));
+        }
+
+        if (this.Scope == InventoryScope.Retainer && !string.IsNullOrEmpty(this.selectedRetainerKey))
+        {
+            query = query.Where(row => string.Equals(row.RetainerKey, this.selectedRetainerKey, StringComparison.Ordinal));
+        }
+
+        var list = query.ToList();
+        list.Sort(this.CompareRows);
+        return list;
+    }
+
+    private int CompareRows(InventoryRowViewModel left, InventoryRowViewModel right)
+    {
+        var cmp = this.sortField switch
+        {
+            InventorySortField.RetainerOrPageOrder => this.Scope == InventoryScope.Retainer
+                ? CompareRetainerOrder(left, right)
+                : left.FirstPage.CompareTo(right.FirstPage),
+            InventorySortField.ItemName => StringComparer.CurrentCulture.Compare(left.DisplayName, right.DisplayName),
+            InventorySortField.Importance => CompareImportance(left, right),
+            InventorySortField.SaveableSlots => CompareSaveableSlots(left, right),
+            InventorySortField.MaxUsageLevel => CompareUsageLevel(left, right),
+            InventorySortField.UsageRecipeCount => CompareUsageCount(left, right),
+            InventorySortField.Quantity => left.TotalQuantity.CompareTo(right.TotalQuantity),
+            InventorySortField.NpcSellPrice => left.NpcSellPrice.CompareTo(right.NpcSellPrice),
+            _ => 0,
+        };
+
+        if (cmp != 0)
+        {
+            return this.sortDescending ? -cmp : cmp;
+        }
+
+        cmp = StringComparer.CurrentCulture.Compare(left.DisplayName, right.DisplayName);
+        if (cmp != 0)
+        {
+            return cmp;
+        }
+
+        cmp = left.ItemId.CompareTo(right.ItemId);
+        if (cmp != 0)
+        {
+            return cmp;
+        }
+
+        cmp = left.IsHq.CompareTo(right.IsHq);
+        if (cmp != 0)
+        {
+            return cmp;
+        }
+
+        return CompareRetainerOrder(left, right);
+    }
+
+    private static int CompareRetainerOrder(InventoryRowViewModel left, InventoryRowViewModel right)
+    {
+        var cmp = left.RetainerOrder.CompareTo(right.RetainerOrder);
+        if (cmp != 0)
+        {
+            return cmp;
+        }
+
+        cmp = StringComparer.CurrentCulture.Compare(left.RetainerName, right.RetainerName);
+        if (cmp != 0)
+        {
+            return cmp;
+        }
+
+        return left.FirstPage.CompareTo(right.FirstPage);
+    }
+
+    private static int CompareImportance(InventoryRowViewModel left, InventoryRowViewModel right)
+    {
+        var (leftTier, leftScore) = left.ImportanceSortKey;
+        var (rightTier, rightScore) = right.ImportanceSortKey;
+        var cmp = leftTier.CompareTo(rightTier);
+        return cmp != 0 ? cmp : leftScore.CompareTo(rightScore);
+    }
+
+    private static int CompareUsageLevel(InventoryRowViewModel left, InventoryRowViewModel right)
+    {
+        var cmp = left.Usage.DirectMaxLevel.CompareTo(right.Usage.DirectMaxLevel);
+        if (cmp != 0)
+        {
+            return cmp;
+        }
+
+        cmp = left.Usage.DirectMaxStars.CompareTo(right.Usage.DirectMaxStars);
+        return cmp != 0 ? cmp : left.Usage.DirectRecipeCount.CompareTo(right.Usage.DirectRecipeCount);
+    }
+
+    private static int CompareUsageCount(InventoryRowViewModel left, InventoryRowViewModel right)
+    {
+        var cmp = left.Usage.DirectRecipeCount.CompareTo(right.Usage.DirectRecipeCount);
+        if (cmp != 0)
+        {
+            return cmp;
+        }
+
+        return left.Usage.DirectMaxLevel.CompareTo(right.Usage.DirectMaxLevel);
+    }
+
+    private static int CompareSaveableSlots(InventoryRowViewModel left, InventoryRowViewModel right)
+    {
+        var cmp = left.SaveableSlots.CompareTo(right.SaveableSlots);
+        if (cmp != 0)
+        {
+            return cmp;
+        }
+
+        var leftMixed = left.MixedQualityGroup?.SaveableSlots ?? 0;
+        var rightMixed = right.MixedQualityGroup?.SaveableSlots ?? 0;
+        if (leftMixed != rightMixed)
+        {
+            return leftMixed.CompareTo(rightMixed);
+        }
+
+        return (left.MergeGroup?.DistinctLocationCount ?? 0).CompareTo(right.MergeGroup?.DistinctLocationCount ?? 0);
+    }
+}

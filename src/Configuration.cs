@@ -16,12 +16,32 @@ public enum UiThemeMode
     ClearBlue = 4,
 }
 
+public enum UiRenderEngine
+{
+    ImGui = 0,
+    NativeAddonToolkit = 1,
+}
+
+public enum NativeWindowStylePreset
+{
+    Standard = 0,
+    Island = 1,
+    OccultCrescent = 2,
+    BlueMage = 3,
+    CosmicExploration = 4,
+    Lobby = 5,
+}
+
 /// <summary>
 /// StockMate 的持久化配置（规则策略 + 个人白名单与人工覆盖）。
 /// </summary>
 public sealed class Configuration : IPluginConfiguration
 {
     public UiThemeMode ThemeMode { get; set; } = UiThemeMode.AutoGameTheme;
+
+    public UiRenderEngine UiEngine { get; set; } = UiRenderEngine.NativeAddonToolkit;
+
+    public NativeWindowStylePreset NativeWindowStyle { get; set; } = NativeWindowStylePreset.Standard;
 
     public bool EnableBagContextMenu { get; set; } = true;
 
@@ -43,6 +63,10 @@ public sealed class Configuration : IPluginConfiguration
 
     public bool AutoSwitchSaddleBagWindow { get; set; } = true;
 
+    public bool AutoProtectSpecialWeapons { get; set; } = true;
+
+    public bool SpecialWeaponLinearProgress { get; set; } = true;
+
     public int Version { get; set; } = RulePolicy.CurrentVersion;
 
     public int RulePolicyVersion { get; set; } = RulePolicy.CurrentVersion;
@@ -62,6 +86,16 @@ public sealed class Configuration : IPluginConfiguration
         if (!Enum.IsDefined(this.ThemeMode))
         {
             this.ThemeMode = UiThemeMode.AutoGameTheme;
+        }
+
+        if (!Enum.IsDefined(this.UiEngine))
+        {
+            this.UiEngine = UiRenderEngine.NativeAddonToolkit;
+        }
+
+        if (!Enum.IsDefined(this.NativeWindowStyle))
+        {
+            this.NativeWindowStyle = NativeWindowStylePreset.Standard;
         }
 
         if (!Enum.IsDefined(this.RecipeNoteDockMode))
