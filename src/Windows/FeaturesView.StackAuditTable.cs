@@ -126,13 +126,16 @@ internal sealed partial class FeaturesView
 
             // 2. 物品
             ImGui.TableNextColumn();
-            UiFormat.DrawGameIcon(this.plugin.TextureProvider, group.IconId, group.IsHq == true, UiTheme.Scaled(18f));
+            UiFormat.DrawGameIcon(this.plugin.TextureProvider, group.IconId, group.IsHq == true, 18f);
+            UiFormat.TryCopyItemNameOnClick(group.DisplayName);
+            var iconHovered = ImGui.IsItemHovered();
             ImGui.SameLine(0f, UiTheme.Scaled(6f));
             ImGui.AlignTextToFramePadding();
             ImGui.TextUnformatted(group.DisplayName);
-            if (ImGui.IsItemHovered())
+            UiFormat.TryCopyItemNameOnClick(group.DisplayName);
+            if (iconHovered || ImGui.IsItemHovered())
             {
-                ImGui.SetTooltip($"{group.DisplayName}（ID：{group.ItemId}，堆叠上限 {group.StackSize}）\n\n{group.FormatTooltip()}");
+                ImGui.SetTooltip($"{group.DisplayName}（ID：{group.ItemId}，堆叠上限 {group.StackSize}）\n\n{group.FormatTooltip()}\n左键点击复制全称");
             }
 
             // 3. 品质
@@ -326,9 +329,11 @@ internal sealed partial class FeaturesView
             {
                 ImGui.TableNextRow();
                 ImGui.TableNextColumn();
-                UiFormat.DrawGameIcon(this.plugin.TextureProvider, row.IconId, true, UiTheme.Scaled(16f));
+                UiFormat.DrawGameIcon(this.plugin.TextureProvider, row.IconId, true, 16f);
+                UiFormat.TryCopyItemNameOnClick(row.DisplayName);
                 ImGui.SameLine(0f, UiTheme.Scaled(5f));
                 ImGui.TextUnformatted(row.DisplayName);
+                UiFormat.TryCopyItemNameOnClick(row.DisplayName);
 
                 ImGui.TableNextColumn();
                 UiFormat.DrawColoredText(
@@ -357,7 +362,11 @@ internal sealed partial class FeaturesView
 
         ImGui.BeginDisabled(!this.lowerQualityConfirmAcknowledged);
         UiFormat.PushAmberButtonStyle();
-        if (ImGui.Button("确认降质并开始合并"u8, new Vector2(UiTheme.Scaled(180f), 0f)))
+        if (UiControls.HoldButton(
+                "长按确认降质并开始合并##confirmLowerHold",
+                new Vector2(UiTheme.Scaled(214f), 0f),
+                duration: 0.9f,
+                holdTooltip: "按住鼠标左键约 0.9 秒蓄力确认（降低品质不可逆），松手即取消。"))
         {
             this.lastMergeError = this.plugin.StackMerge.TryStart(
                 this.pendingMergeMode,
@@ -384,6 +393,8 @@ internal sealed partial class FeaturesView
             ImGui.CloseCurrentPopup();
         }
 
+        UiFormat.DrawOrnateGoldWindowFrame(compact: true);
+        UiFormat.DrawCopyToastOverlay();
         ImGui.EndPopup();
     }
 }

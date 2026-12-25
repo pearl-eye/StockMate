@@ -130,7 +130,7 @@ internal sealed partial class SettingsView
 
         void Toggle(string label, bool value, Action<bool> apply)
         {
-            if (ImGui.Checkbox(label, ref value))
+            if (UiControls.ToggleSwitch(label, ref value))
             {
                 apply(value);
                 changed = true;

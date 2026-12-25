@@ -181,8 +181,23 @@ internal sealed class DisposalConfirmModal
         }
 
         ImGui.BeginDisabled(!canStart);
-        var confirmLabel = isSell ? "确认卖店换金币（开始执行）"u8 : "确认永久丢弃（开始执行）"u8;
-        if (ImGui.Button(confirmLabel, new Vector2(UiTheme.Scaled(236f), 0f)))
+        if (isSell)
+        {
+            UiFormat.PushAmberButtonStyle();
+        }
+        else
+        {
+            UiFormat.PushDangerButtonStyle();
+        }
+
+        var confirmLabel = isSell
+            ? "长按确认npc商店售卖（开始执行）##confirmDisposal"
+            : "长按确认永久丢弃（开始执行）##confirmDisposal";
+        var holdDuration = isSell ? 0.85f : 1.0f;
+        var holdHint = isSell
+            ? "按住鼠标左键约 0.85 秒蓄力确认（雇员返回后无法回购），松手即取消。"
+            : "按住鼠标左键约 1 秒蓄力确认（永久丢弃不可恢复），松手即取消。";
+        if (UiControls.HoldButton(confirmLabel, new Vector2(UiTheme.Scaled(256f), 0f), holdDuration, holdTooltip: holdHint))
         {
             var slotRequests = BuildSlotRequests(this.rows);
             if (this.plugin.BatchDisposal.TryStart(batchAction, this.scope, slotRequests, out var message))
@@ -197,6 +212,7 @@ internal sealed class DisposalConfirmModal
             }
         }
 
+        UiFormat.PopButtonStyle();
         ImGui.EndDisabled();
 
         ImGui.SameLine();
@@ -206,6 +222,8 @@ internal sealed class DisposalConfirmModal
             ImGui.CloseCurrentPopup();
         }
 
+        UiFormat.DrawOrnateGoldWindowFrame(compact: true);
+        UiFormat.DrawCopyToastOverlay();
         ImGui.EndPopup();
     }
 
@@ -269,7 +287,8 @@ internal sealed class DisposalConfirmModal
             ImGui.TableNextRow();
 
             ImGui.TableNextColumn();
-            UiFormat.DrawGameIcon(this.plugin.TextureProvider, row.IconId, row.IsHq, UiTheme.Scaled(18f));
+            UiFormat.DrawGameIcon(this.plugin.TextureProvider, row.IconId, row.IsHq, 18f);
+            UiFormat.TryCopyItemNameOnClick(row.DisplayName);
             ImGui.SameLine(0f, UiTheme.Scaled(6f));
             if (isRisky)
             {
@@ -283,6 +302,7 @@ internal sealed class DisposalConfirmModal
             {
                 ImGui.TextUnformatted(row.DisplayName);
             }
+            UiFormat.TryCopyItemNameOnClick(row.DisplayName);
 
             ImGui.TableNextColumn();
             UiFormat.DrawColoredText(row.IsHq ? UiFormat.ColorHq : UiFormat.ColorMuted, row.QualityLabel);
