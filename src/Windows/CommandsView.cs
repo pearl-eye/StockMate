@@ -19,13 +19,13 @@ internal sealed class CommandsView
 
     private void DrawCommands()
     {
-        UiFormat.DrawSectionHeader("聊天指令", "点击复制后，在游戏聊天栏粘贴并发送。");
+        UiFormat.DrawSectionHeader("聊天指令", "点击“复制”，在游戏聊天栏粘贴指令并发送。");
 
         if (!string.IsNullOrEmpty(this.lastCopiedCommand))
         {
             if (Environment.TickCount64 - this.lastCopiedAtTick < 3000)
             {
-                UiFormat.DrawColoredText(UiFormat.ColorSuccess, $"已复制到剪贴板：{this.lastCopiedCommand}");
+                UiFormat.DrawColoredText(UiFormat.ColorSuccess, $"已复制指令：{this.lastCopiedCommand}");
                 ImGui.Spacing();
             }
             else
@@ -55,8 +55,11 @@ internal sealed class CommandsView
             ImGui.TableHeadersRow();
 
             this.DrawCommandRow("/stockmate", "打开或关闭主窗口");
-            this.DrawCommandRow("/stockmate status", "在聊天栏查看当前规则策略");
-            this.DrawCommandRow("/stockmate reset", "恢复并保存默认规则策略");
+            this.DrawCommandRow("/stockmate status", "在聊天栏查看侧边栏状态和材料规则");
+            this.DrawCommandRow("/stockmate ui native", "传唤铃和制作笔记的侧边栏使用游戏原生界面");
+            this.DrawCommandRow("/stockmate ui imgui", "传唤铃和制作笔记的侧边栏使用经典界面");
+            this.DrawCommandRow("/stockmate ui style standard", "更换原生窗框样式（可选 standard、island、occult、bluemage、cosmic、lobby）");
+            this.DrawCommandRow("/stockmate reset", "恢复并保存默认材料规则");
 
             ImGui.EndTable();
         }

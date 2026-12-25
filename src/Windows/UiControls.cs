@@ -133,7 +133,7 @@ internal static class UiControls
         Vector2 size = default,
         float duration = 0.9f,
         Vector4? chargeColor = null,
-        string? holdTooltip = "按住左键蓄力确认，松手即取消。")
+        string? holdTooltip = "按住鼠标左键确认，提前松开可取消。")
     {
         var displaySpan = GetDisplaySpan(label);
         var style = ImGui.GetStyle();

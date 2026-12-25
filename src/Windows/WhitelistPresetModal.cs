@@ -46,7 +46,7 @@ internal sealed class WhitelistPresetModal
         var presets = this.plugin.Knowledge.GetWhitelistPresets();
         if (presets.Count == 0)
         {
-            UiFormat.DrawColoredTextWrapped(UiFormat.ColorWarning, "未能在本地游戏数据表中识别到可制作版本装备或爆发药预设。");
+            UiFormat.DrawColoredTextWrapped(UiFormat.ColorWarning, "暂无可用的装备或爆发药预设。");
             return;
         }
 
@@ -58,7 +58,7 @@ internal sealed class WhitelistPresetModal
 
         UiFormat.DrawColoredTextWrapped(
             UiFormat.ColorTextSoft,
-            "选择需要保留材料的版本装备、副本爆发药或历代新手最高绿装，系统自动递归展开其直接原料与全部子配方材料，支持提前将未持有的材料加入永久白名单。");
+            "选择装备或爆发药预设，查看制作材料并批量加入白名单。尚未持有的材料也可以提前保护。");
         ImGui.Spacing();
 
         var footerHeight = UiTheme.Scaled(36f);
@@ -94,7 +94,7 @@ internal sealed class WhitelistPresetModal
     private void DrawPresetListPane(IReadOnlyList<WhitelistPresetDefinition> presets)
     {
         ImGui.SetNextItemWidth(-1f);
-        ImGui.InputTextWithHint("##presetSearch"u8, "过滤预设（如 770、宫廷、雀翎、90、宝药）..."u8, ref this.presetSearchText, 64);
+        ImGui.InputTextWithHint("##presetSearch"u8, "搜索预设，例如 770、宫廷、宝药"u8, ref this.presetSearchText, 64);
         ImGui.Spacing();
 
         var term = this.presetSearchText.Trim();
@@ -154,7 +154,7 @@ internal sealed class WhitelistPresetModal
 
         if (!anyShown)
         {
-            UiFormat.DrawColoredText(UiFormat.ColorMuted, "没有匹配当前筛选条件的预设。");
+            UiFormat.DrawColoredText(UiFormat.ColorMuted, "没有符合筛选条件的预设。");
         }
     }
 
@@ -163,7 +163,7 @@ internal sealed class WhitelistPresetModal
         UiFormat.DrawColoredText(UiFormat.ColorGold, preset.Title);
         UiFormat.DrawColoredTextWrapped(UiFormat.ColorMuted, preset.Subtitle);
 
-        if (ImGui.TreeNode($"查看包含的成品列表（共 {preset.TargetItems.Count} 件）###presetTargets_{preset.PresetId}"))
+        if (ImGui.TreeNode($"查看成品（共 {preset.TargetItems.Count} 件）###presetTargets_{preset.PresetId}"))
         {
             var previewLimit = Math.Min(preset.TargetItems.Count, 40);
             for (var i = 0; i < previewLimit; i++)
@@ -188,7 +188,7 @@ internal sealed class WhitelistPresetModal
 
         // 递归展开选项行
         var optionsChanged = false;
-        if (ImGui.Checkbox("递归展开子配方原料##prSub"u8, ref this.includeSubRecipes))
+        if (ImGui.Checkbox("显示制作半成品所需的材料##prSub"u8, ref this.includeSubRecipes))
         {
             if (!this.includeSubRecipes)
             {
@@ -200,35 +200,35 @@ internal sealed class WhitelistPresetModal
 
         if (ImGui.IsItemHovered())
         {
-            ImGui.SetTooltip("开启后会自动把半成品的下一层配方材料也一并展开（如灵水、金属锭、布料背后的限时矿石/草药/灵砂）。");
+            ImGui.SetTooltip("同时列出制作半成品所需的材料，例如冶炼金属锭所需的矿石。");
         }
 
         ImGui.SameLine(0f, UiTheme.Scaled(12f));
         ImGui.BeginDisabled(!this.includeSubRecipes);
-        if (ImGui.Checkbox("仅底层原料（跳过半成品）##prLeaf"u8, ref this.leafMaterialsOnly))
+        if (ImGui.Checkbox("仅显示原料##prLeaf"u8, ref this.leafMaterialsOnly))
         {
             optionsChanged = true;
         }
 
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
         {
-            ImGui.SetTooltip("开启后仍会穿透半成品查询其底层原料，但最终只将不可再拆分的底层材料加入白名单。");
+            ImGui.SetTooltip("只列出原料，跳过灵水、金属锭等半成品。");
         }
 
         ImGui.EndDisabled();
 
         ImGui.SameLine(0f, UiTheme.Scaled(12f));
-        ImGui.Checkbox("附加预设备注##prNote"u8, ref this.appendPresetNote);
+        ImGui.Checkbox("添加预设备注##prNote"u8, ref this.appendPresetNote);
         if (ImGui.IsItemHovered())
         {
-            ImGui.SetTooltip($"自动为加入的材料追加备注“{preset.ShortTag}”（不会覆盖你原有的个人备注）。");
+            ImGui.SetTooltip($"为加入白名单的材料添加备注「{preset.ShortTag}」。");
         }
 
         ImGui.SameLine(0f, UiTheme.Scaled(12f));
-        ImGui.Checkbox("同时保护成品本身##prSelf"u8, ref this.alsoProtectTargetItems);
+        ImGui.Checkbox("同时保护成品##prSelf"u8, ref this.alsoProtectTargetItems);
         if (ImGui.IsItemHovered())
         {
-            ImGui.SetTooltip("例如勾选爆发药预设时，可将“4级刚力之宝药”等成品本身也一并锁定在白名单中。");
+            ImGui.SetTooltip("勾选后，预设中的成品也会加入白名单。");
         }
 
         if (optionsChanged)
@@ -248,7 +248,7 @@ internal sealed class WhitelistPresetModal
                 || m.ItemId.ToString(CultureInfo.InvariantCulture).Contains(term, StringComparison.Ordinal)).ToList();
 
         ImGui.SetNextItemWidth(UiTheme.Scaled(176f));
-        ImGui.InputTextWithHint("##prMatSearch"u8, "过滤下方展开的材料..."u8, ref this.materialSearchText, 64);
+        ImGui.InputTextWithHint("##prMatSearch"u8, "搜索材料"u8, ref this.materialSearchText, 64);
 
         ImGui.SameLine(0f, UiTheme.Scaled(8f));
         if (ImGui.SmallButton("全选##prSelAll"u8))
@@ -260,7 +260,7 @@ internal sealed class WhitelistPresetModal
         }
 
         ImGui.SameLine(0f, UiTheme.Scaled(6f));
-        if (ImGui.SmallButton("仅选未保护##prSelUnprot"u8))
+        if (ImGui.SmallButton("仅勾选未保护的材料##prSelUnprot"u8))
         {
             this.checkedMaterialIds.Clear();
             foreach (var m in visibleMaterials)
@@ -273,7 +273,7 @@ internal sealed class WhitelistPresetModal
         }
 
         ImGui.SameLine(0f, UiTheme.Scaled(6f));
-        if (ImGui.SmallButton("清空##prSelClr"u8))
+        if (ImGui.SmallButton("取消全部勾选##prSelClr"u8))
         {
             this.checkedMaterialIds.Clear();
         }
@@ -283,7 +283,7 @@ internal sealed class WhitelistPresetModal
         ImGui.SameLine(0f, UiTheme.Scaled(10f));
         UiFormat.DrawColoredText(
             UiFormat.ColorMuted,
-            $"共 {this.cachedMaterials.Count} 种（持有 {ownedCount} / 已保护 {alreadyProtCount}）");
+            $"共 {this.cachedMaterials.Count} 种材料，已持有 {ownedCount} 种，已保护 {alreadyProtCount} 种");
 
         ImGui.Spacing();
 
@@ -307,8 +307,8 @@ internal sealed class WhitelistPresetModal
         ImGui.TableSetupScrollFreeze(0, 1);
         ImGui.TableSetupColumn("勾选"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(46f));
         ImGui.TableSetupColumn("材料"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(178f));
-        ImGui.TableSetupColumn("层级角色"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(96f));
-        ImGui.TableSetupColumn("覆盖成品"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(76f));
+        ImGui.TableSetupColumn("材料类型"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(96f));
+        ImGui.TableSetupColumn("相关成品"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(76f));
         ImGui.TableSetupColumn("当前库存"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(86f));
         ImGui.TableSetupColumn("白名单"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(68f));
         ImGui.TableHeadersRow();
@@ -354,9 +354,9 @@ internal sealed class WhitelistPresetModal
             if (iconHovered || ImGui.IsItemHovered())
             {
                 var sampleText = mat.SampleTargetNames.Count > 0
-                    ? $"\n代表成品：{string.Join("、", mat.SampleTargetNames)}{(mat.UsedByTargetCount > mat.SampleTargetNames.Count ? $" 等 {mat.UsedByTargetCount} 件" : string.Empty)}"
+                    ? $"\n可制作：{string.Join("、", mat.SampleTargetNames)}{(mat.UsedByTargetCount > mat.SampleTargetNames.Count ? $" 等 {mat.UsedByTargetCount} 件" : string.Empty)}"
                     : string.Empty;
-                ImGui.SetTooltip($"{mat.DisplayName}（ID：{mat.ItemId}）{sampleText}\n左键点击复制全称");
+                ImGui.SetTooltip($"{mat.DisplayName}（ID：{mat.ItemId}）{sampleText}\n点击鼠标左键复制物品名称");
             }
 
             // 3. 层级角色
@@ -371,7 +371,7 @@ internal sealed class WhitelistPresetModal
             ImGui.TextUnformatted($"{mat.UsedByTargetCount} 件");
             if (ImGui.IsItemHovered() && mat.SampleTargetNames.Count > 0)
             {
-                ImGui.SetTooltip($"本预设中涉及成品：{string.Join("、", mat.SampleTargetNames)}{(mat.UsedByTargetCount > mat.SampleTargetNames.Count ? $" 等 {mat.UsedByTargetCount} 件" : string.Empty)}");
+                ImGui.SetTooltip($"可制作：{string.Join("、", mat.SampleTargetNames)}{(mat.UsedByTargetCount > mat.SampleTargetNames.Count ? $" 等 {mat.UsedByTargetCount} 件" : string.Empty)}");
             }
 
             // 5. 当前库存
@@ -407,7 +407,7 @@ internal sealed class WhitelistPresetModal
         var addIds = this.CollectSelectedIdsToApply(preset);
         ImGui.BeginDisabled(addIds.Count == 0);
         UiFormat.PushGoldButtonStyle();
-        if (ImGui.Button($"一键加入白名单（{addIds.Count} 种）##applyPresetBtn"))
+        if (ImGui.Button($"加入白名单（{addIds.Count} 种）##applyPresetBtn"))
         {
             var noteTag = this.appendPresetNote ? preset.ShortTag : null;
             var (newlyProt, alreadyProt, notesUpdated) = this.plugin.ManualOverrides.AddProtectedRangeWithNote(addIds, noteTag);
@@ -417,8 +417,8 @@ internal sealed class WhitelistPresetModal
             }
 
             var msg = newlyProt > 0
-                ? $"已应用【{preset.Title}】：新增永久保护 {newlyProt} 种（另有 {alreadyProt} 种已在白名单中）。"
-                : $"【{preset.Title}】所选 {alreadyProt} 种材料均已在永久保护白名单中{(notesUpdated > 0 ? $"（已补充备注 {notesUpdated} 条）" : string.Empty)}。";
+                ? $"已将「{preset.Title}」中的 {newlyProt} 种物品加入白名单，另有 {alreadyProt} 种已在白名单中。"
+                : $"「{preset.Title}」所选的 {alreadyProt} 种物品均已在白名单中{(notesUpdated > 0 ? $"（已补充备注 {notesUpdated} 条）" : string.Empty)}。";
             this.inlineToast = msg;
             this.inlineToastTick = Environment.TickCount64;
             this.onAppliedToast?.Invoke(msg);

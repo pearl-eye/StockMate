@@ -36,11 +36,11 @@ internal sealed partial class FeaturesView
         ImGui.TableSetupColumn("勾选"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(54f));
         ImGui.TableSetupColumn("物品"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(188f));
         ImGui.TableSetupColumn("品质"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(54f));
-        ImGui.TableSetupColumn("体检类型"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(108f));
-        ImGui.TableSetupColumn("占格 → 最少"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(92f));
+        ImGui.TableSetupColumn("合并类型"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(108f));
+        ImGui.TableSetupColumn("当前 → 最少"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(92f));
         ImGui.TableSetupColumn("可省格数"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(76f));
-        ImGui.TableSetupColumn("汇入目标"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(152f));
-        ImGui.TableSetupColumn("全部分布位置"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(300f));
+        ImGui.TableSetupColumn("存入位置"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(152f));
+        ImGui.TableSetupColumn("存放位置"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(300f));
         ImGui.TableHeadersRow();
 
         foreach (var group in visible)
@@ -95,7 +95,7 @@ internal sealed partial class FeaturesView
                     ImGui.EndDisabled();
                     if (ImGui.IsItemHovered())
                     {
-                        ImGui.SetTooltip("勾选后将把该材料的未满 HQ 堆叠降低品质为 NQ 并合并（执行前需经二次确认弹窗）。");
+                        ImGui.SetTooltip("确认后，未满一组的 HQ 材料会降为 NQ 并合并。");
                     }
                 }
                 else if (isItemProtected)
@@ -108,7 +108,7 @@ internal sealed partial class FeaturesView
                 }
                 else
                 {
-                    UiFormat.DrawColoredText(UiFormat.ColorMuted, "留HQ");
+                    UiFormat.DrawColoredText(UiFormat.ColorMuted, "保留");
                     if (ImGui.IsItemHovered())
                     {
                         ImGui.SetTooltip(mixedBlockedReason);
@@ -120,7 +120,7 @@ internal sealed partial class FeaturesView
                 UiFormat.DrawColoredText(UiFormat.ColorMuted, "手动");
                 if (ImGui.IsItemHovered())
                 {
-                    ImGui.SetTooltip("NQ+HQ 双占格默认不自动降质；如需对老版本材料降质合并，可开启上方“允许老版本材料降低品质后合并”开关。");
+                    ImGui.SetTooltip("要合并同种材料的 NQ 和 HQ，请勾选「允许旧版本材料降低品质后合并」。");
                 }
             }
 
@@ -135,7 +135,7 @@ internal sealed partial class FeaturesView
             UiFormat.TryCopyItemNameOnClick(group.DisplayName);
             if (iconHovered || ImGui.IsItemHovered())
             {
-                ImGui.SetTooltip($"{group.DisplayName}（ID：{group.ItemId}，堆叠上限 {group.StackSize}）\n\n{group.FormatTooltip()}\n左键点击复制全称");
+                ImGui.SetTooltip($"{group.DisplayName}（ID：{group.ItemId}，堆叠上限 {group.StackSize}）\n\n{group.FormatTooltip()}\n点击鼠标左键复制物品名称");
             }
 
             // 3. 品质
@@ -165,8 +165,8 @@ internal sealed partial class FeaturesView
             // 6. 可省格数
             ImGui.TableNextColumn();
             var saveText = group.IssueKind == StackAuditIssueKind.MixedQualitySplit
-                ? $"降质省 {group.SaveableSlots}"
-                : $"省 {group.SaveableSlots} 格";
+                ? $"{group.SaveableSlots} 格"
+                : $"{group.SaveableSlots} 格";
             UiFormat.DrawColoredText(UiFormat.ColorGold, saveText);
 
             // 7. 汇入目标（支持跨处分散与已启用降质的 NQ+HQ 双占格自选目标位置）
@@ -200,7 +200,7 @@ internal sealed partial class FeaturesView
                         if (!distinctLocations.Any(static l => l.Scope == InventoryScope.PlayerBag))
                         {
                             var isBagSelected = string.Equals(currentTarget.LocationKey, "bag", StringComparison.Ordinal);
-                            if (ImGui.Selectable("背包（集中取回）##opt_bag", isBagSelected))
+                            if (ImGui.Selectable("取回背包##opt_bag", isBagSelected))
                             {
                                 this.targetLocationOverrides[key] = "bag";
                             }
@@ -215,12 +215,12 @@ internal sealed partial class FeaturesView
                 {
                     UiFormat.DrawColoredText(
                         UiFormat.ColorMuted,
-                        this.allowLowerQualityMerge ? (isItemProtected ? "白名单保护" : "保留 HQ") : "按需手动降质");
+                        this.allowLowerQualityMerge ? (isItemProtected ? "白名单保护" : "保留 HQ") : "手动降低品质");
                 }
             }
             else if (group.IssueKind == StackAuditIssueKind.SameLocationFragmented)
             {
-                UiFormat.DrawColoredText(UiFormat.ColorSuccess, $"原地（{group.RecommendedTargetName}）");
+                UiFormat.DrawColoredText(UiFormat.ColorSuccess, $"原处合并（{group.RecommendedTargetName}）");
             }
             else if (group.IsHq.HasValue)
             {
@@ -245,7 +245,7 @@ internal sealed partial class FeaturesView
                     if (!group.Locations.Any(static l => l.Scope == InventoryScope.PlayerBag))
                     {
                         var isBagSelected = string.Equals(currentTarget.LocationKey, "bag", StringComparison.Ordinal);
-                        if (ImGui.Selectable("背包（集中取回）##opt_bag", isBagSelected))
+                        if (ImGui.Selectable("取回背包##opt_bag", isBagSelected))
                         {
                             this.targetLocationOverrides[key] = "bag";
                         }
@@ -292,16 +292,16 @@ internal sealed partial class FeaturesView
         var totalHqQty = this.pendingLowerPreviewRows.Sum(static r => r.HqQuantity);
         var totalSaveSlots = this.pendingLowerPreviewRows.Sum(static r => r.TotalSaveableSlots);
 
-        UiFormat.DrawColoredText(UiFormat.ColorDanger, "二次确认：即将对以下老版本材料的未满 HQ 堆叠执行「降低品质（HQ → NQ）」并合并");
+        UiFormat.DrawColoredText(UiFormat.ColorDanger, "确认将以下材料从 HQ 降为 NQ 并合并？");
         ImGui.Separator();
-        ImGui.TextWrapped("• 降低品质为不可逆操作，HQ 降为 NQ 后无法恢复；请务必核对清单。");
-        ImGui.TextWrapped("• 已加入【白名单永久保护】的物品会被硬拦截跳过；单格已满 999 的 HQ 满组绝不降质。");
-        ImGui.TextWrapped("• 雇员/陆行鸟包中的未满 HQ 会先安全取出至玩家背包，在背包内调用游戏原生「降低品质」后再合并汇入目标。");
+        ImGui.TextWrapped("• 降低品质后无法恢复，请核对清单。");
+        ImGui.TextWrapped("• 永久保护的材料和每组已满 999 件的 HQ 材料保留原品质。");
+        ImGui.TextWrapped("• 雇员仓库和陆行鸟包中未满一组的 HQ 材料会先取回背包，降低品质后再合并到指定位置。");
         ImGui.Spacing();
         UiFormat.DrawColoredText(
             UiFormat.ColorGold,
-            $"本次降质合并 {lowerCount} 种材料（当前共 {totalHqQty} 件 HQ，降质合并预计省 {totalSaveSlots} 格）"
-            + (normalCount > 0 ? $"  |  同批另含普通无损合并 {normalCount} 项" : string.Empty));
+            $"将降低 {lowerCount} 种材料的品质，当前共持有 {totalHqQty} 件 HQ，合并后预计节省 {totalSaveSlots} 格。"
+            + (normalCount > 0 ? $"  |  另有 {normalCount} 项直接合并" : string.Empty));
         ImGui.Spacing();
 
         var tableHeight = MathF.Max(UiTheme.Scaled(140f), ImGui.GetContentRegionAvail().Y - UiTheme.Scaled(76f));
@@ -318,11 +318,11 @@ internal sealed partial class FeaturesView
         {
             ImGui.TableSetupScrollFreeze(0, 1);
             ImGui.TableSetupColumn("物品"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(190f));
-            ImGui.TableSetupColumn("用途版本"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(76f));
-            ImGui.TableSetupColumn("HQ 存量"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(92f));
-            ImGui.TableSetupColumn("NQ 存量"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(92f));
-            ImGui.TableSetupColumn("预计省格"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(72f));
-            ImGui.TableSetupColumn("汇入目标"u8, ImGuiTableColumnFlags.WidthStretch, UiTheme.Scaled(110f));
+            ImGui.TableSetupColumn("配方版本"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(76f));
+            ImGui.TableSetupColumn("HQ 数量"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(92f));
+            ImGui.TableSetupColumn("NQ 数量"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(92f));
+            ImGui.TableSetupColumn("可省格数"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(72f));
+            ImGui.TableSetupColumn("存入位置"u8, ImGuiTableColumnFlags.WidthStretch, UiTheme.Scaled(110f));
             ImGui.TableHeadersRow();
 
             foreach (var row in this.pendingLowerPreviewRows)
@@ -347,7 +347,7 @@ internal sealed partial class FeaturesView
                 ImGui.TextUnformatted($"{row.NqQuantity}（{row.NqSlotCount}格）");
 
                 ImGui.TableNextColumn();
-                UiFormat.DrawColoredText(UiFormat.ColorGold, $"省 {row.TotalSaveableSlots} 格");
+                UiFormat.DrawColoredText(UiFormat.ColorGold, $"{row.TotalSaveableSlots} 格");
 
                 ImGui.TableNextColumn();
                 ImGui.TextUnformatted(row.TargetDisplayName);
@@ -357,16 +357,16 @@ internal sealed partial class FeaturesView
         }
 
         ImGui.Spacing();
-        ImGui.Checkbox("我已知晓降低品质为不可逆操作，且已核对上方清单，确认执行##confirmLowerAck"u8, ref this.lowerQualityConfirmAcknowledged);
+        ImGui.Checkbox("我已核对清单，了解降低品质后无法恢复##confirmLowerAck"u8, ref this.lowerQualityConfirmAcknowledged);
         ImGui.Spacing();
 
         ImGui.BeginDisabled(!this.lowerQualityConfirmAcknowledged);
         UiFormat.PushAmberButtonStyle();
         if (UiControls.HoldButton(
-                "长按确认降质并开始合并##confirmLowerHold",
+                "长按确认降低品质并合并##confirmLowerHold",
                 new Vector2(UiTheme.Scaled(214f), 0f),
                 duration: 0.9f,
-                holdTooltip: "按住鼠标左键约 0.9 秒蓄力确认（降低品质不可逆），松手即取消。"))
+                holdTooltip: "按住鼠标左键约 0.9 秒开始合并，提前松开可取消。"))
         {
             this.lastMergeError = this.plugin.StackMerge.TryStart(
                 this.pendingMergeMode,

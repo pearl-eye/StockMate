@@ -129,6 +129,12 @@ internal sealed class InventoryRowViewModel
 
     public bool IsUnobtainable { get; set; }
 
+    public bool IsSpecialWeapon { get; set; }
+
+    public bool IsAutoProtectedBySpecialWeapon { get; set; }
+
+    public string? SpecialWeaponClassificationText { get; set; }
+
     public bool IsProtected { get; set; }
 
     public ManualVerdictOverride ManualVerdict { get; set; } = ManualVerdictOverride.None;
@@ -148,7 +154,7 @@ internal sealed class InventoryRowViewModel
 
     public VerdictResult Verdict { get; set; } = new(RuleVerdict.PendingReview, null, [], [], []);
 
-    public string CompactVerdictLabel { get; set; } = "待人工确认";
+    public string CompactVerdictLabel { get; set; } = "待确认";
 
     public string SourceSummary { get; set; } = string.Empty;
 
@@ -166,7 +172,7 @@ internal sealed class InventoryRowViewModel
 
     public string FormatCompactVerdictLabel() => this.CompactVerdictLabel;
 
-    public string DisplayName => this.ItemName.Length > 0 ? this.ItemName : $"物品 #{this.ItemId}";
+    public string DisplayName => this.ItemName.Length > 0 ? this.ItemName : $"物品 ID：{this.ItemId}";
 
     public string QualityLabel => this.IsHq ? "HQ" : "NQ";
 
@@ -191,7 +197,7 @@ internal sealed class InventoryRowViewModel
             "、",
             this.QuantityByPage
                 .OrderBy(static pair => pair.Key)
-                .Select(static pair => $"页 {pair.Key}×{pair.Value}"));
+                .Select(static pair => $"第 {pair.Key} 页 × {pair.Value} 件"));
     }
 
     public string FormatLocation()
@@ -205,8 +211,8 @@ internal sealed class InventoryRowViewModel
     public string FormatNpcPriceLabel()
     {
         return this.CanSellToNpc
-            ? $"{this.NpcSellPrice.ToString("N0", CultureInfo.InvariantCulture)} G"
-            : "不可卖店";
+            ? $"{this.NpcSellPrice.ToString("N0", CultureInfo.InvariantCulture)} Gil"
+            : "无法售卖";
     }
 
     public static string BuildSelectionKey(InventoryScope scope, string? retainerKey, uint itemId, bool isHq)
@@ -293,9 +299,9 @@ internal sealed class InventoryRowViewModel
         RecipeFeatureFilter.NormalOnly => "仅常规配方",
         RecipeFeatureFilter.HasMasterBook => "含秘籍配方",
         RecipeFeatureFilter.HasExpert => "含高难配方",
-        RecipeFeatureFilter.HasMasterOrExpert => "含秘籍 / 高难",
+        RecipeFeatureFilter.HasMasterOrExpert => "含秘籍或高难配方",
         RecipeFeatureFilter.QuestOnly => "仅任务配方",
-        RecipeFeatureFilter.NoRecipeUsage => "无配方用途",
+        RecipeFeatureFilter.NoRecipeUsage => "暂无制作用途",
         _ => "全部特征",
     };
 
@@ -332,13 +338,13 @@ internal sealed class InventoryRowViewModel
     public static string GetManualMarkFilterLabel(ManualMarkFilter filter) => filter switch
     {
         ManualMarkFilter.All => "全部标记",
-        ManualMarkFilter.ExcludeProtected => "排除永久保护",
-        ManualMarkFilter.ProtectedOnly => "仅看永久保护",
-        ManualMarkFilter.ManualVerdictOnly => "仅看人工结论",
-        ManualMarkFilter.ForceLowOnly => "仅人工可精简",
-        ManualMarkFilter.ForceHighOnly => "仅人工保留",
-        ManualMarkFilter.HasNoteOnly => "仅看有备注",
-        ManualMarkFilter.UnmarkedOnly => "仅看未标记",
+        ManualMarkFilter.ExcludeProtected => "隐藏永久保护物品",
+        ManualMarkFilter.ProtectedOnly => "仅看永久保护物品",
+        ManualMarkFilter.ManualVerdictOnly => "仅看手动设置的建议",
+        ManualMarkFilter.ForceLowOnly => "手动标记为可精简",
+        ManualMarkFilter.ForceHighOnly => "手动标记为建议保留",
+        ManualMarkFilter.HasNoteOnly => "仅看有备注的物品",
+        ManualMarkFilter.UnmarkedOnly => "仅看未标记的物品",
         _ => "全部标记",
     };
 
@@ -357,11 +363,11 @@ internal sealed class InventoryRowViewModel
 
     public static string GetStackStatusFilterLabel(StackStatusFilter filter) => filter switch
     {
-        StackStatusFilter.All => "全部堆叠",
-        StackStatusFilter.CanMergeAny => "可合并省格",
-        StackStatusFilter.CrossLocation => "跨容器/跨雇员分散",
-        StackStatusFilter.SameLocation => "同容器内碎格",
-        StackStatusFilter.MixedQuality => "NQ+HQ 双占格",
-        _ => "全部堆叠",
+        StackStatusFilter.All => "全部物品",
+        StackStatusFilter.CanMergeAny => "合并后可节省空间",
+        StackStatusFilter.CrossLocation => "分散在多个存放位置",
+        StackStatusFilter.SameLocation => "在同一位置分成多组",
+        StackStatusFilter.MixedQuality => "同时存有 NQ 和 HQ",
+        _ => "全部物品",
     };
 }

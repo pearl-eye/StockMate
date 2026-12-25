@@ -38,12 +38,12 @@ internal sealed partial class InventoryView
         ImGui.TableSetupColumn("品质"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(52f));
         ImGui.TableSetupColumn("数量"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(62f));
         ImGui.TableSetupColumn(
-            this.scope == InventoryScope.Retainer ? "来源（所属雇员 / 页）"u8 : "所在页码"u8,
+            this.scope == InventoryScope.Retainer ? "雇员 / 页码"u8 : "所在页码"u8,
             ImGuiTableColumnFlags.WidthFixed,
             UiTheme.Scaled(196f));
-        ImGui.TableSetupColumn("卖店单价"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(82f));
+        ImGui.TableSetupColumn("回收单价"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(82f));
         ImGui.TableSetupColumn("用途 / 版本"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(136f));
-        ImGui.TableSetupColumn("重要度 / 结论"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(244f));
+        ImGui.TableSetupColumn("重要程度 / 整理建议"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(244f));
         ImGui.TableHeadersRow();
 
         var clipper = ImGui.ImGuiListClipper();
@@ -66,7 +66,10 @@ internal sealed partial class InventoryView
                         UiFormat.DrawColoredText(UiFormat.ColorGold, "保护");
                         if (ImGui.IsItemHovered())
                         {
-                            ImGui.SetTooltip("已加入个人永久保护名单，禁止勾选、卖店与丢弃。\n右键此行的物品或结论列可取消保护或编辑备注。");
+                            var protTip = row.IsAutoProtectedBySpecialWeapon
+                                ? $"特殊武器（{row.SpecialWeaponClassificationText}）已自动保护，无法勾选、售卖或丢弃。\n右键选择“强制可精简”可单独解除保护。也可在“设置”中关闭特殊武器自动保护。"
+                                : "已加入白名单，无法勾选、售卖或丢弃。\n右键点击物品或整理建议，可解除保护或编辑备注。";
+                            ImGui.SetTooltip(protTip);
                         }
 
                         if (ImGui.IsItemClicked(ImGuiMouseButton.Right))
@@ -77,19 +80,10 @@ internal sealed partial class InventoryView
                     }
                     else
                     {
-                        var isSelected = this.selectedKeys.Contains(row.SelectionKey);
+                        var isSelected = this.model.IsSelected(row.SelectionKey);
                         if (ImGui.Checkbox("##chk"u8, ref isSelected))
                         {
-                            if (isSelected)
-                            {
-                                this.selectedKeys.Add(row.SelectionKey);
-                            }
-                            else
-                            {
-                                this.selectedKeys.Remove(row.SelectionKey);
-                            }
-
-                            this.selectionRevision++;
+                            this.model.SetSelected(row.SelectionKey, isSelected);
                         }
                     }
 
@@ -119,15 +113,18 @@ internal sealed partial class InventoryView
 
                     if (iconHovered || ImGui.IsItemHovered())
                     {
-                        var indisposableNote = row.IsIndisposable ? "\n状态：不可丢弃物品" : string.Empty;
+                        var indisposableNote = row.IsIndisposable ? "\n物品限制：无法丢弃" : string.Empty;
+                        var specialNote = !string.IsNullOrEmpty(row.SpecialWeaponClassificationText)
+                            ? $"\n特殊武器分类：{row.SpecialWeaponClassificationText}"
+                            : string.Empty;
                         var priceNote = row.CanSellToNpc
-                            ? $"NPC 回收单价：{UiFormat.FormatGil(row.NpcSellPrice)}（整行约 {UiFormat.FormatGil(row.EstimatedNpcGil)}）"
-                            : "NPC 回收：不可卖店";
+                            ? $"npc商店售卖单价：{UiFormat.FormatGil(row.NpcSellPrice)}（合计约 {UiFormat.FormatGil(row.EstimatedNpcGil)}）"
+                            : "NPC 商店不收购此物品";
                         var usageBrief = row.Usage.HasUsage
-                            ? $"\n制作用途：{row.Usage.FormatCompactLabel()}（点击“用途 / 版本”列查看全部配方）"
-                            : "\n制作用途：无制作配方用途";
+                            ? $"\n制作用途：{row.Usage.FormatCompactLabel()}（点击“用途 / 版本”查看全部配方）"
+                            : "\n暂无制作用途";
                         ImGui.SetTooltip(
-                            $"{row.DisplayName} {UiFormat.FormatQualityTag(row.IsHq)}\n物品 ID：{row.ItemId}\n{priceNote}{indisposableNote}{usageBrief}\n提示：左键点击复制全称；右键可设永久保护 / 人工覆盖 / 个人备注\n\n{row.SourceSummary}");
+                            $"{row.DisplayName} {UiFormat.FormatQualityTag(row.IsHq)}\n物品 ID：{row.ItemId}{specialNote}\n{priceNote}{indisposableNote}{usageBrief}\n左键点击复制物品名称，右键点击可设置保护、修改建议或添加备注。\n\n{row.SourceSummary}");
                     }
 
                     // 3. 品质 NQ / HQ
@@ -151,8 +148,8 @@ internal sealed partial class InventoryView
                     {
                         ImGui.SameLine(0f, UiTheme.Scaled(6f));
                         var badgeText = mg.IssueKind == StackAuditIssueKind.CrossLocationFragmented
-                            ? $"[跨{mg.DistinctLocationCount}处·省{mg.SaveableSlots}格]"
-                            : $"[碎格·省{mg.SaveableSlots}格]";
+                            ? $"[{mg.DistinctLocationCount} 处存放，可节省 {mg.SaveableSlots} 格]"
+                            : $"[合并可节省 {mg.SaveableSlots} 格]";
                         var badgeColor = mg.IssueKind == StackAuditIssueKind.CrossLocationFragmented
                             ? UiFormat.ColorAccent
                             : UiFormat.ColorWarning;
@@ -162,13 +159,13 @@ internal sealed partial class InventoryView
                     else if (row.MixedQualityGroup is not null)
                     {
                         ImGui.SameLine(0f, UiTheme.Scaled(6f));
-                        UiFormat.DrawColoredText(UiFormat.ColorGoldMuted, "[NQ+HQ]");
+                        UiFormat.DrawColoredText(UiFormat.ColorGoldMuted, "[NQ 和 HQ]");
                         locationHovered |= ImGui.IsItemHovered();
                     }
 
                     if (locationHovered)
                     {
-                        var freshness = row.IsFreshThisSession ? "本次会话已读取" : "旧快照";
+                        var freshness = row.IsFreshThisSession ? "本次登录已读取" : "上次记录";
                         var tip = $"{locationText}\n上次读取：{UiFormat.FormatLocalTime(row.LastScannedAtUtc)}（{freshness}）";
                         if (row.MergeGroup is not null)
                         {
@@ -191,7 +188,7 @@ internal sealed partial class InventoryView
                     }
                     else
                     {
-                        UiFormat.DrawColoredText(UiFormat.ColorMuted, "不可卖店");
+                        UiFormat.DrawColoredText(UiFormat.ColorMuted, "无法售卖");
                     }
 
                     // 7. 用途 / 版本（悬停看前 10 种代表成品，点击打开完整反查弹窗）
@@ -272,14 +269,14 @@ internal sealed partial class InventoryView
         UiFormat.TryCopyItemNameOnClick(row.DisplayName);
         ImGui.Separator();
 
-        var protLabel = isProtected ? "取消永久保护白名单" : "加入永久保护白名单（禁卖禁丢）";
+        var protLabel = isProtected ? "移出白名单" : "加入白名单（永久保护）";
         if (ImGui.MenuItem(protLabel))
         {
             if (store.SetProtected(row.ItemId, !isProtected))
             {
-                if (!isProtected && this.selectedKeys.Remove(row.SelectionKey))
+                if (!isProtected)
                 {
-                    this.selectionRevision++;
+                    this.model.SetSelected(row.SelectionKey, false);
                 }
 
                 this.plugin.SaveConfiguration();
@@ -289,7 +286,7 @@ internal sealed partial class InventoryView
         ImGui.Separator();
 
         ImGui.BeginDisabled(isProtected);
-        if (ImGui.MenuItem("人工覆盖：强制设为【可精简】"u8, string.Empty, manualVerdict == ManualVerdictOverride.ForceLowDifficulty))
+        if (ImGui.MenuItem("强制可精简"u8, string.Empty, manualVerdict == ManualVerdictOverride.ForceLowDifficulty))
         {
             if (store.SetVerdictOverride(row.ItemId, ManualVerdictOverride.ForceLowDifficulty))
             {
@@ -299,12 +296,12 @@ internal sealed partial class InventoryView
 
         if (isProtected && ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
         {
-            ImGui.SetTooltip("该物品已加入永久保护名单，请先取消保护再设为“可精简”。");
+            ImGui.SetTooltip("请先将物品移出白名单，再选择“强制可精简”。");
         }
 
         ImGui.EndDisabled();
 
-        if (ImGui.MenuItem("人工覆盖：强制设为【建议保留】"u8, string.Empty, manualVerdict == ManualVerdictOverride.ForceHighDifficulty))
+        if (ImGui.MenuItem("强制建议保留"u8, string.Empty, manualVerdict == ManualVerdictOverride.ForceHighDifficulty))
         {
             if (store.SetVerdictOverride(row.ItemId, ManualVerdictOverride.ForceHighDifficulty))
             {
@@ -313,7 +310,7 @@ internal sealed partial class InventoryView
         }
 
         ImGui.BeginDisabled(manualVerdict == ManualVerdictOverride.None);
-        if (ImGui.MenuItem("恢复自动规则判定"u8))
+        if (ImGui.MenuItem("恢复自动判断"u8))
         {
             if (store.SetVerdictOverride(row.ItemId, ManualVerdictOverride.None))
             {
@@ -325,13 +322,13 @@ internal sealed partial class InventoryView
 
         ImGui.Separator();
 
-        if (ImGui.MenuItem("编辑个人备注与保护设置…"u8))
+        if (ImGui.MenuItem("编辑备注和保护设置…"u8))
         {
             this.manualNoteModal.Open(row.ItemId, row.IconId, row.DisplayName);
         }
 
         ImGui.BeginDisabled(!hasAnyManualMark);
-        if (ImGui.MenuItem("清除该物品全部人工标记"u8))
+        if (ImGui.MenuItem("清除该物品的所有个人标记"u8))
         {
             if (store.Clear(row.ItemId))
             {

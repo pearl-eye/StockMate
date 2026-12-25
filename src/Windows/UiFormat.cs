@@ -16,6 +16,8 @@ internal static class UiFormat
 {
     private static string lastCopiedItemName = string.Empty;
     private static long lastCopiedAtTick;
+    private static uint lastCopiedRootWindowId;
+    private static int lastToastDrawnFrame = -1;
 
     public static Vector4 ColorAccent => UiTheme.Rgb(UiTheme.Current.Accent);
     public static Vector4 ColorGold => UiTheme.Rgb(UiTheme.Current.Accent);
@@ -33,7 +35,7 @@ internal static class UiFormat
     {
         VerdictFilter.LowDifficulty => "可精简",
         VerdictFilter.HighDifficulty => "建议保留",
-        VerdictFilter.PendingReview => "待人工确认",
+        VerdictFilter.PendingReview => "待确认",
         _ => "全部",
     };
 
@@ -86,7 +88,7 @@ internal static class UiFormat
     public static string FormatLocalTime(DateTime utc)
     {
         return utc == default
-            ? "尚未读取"
+            ? "暂无读取记录"
             : utc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
     }
 
@@ -99,8 +101,8 @@ internal static class UiFormat
     {
         InventoryScope.Retainer => "雇员库存",
         InventoryScope.PlayerBag => "背包",
-        InventoryScope.SaddleBag => "陆行鸟包",
-        InventoryScope.PremiumSaddleBag => "高级陆行鸟包",
+        InventoryScope.SaddleBag => "陆行鸟鞍囊",
+        InventoryScope.PremiumSaddleBag => "高级陆行鸟鞍囊",
         _ => "库存",
     };
 
@@ -133,6 +135,7 @@ internal static class UiFormat
         ImGui.SetClipboardText(trimmed);
         lastCopiedItemName = trimmed;
         lastCopiedAtTick = Environment.TickCount64;
+        lastCopiedRootWindowId = GetCurrentRootWindowId();
     }
 
     public static bool TryCopyItemNameOnClick(string itemName)
@@ -165,24 +168,59 @@ internal static class UiFormat
         if (lastCopiedItemName.Length == 0 || elapsed >= 1800)
             return;
 
+        var currentRootId = GetCurrentRootWindowId();
+        if (lastCopiedRootWindowId != 0 && currentRootId != lastCopiedRootWindowId)
+            return;
+
+        var frame = ImGui.GetFrameCount();
+        if (lastCopiedRootWindowId == 0 && lastToastDrawnFrame == frame)
+            return;
+        lastToastDrawnFrame = frame;
+
         var t = MathF.Min(1f, (1800 - elapsed) / 400f);
         var alpha = t * t * (3f - 2f * t);
-        var label = $"已复制：{lastCopiedItemName}";
-        var pad = new Vector2(12, 5) * UiTheme.Scale;
-        var size = ImGui.CalcTextSize(label) + 2 * pad;
+        var label = $"已复制物品名称：{lastCopiedItemName}";
+        var pad = new Vector2(12f, 5f) * UiTheme.Scale;
+        var size = ImGui.CalcTextSize(label) + (2f * pad);
         var origin = ImGui.GetWindowPos();
         var windowSize = ImGui.GetWindowSize();
-        var margin = Vector2.Min(new Vector2(UiTheme.Scaled(16f)), Vector2.Max(Vector2.Zero, (windowSize - size) / 2));
+        var desiredMargin = new Vector2(
+            windowSize.X >= UiTheme.Scaled(420f) ? 28f : 14f,
+            windowSize.Y >= UiTheme.Scaled(160f) ? 24f : 10f) * UiTheme.Scale;
+        var margin = Vector2.Min(desiredMargin, Vector2.Max(Vector2.Zero, (windowSize - size) * 0.5f));
         var max = origin + windowSize - margin;
         var min = Vector2.Max(origin + margin, max - size);
         var theme = UiTheme.Current;
-        var draw = ImGui.GetWindowDrawList();
+        var viewport = ImGui.GetWindowViewport();
+        var draw = !viewport.IsNull ? ImGui.GetForegroundDrawList(viewport) : ImGui.GetForegroundDrawList();
         draw.PushClipRect(origin, origin + windowSize, false);
-        draw.AddRectFilled(min, max, UiTheme.RgbU32(theme.Panel, 0.97f * alpha), size.Y / 2);
-        draw.AddRect(min, max, UiTheme.RgbU32(UiTheme.GetBezelPalette().BrassMid, 0.88f * alpha),
-            size.Y / 2, ImDrawFlags.None, UiTheme.Scaled(1f));
+        var radius = size.Y * 0.5f;
+        var shadowOffset = new Vector2(0f, UiTheme.Scaled(2f));
+        var shadowExpand = new Vector2(UiTheme.Scaled(1f));
+        draw.AddRectFilled(
+            min + shadowOffset - shadowExpand,
+            max + shadowOffset + shadowExpand,
+            UiTheme.RgbU32(0x000000u, (theme.IsLight ? 0.22f : 0.42f) * alpha),
+            radius + UiTheme.Scaled(1f));
+        draw.AddRectFilled(min, max, UiTheme.RgbU32(theme.Panel, 0.98f * alpha), radius);
+        draw.AddRect(min, max, UiTheme.RgbU32(UiTheme.GetBezelPalette().BrassMid, 0.92f * alpha),
+            radius, ImDrawFlags.None, UiTheme.Scaled(1.2f));
         draw.AddText(min + pad, UiTheme.RgbU32(theme.Ink, alpha), label);
         draw.PopClipRect();
+    }
+
+    private static uint GetCurrentRootWindowId()
+    {
+        var context = ImGui.GetCurrentContext();
+        if (context.IsNull)
+            return 0;
+
+        var window = context.CurrentWindow;
+        if (window.IsNull)
+            return 0;
+
+        var root = window.RootWindow;
+        return !root.IsNull ? root.ID : window.ID;
     }
 
     public static void DrawColoredText(Vector4 color, string text)

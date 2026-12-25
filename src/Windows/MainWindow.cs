@@ -4,23 +4,9 @@ using Dalamud.Bindings.ImGui;
 using Dalamud.Interface.Textures;
 using Dalamud.Interface.Windowing;
 using StockMate.Inventory;
+using StockMate.Presentation;
 
 namespace StockMate.Windows;
-
-internal enum NavPage
-{
-    Intro = 0,
-    RetainerInventory = 1,
-    PlayerBag = 2,
-    SaddleBag = 3,
-    PremiumSaddleBag = 4,
-    Features = 5,
-    Whitelist = 6,
-    Organization = 7,
-    Commands = 8,
-    AchievementArmoire = 9,
-    Settings = 10,
-}
 
 /// <summary>
 /// StockMate 主窗口：左侧导航栏+ 右侧内容区。
@@ -48,10 +34,12 @@ public sealed class MainWindow : Window
     private readonly OrganizationView organizationView;
     private readonly CommandsView commandsView;
     private readonly AchievementArmoireView achievementArmoireView;
+    private readonly SpecialWeaponsView specialWeaponsView;
 
     private NavPage activePage = NavPage.Intro;
+    private float sidebarFooterHeight;
 
-    public MainWindow(Plugin plugin)
+    internal MainWindow(Plugin plugin, Func<InventoryScope, InventoryPageModel> getInventoryModel)
         : base(WindowId)
     {
         this.plugin = plugin;
@@ -60,16 +48,17 @@ public sealed class MainWindow : Window
         this.usageModal = new UsageDetailModal(plugin);
         this.manualNoteModal = new ManualOverrideNoteModal(plugin);
         this.introView = new IntroView(plugin);
-        this.retainerView = new InventoryView(plugin, InventoryScope.Retainer, this.confirmModal, this.usageModal, this.manualNoteModal);
-        this.playerBagView = new InventoryView(plugin, InventoryScope.PlayerBag, this.confirmModal, this.usageModal, this.manualNoteModal);
-        this.saddleBagView = new InventoryView(plugin, InventoryScope.SaddleBag, this.confirmModal, this.usageModal, this.manualNoteModal);
-        this.premiumSaddleBagView = new InventoryView(plugin, InventoryScope.PremiumSaddleBag, this.confirmModal, this.usageModal, this.manualNoteModal);
+        this.retainerView = new InventoryView(plugin, getInventoryModel(InventoryScope.Retainer), this.confirmModal, this.usageModal, this.manualNoteModal);
+        this.playerBagView = new InventoryView(plugin, getInventoryModel(InventoryScope.PlayerBag), this.confirmModal, this.usageModal, this.manualNoteModal);
+        this.saddleBagView = new InventoryView(plugin, getInventoryModel(InventoryScope.SaddleBag), this.confirmModal, this.usageModal, this.manualNoteModal);
+        this.premiumSaddleBagView = new InventoryView(plugin, getInventoryModel(InventoryScope.PremiumSaddleBag), this.confirmModal, this.usageModal, this.manualNoteModal);
         this.featuresView = new FeaturesView(plugin);
         this.whitelistView = new WhitelistView(plugin, this.usageModal, this.manualNoteModal);
         this.organizationView = new OrganizationView(plugin);
         this.settingsView = new SettingsView(plugin);
         this.commandsView = new CommandsView();
         this.achievementArmoireView = new AchievementArmoireView(plugin);
+        this.specialWeaponsView = new SpecialWeaponsView(plugin);
 
         this.Size = new Vector2(1060f, 680f);
         this.SizeCondition = ImGuiCond.FirstUseEver;
@@ -91,6 +80,13 @@ public sealed class MainWindow : Window
         this.activeThemeScope = default;
     }
 
+    public void OpenPage(NavPage page)
+    {
+        this.activePage = page;
+        this.IsOpen = true;
+        this.BringToFront();
+    }
+
     public void OpenItemUsageModal(uint itemId)
     {
         this.IsOpen = true;
@@ -98,7 +94,7 @@ public sealed class MainWindow : Window
         var usage = this.plugin.Knowledge.GetProfile(itemId).Usage;
         if (usage.DirectRecipeCount == 0)
         {
-            this.plugin.PrintNotice(this.plugin.Knowledge.IsReady ? "该物品没有已知的直接制作用途。" : "材料知识库正在构建，请稍后重试。");
+            this.plugin.PrintNotice(this.plugin.Knowledge.IsReady ? "暂未找到直接使用该物品的配方。" : "正在加载配方，请稍后再试。");
         }
 
         var meta = this.plugin.DataManager.GetExcelSheet<Lumina.Excel.Sheets.Item>().GetRowOrDefault(itemId);
@@ -146,15 +142,15 @@ public sealed class MainWindow : Window
             this.DrawNavButton(NavPage.Intro, "介绍", 0);
 
             ImGui.Dummy(new Vector2(0f, UiTheme.Scaled(6f)));
-            UiFormat.DrawColoredText(UiFormat.ColorMuted, "库存视图");
+            UiFormat.DrawColoredText(UiFormat.ColorMuted, "查看库存");
             ImGui.Dummy(new Vector2(0f, UiTheme.Scaled(2f)));
             this.DrawNavButton(NavPage.RetainerInventory, "雇员库存", this.retainerView.SelectedCount);
             this.DrawNavButton(NavPage.PlayerBag, "背包", this.playerBagView.SelectedCount);
-            this.DrawNavButton(NavPage.SaddleBag, "陆行鸟包", this.saddleBagView.SelectedCount);
-            this.DrawNavButton(NavPage.PremiumSaddleBag, "高级陆行鸟包", this.premiumSaddleBagView.SelectedCount);
+            this.DrawNavButton(NavPage.SaddleBag, "陆行鸟鞍囊", this.saddleBagView.SelectedCount);
+            this.DrawNavButton(NavPage.PremiumSaddleBag, "高级陆行鸟鞍囊", this.premiumSaddleBagView.SelectedCount);
 
             ImGui.Dummy(new Vector2(0f, UiTheme.Scaled(6f)));
-            UiFormat.DrawColoredText(UiFormat.ColorMuted, "工具与策略");
+            UiFormat.DrawColoredText(UiFormat.ColorMuted, "整理工具");
             ImGui.Dummy(new Vector2(0f, UiTheme.Scaled(2f)));
             this.DrawNavButton(NavPage.Features, "功能", 0);
             this.DrawNavButton(NavPage.Whitelist, "白名单", this.plugin.ManualOverrides.Count);
@@ -163,24 +159,31 @@ public sealed class MainWindow : Window
                 NavPage.AchievementArmoire,
                 "成就收藏柜",
                 this.plugin.AchievementArmoire.GetReport().ActionableCount);
+            this.DrawNavButton(NavPage.SpecialWeapons, "特殊武器", 0);
             this.DrawNavButton(NavPage.Settings, "设置", 0);
             this.DrawNavButton(NavPage.Commands, "指令", 0);
 
-            // 底部简要角色与任务状态
+            // 底部简要角色与任务状态（按实际渲染高度贴底，避免内容未溢出时出现多余滚动条）
             var autoScan = this.plugin.RetainerAutoScan;
             var disposal = this.plugin.BatchDisposal;
             var stackMerge = this.plugin.StackMerge;
             var restock = this.plugin.RecipeRestock;
             var orgExec = this.plugin.RetainerOrganization;
             var swapExec = this.plugin.RetainerSwap;
-            var anyRunning = this.plugin.IsAnyAutomationRunning;
-            var footerHeight = anyRunning ? 104f : 76f;
-            var remainingY = ImGui.GetContentRegionAvail().Y - footerHeight;
-            if (remainingY > 0f)
+
+            var style = ImGui.GetStyle();
+            var navBottomY = ImGui.GetCursorPosY();
+            var safeBottomY = ImGui.GetWindowContentRegionMax().Y - style.ChildBorderSize - 2f;
+            var estimatedFooterHeight = this.sidebarFooterHeight > 0f
+                ? this.sidebarFooterHeight
+                : MathF.Ceiling((ImGui.GetTextLineHeightWithSpacing() * 3f) + ImGui.GetFrameHeight() + UiTheme.Scaled(12f));
+            var targetFooterTopY = MathF.Floor(safeBottomY - estimatedFooterHeight);
+            if (targetFooterTopY > navBottomY)
             {
-                ImGui.Dummy(new Vector2(0f, remainingY));
+                ImGui.SetCursorPosY(targetFooterTopY);
             }
 
+            var footerStartY = ImGui.GetCursorPosY();
             ImGui.Separator();
             var snapshot = this.plugin.Inventory.CurrentSnapshot;
             if (snapshot is not null)
@@ -211,7 +214,7 @@ public sealed class MainWindow : Window
                 UiFormat.DrawColoredText(
                     UiFormat.ColorWarning,
                     $"{label}：{disposal.ProcessedSlots}/{disposal.TotalPlannedSlots}");
-                if (ImGui.Button("停止处置###SidebarStopDisposal"u8, new Vector2(-1f, 0f)))
+                if (ImGui.Button("停止处理###SidebarStopDisposal"u8, new Vector2(-1f, 0f)))
                 {
                     disposal.Stop();
                 }
@@ -220,7 +223,7 @@ public sealed class MainWindow : Window
             {
                 UiFormat.DrawColoredText(
                     UiFormat.ColorGold,
-                    $"堆叠合并：移 {stackMerge.CompletedMoves} / 省 {stackMerge.ActualSlotsSaved} 格");
+                    $"已移动 {stackMerge.CompletedMoves} 次\n节省 {stackMerge.ActualSlotsSaved} 格");
                 if (ImGui.Button("停止合并###SidebarStopMerge"u8, new Vector2(-1f, 0f)))
                 {
                     stackMerge.Stop();
@@ -228,8 +231,8 @@ public sealed class MainWindow : Window
             }
             else if (restock.IsRunning)
             {
-                UiFormat.DrawColoredText(UiFormat.ColorGold, $"备料取料：{restock.CompletedMoves}/{restock.TotalPlannedMoves}");
-                if (ImGui.Button("停止取料###SidebarStopRestock"u8, new Vector2(-1f, 0f)))
+                UiFormat.DrawColoredText(UiFormat.ColorGold, $"提取材料：{restock.CompletedMoves}/{restock.TotalPlannedMoves}");
+                if (ImGui.Button("停止提取###SidebarStopRestock"u8, new Vector2(-1f, 0f)))
                 {
                     restock.Stop();
                 }
@@ -238,7 +241,7 @@ public sealed class MainWindow : Window
             {
                 UiFormat.DrawColoredText(
                     UiFormat.ColorGold,
-                    $"分仓整理：已移 {orgExec.CompletedMoves} 次");
+                    $"分仓整理：已移动 {orgExec.CompletedMoves} 次");
                 if (ImGui.Button("停止整理###SidebarStopOrg"u8, new Vector2(-1f, 0f)))
                 {
                     orgExec.Stop();
@@ -246,8 +249,8 @@ public sealed class MainWindow : Window
             }
             else if (swapExec.IsRunning)
             {
-                UiFormat.DrawColoredText(UiFormat.ColorGold, $"整仓对换：{swapExec.CompletedMoves}/{swapExec.TotalPlannedMoves}");
-                if (ImGui.Button("停止对换###SidebarStopSwap"u8, new Vector2(-1f, 0f)))
+                UiFormat.DrawColoredText(UiFormat.ColorGold, $"仓库互换：{swapExec.CompletedMoves}/{swapExec.TotalPlannedMoves}");
+                if (ImGui.Button("停止互换###SidebarStopSwap"u8, new Vector2(-1f, 0f)))
                 {
                     swapExec.Stop();
                 }
@@ -265,14 +268,14 @@ public sealed class MainWindow : Window
             else if (this.plugin.BellInteract.IsPending)
             {
                 UiFormat.DrawColoredTextWrapped(UiFormat.ColorGold, this.plugin.BellInteract.StatusMessage);
-                if (ImGui.Button("停止找铃###SidebarStopBell"u8, new Vector2(-1f, 0f)))
+                if (ImGui.Button("停止打开传唤铃###SidebarStopBell"u8, new Vector2(-1f, 0f)))
                 {
                     this.plugin.BellInteract.Stop();
                 }
             }
             else if (this.plugin.Configuration.EnableAutoBellInteract && !this.plugin.BellInteract.IsBellEngaged)
             {
-                if (ImGui.Button("一键找铃 / 开铃###SidebarOpenBell"u8, new Vector2(-1f, 0f))
+                if (ImGui.Button("自动打开传唤铃###SidebarOpenBell"u8, new Vector2(-1f, 0f))
                     && !this.plugin.BellInteract.TryStartAutoOpen(out var reason))
                 {
                     this.plugin.PrintNotice(reason);
@@ -287,6 +290,9 @@ public sealed class MainWindow : Window
             {
                 UiFormat.DrawColoredText(UiFormat.ColorMuted, "自动任务：空闲");
             }
+
+            var footerEndY = ImGui.GetItemRectMax().Y - ImGui.GetWindowPos().Y + ImGui.GetScrollY();
+            this.sidebarFooterHeight = MathF.Max(0f, MathF.Ceiling(footerEndY - footerStartY));
         }
 
         ImGui.EndChild();
@@ -388,6 +394,10 @@ public sealed class MainWindow : Window
 
                 case NavPage.AchievementArmoire:
                     this.achievementArmoireView.Draw();
+                    break;
+
+                case NavPage.SpecialWeapons:
+                    this.specialWeaponsView.Draw();
                     break;
 
                 case NavPage.Settings:
