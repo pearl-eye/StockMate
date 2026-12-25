@@ -270,6 +270,7 @@ internal sealed partial class RecipeNoteAddon
         {
             var header = new FlexLayoutNode
             {
+                Padding = new LayoutEdges(0f, 0f, 12f, 0f),
                 Orientation = LayoutOrientation.Horizontal,
                 CrossAlign = LayoutAlignment.Center,
                 ItemSpacing = 6f,
@@ -288,12 +289,15 @@ internal sealed partial class RecipeNoteAddon
             box.AddNode(header);
             box.AddNode(new SeparatorNode(SeparatorKind.Dashed));
 
-            for (var i = 0; i < MaxMaterialRowPool; i++)
+            this.materialScroll = new ScrollingNode
             {
-                var rowNodes = this.CreateMaterialRow();
-                this.materialRows.Add(rowNodes);
-                box.AddNode(rowNodes.Row);
-            }
+                Height = 22f,
+                ItemSpacing = 3f,
+                ScrollSpeed = 25,
+                ScrollBarVisibility = ScrollBarVisibility.Auto,
+            };
+            this.materialScroll.ScrollBarNode.IsAcceptingMouseWheelEvents = true;
+            box.AddNode(this.materialScroll);
 
             this.emptyMaterialsNode = new TextNode
             {
@@ -304,7 +308,7 @@ internal sealed partial class RecipeNoteAddon
                 Size = new Vector2(PanelContentWidth - 20f, 22f),
                 IsVisible = false,
             };
-            box.AddNode(this.emptyMaterialsNode);
+            this.materialScroll.AddNode(this.emptyMaterialsNode);
         }
 
         return box;
@@ -408,6 +412,7 @@ internal sealed partial class RecipeNoteAddon
                     if (!this.suppressControlEvents)
                     {
                         this.controller.RecursiveProtect = isChecked;
+                        this.SyncAll(force: false);
                     }
                 },
             };
