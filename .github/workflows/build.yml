@@ -51,25 +51,12 @@ jobs:
           $candidates = @(Get-ChildItem -LiteralPath $output -Filter 'Dalamud.dll' -Recurse -File)
           if ($candidates.Count -ne 1) { throw 'Expected one Dalamud.dll in the distribution.' }
           "DALAMUD_HOME=$($candidates[0].DirectoryName)" >> $env:GITHUB_ENV
-      - name: Checkout pinned AddonToolkit and FFXIVClientStructs.Expansion sources
-        shell: bash
-        run: |
-          set -euo pipefail
-          refs_dir="${RUNNER_TEMP}/references"
-          mkdir -p "$refs_dir"
-          git clone --no-checkout https://git.atmoomen.top/AtmoOmen/AddonToolkit.git "$refs_dir/AddonToolkit"
-          git -C "$refs_dir/AddonToolkit" checkout dcc83f0653f7d6a48691fe3c721013f706acaf22
-          git clone --no-checkout https://git.atmoomen.top/AtmoOmen/FFXIVClientStructs.Expansion.git "$refs_dir/FFXIVClientStructs.Expansion"
-          git -C "$refs_dir/FFXIVClientStructs.Expansion" checkout d2dd03976664dbb17f20f69da9fa371641cb4902
-          echo "ADDON_TOOLKIT_DIR=$refs_dir/AddonToolkit" >> "$GITHUB_ENV"
-          echo "CLIENT_STRUCTS_EXPANSION_DIR=$refs_dir/FFXIVClientStructs.Expansion" >> "$GITHUB_ENV"
       - name: Build and validate the release package
         shell: pwsh
         env:
           REQUESTED_TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
         run: |
-          ./build.ps1 -DalamudPath $env:DALAMUD_HOME -Repository $env:GITHUB_REPOSITORY -ReleaseTag $env:REQUESTED_TAG `
-            -AddonToolkitDir $env:ADDON_TOOLKIT_DIR -ClientStructsExpansionDir $env:CLIENT_STRUCTS_EXPANSION_DIR
+          ./build.ps1 -DalamudPath $env:DALAMUD_HOME -Repository $env:GITHUB_REPOSITORY -ReleaseTag $env:REQUESTED_TAG
       - uses: actions/upload-artifact@v4
         with:
           name: StockMate
