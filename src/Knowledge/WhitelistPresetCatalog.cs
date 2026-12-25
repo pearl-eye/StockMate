@@ -458,16 +458,10 @@ public static class WhitelistPresetCatalogBuilder
         return new WhitelistPresetItem(item.ItemId, item.Name, item.IconId, item.ItemLevel, item.EquipLevel, item.Rarity);
     }
 
-    private static string FormatExpansionTag(int equipLevel) => equipLevel switch
-    {
-        <= 50 => "2.x",
-        <= 60 => "3.x",
-        <= 70 => "4.x",
-        <= 80 => "5.x",
-        <= 90 => "6.x",
-        <= 100 => "7.x",
-        _ => $"{(equipLevel / 10) - 3}.x",
-    };
+    private static string FormatExpansionTag(int equipLevel) =>
+        equipLevel > 100
+            ? $"{(equipLevel / 10) - 3}.x"
+            : MaterialUsageSummary.GetExpansionShortLabel(MaterialUsageSummary.GetExpansionBand(Math.Max(1, equipLevel)));
 
     /// <summary>
     /// 从一组中文装备名中自动提炼最具代表性的系列名（例如“宫廷爱人”“雀翎巧匠 / 雀翎大地 / 金拇指”“继业者”）。
