@@ -123,7 +123,7 @@ public sealed class MainWindow : Window
             var stackMerge = this.plugin.StackMerge;
             var orgExec = this.plugin.RetainerOrganization;
             var swapExec = this.plugin.RetainerSwap;
-            var anyRunning = autoScan.IsRunning || disposal.IsRunning || stackMerge.IsRunning || orgExec.IsRunning || swapExec.IsRunning;
+            var anyRunning = this.plugin.IsAnyAutomationRunning;
             var footerHeight = anyRunning ? 104f : 76f;
             var remainingY = ImGui.GetContentRegionAvail().Y - footerHeight;
             if (remainingY > 0f)
@@ -156,7 +156,7 @@ public sealed class MainWindow : Window
             if (disposal.IsRunning)
             {
                 var label = disposal.ActiveAction == StockMate.Automation.BatchDisposalAction.SellToNpcForGil
-                    ? "批量卖店"
+                    ? "npc商店售卖"
                     : "批量丢弃";
                 UiFormat.DrawColoredText(
                     UiFormat.ColorWarning,
