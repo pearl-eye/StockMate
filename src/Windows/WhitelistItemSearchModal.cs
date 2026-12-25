@@ -174,7 +174,9 @@ internal sealed class WhitelistItemSearchModal
 
                 // 2. 物品图标与名称
                 ImGui.TableNextColumn();
-                UiFormat.DrawGameIcon(this.plugin.TextureProvider, item.IconId, false, UiTheme.Scaled(18f));
+                UiFormat.DrawGameIcon(this.plugin.TextureProvider, item.IconId, false, 18f);
+                UiFormat.TryCopyItemNameOnClick(item.Name);
+                var iconHovered = ImGui.IsItemHovered();
                 ImGui.SameLine(0f, UiTheme.Scaled(6f));
                 ImGui.AlignTextToFramePadding();
                 var isProtected = store.IsProtected(item.ItemId);
@@ -186,11 +188,12 @@ internal sealed class WhitelistItemSearchModal
                 {
                     ImGui.TextUnformatted(item.Name);
                 }
+                UiFormat.TryCopyItemNameOnClick(item.Name);
 
-                if (ImGui.IsItemHovered())
+                if (iconHovered || ImGui.IsItemHovered())
                 {
                     var craftHint = item.IsCraftable ? "\n可制作成品（可点击右侧“加配方材料”一键锁定全部原料）" : string.Empty;
-                    ImGui.SetTooltip($"{item.Name}\n物品 ID：{item.ItemId} | 品级：i{item.ItemLevel}{(item.EquipLevel > 0 ? $" | 装备等级：Lv.{item.EquipLevel}" : string.Empty)}{craftHint}");
+                    ImGui.SetTooltip($"{item.Name}\n物品 ID：{item.ItemId} | 品级：i{item.ItemLevel}{(item.EquipLevel > 0 ? $" | 装备等级：Lv.{item.EquipLevel}" : string.Empty)}{craftHint}\n左键点击复制全称");
                 }
 
                 // 3. 分类 / 装等
@@ -337,10 +340,12 @@ internal sealed class WhitelistItemSearchModal
         }
 
         ImGui.SameLine(0f, UiTheme.Scaled(12f));
-        UiFormat.DrawGameIcon(this.plugin.TextureProvider, target.IconId, false, UiTheme.Scaled(20f));
+        UiFormat.DrawGameIcon(this.plugin.TextureProvider, target.IconId, false, 20f);
+        UiFormat.TryCopyItemNameOnClick(target.Name);
         ImGui.SameLine(0f, UiTheme.Scaled(6f));
         ImGui.AlignTextToFramePadding();
         UiFormat.DrawColoredText(UiFormat.ColorGold, $"配方材料递归展开：{target.Name}（{target.UiCategoryName} · i{target.ItemLevel}）");
+        UiFormat.TryCopyItemNameOnClick(target.Name);
         ImGui.Separator();
 
         var optChanged = false;
@@ -365,6 +370,7 @@ internal sealed class WhitelistItemSearchModal
 
         ImGui.SameLine(0f, UiTheme.Scaled(12f));
         ImGui.Checkbox($"同时保护【{target.Name}】本身##expSelf", ref this.expandAlsoProtectSelf);
+        UiFormat.TryCopyItemNameOnClick(target.Name);
 
         ImGui.SameLine(0f, UiTheme.Scaled(12f));
         ImGui.Checkbox("附加配方备注##expNote"u8, ref this.expandAppendNote);
@@ -450,7 +456,8 @@ internal sealed class WhitelistItemSearchModal
                 }
 
                 ImGui.TableNextColumn();
-                UiFormat.DrawGameIcon(this.plugin.TextureProvider, mat.IconId, false, UiTheme.Scaled(18f));
+                UiFormat.DrawGameIcon(this.plugin.TextureProvider, mat.IconId, false, 18f);
+                UiFormat.TryCopyItemNameOnClick(mat.DisplayName);
                 ImGui.SameLine(0f, UiTheme.Scaled(6f));
                 ImGui.AlignTextToFramePadding();
                 var isProtected = store.IsProtected(mat.ItemId);
@@ -462,6 +469,7 @@ internal sealed class WhitelistItemSearchModal
                 {
                     ImGui.TextUnformatted(mat.DisplayName);
                 }
+                UiFormat.TryCopyItemNameOnClick(mat.DisplayName);
 
                 ImGui.TableNextColumn();
                 var roleColor = mat.IsDirectIngredient

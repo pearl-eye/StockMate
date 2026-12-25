@@ -138,24 +138,29 @@ internal sealed partial class AchievementArmoireView
 
         // 2. 奖励道具（图标 + 道具名 + 收藏柜/类型标注）
         ImGui.TableNextColumn();
-        UiFormat.DrawGameIcon(this.plugin.TextureProvider, entry.ItemIconId, false, UiTheme.Scaled(18f));
+        UiFormat.DrawGameIcon(this.plugin.TextureProvider, entry.ItemIconId, false, 18f);
+        UiFormat.TryCopyItemNameOnClick(entry.ItemName);
+        var iconHovered = ImGui.IsItemHovered();
         ImGui.SameLine(0f, UiTheme.Scaled(6f));
         ImGui.AlignTextToFramePadding();
         var typeTag = entry.CanStoreInArmoire
             ? "[收藏柜]"
             : entry.ItemUiCategoryName.Length > 0 ? $"[{entry.ItemUiCategoryName}]" : "[其他]";
         ImGui.TextUnformatted($"{entry.ItemName} ");
+        UiFormat.TryCopyItemNameOnClick(entry.ItemName);
+        var nameHovered = ImGui.IsItemHovered();
         ImGui.SameLine(0f, 0f);
         UiFormat.DrawColoredText(
             entry.CanStoreInArmoire ? UiFormat.ColorGoldMuted : UiFormat.ColorMuted,
             typeTag);
-        if (ImGui.IsItemHovered())
+        UiFormat.TryCopyItemNameOnClick(entry.ItemName);
+        if (iconHovered || nameHovered || ImGui.IsItemHovered())
         {
             var storeInfo = entry.CanStoreInArmoire
                 ? $"\n可放入收藏柜（收藏柜行号 {entry.CabinetRowId}" + (entry.CabinetSubCategoryName.Length > 0 ? $" · {entry.CabinetSubCategoryName}" : string.Empty) + "）"
                 : "\n不可放入收藏柜（非收藏柜奖励）";
             var uiCat = entry.ItemUiCategoryName.Length > 0 ? $"\n物品类别：{entry.ItemUiCategoryName}" : string.Empty;
-            ImGui.SetTooltip($"{entry.ItemName}（物品 ID：{entry.ItemId}）{uiCat}{storeInfo}");
+            ImGui.SetTooltip($"{entry.ItemName}（物品 ID：{entry.ItemId}）{uiCat}{storeInfo}\n左键点击复制道具全称");
         }
 
         // 3. 成就

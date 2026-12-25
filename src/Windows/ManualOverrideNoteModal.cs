@@ -54,10 +54,12 @@ internal sealed class ManualOverrideNoteModal
             return;
         }
 
-        UiFormat.DrawGameIcon(this.plugin.TextureProvider, this.iconId, false, UiTheme.Scaled(24f));
+        UiFormat.DrawGameIcon(this.plugin.TextureProvider, this.iconId, false, 24f);
+        UiFormat.TryCopyItemNameOnClick(this.itemName);
         ImGui.SameLine(0f, UiTheme.Scaled(8f));
         ImGui.AlignTextToFramePadding();
         UiFormat.DrawColoredText(UiFormat.ColorGold, $"{this.itemName}（ID：{this.itemId}）");
+        UiFormat.TryCopyItemNameOnClick(this.itemName);
         ImGui.Separator();
         ImGui.Spacing();
 
@@ -135,6 +137,8 @@ internal sealed class ManualOverrideNoteModal
             ImGui.CloseCurrentPopup();
         }
 
+        UiFormat.DrawOrnateGoldWindowFrame(compact: true);
+        UiFormat.DrawCopyToastOverlay();
         ImGui.EndPopup();
     }
 
