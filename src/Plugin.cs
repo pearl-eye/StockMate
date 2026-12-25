@@ -8,6 +8,7 @@ using Dalamud.Plugin.Services;
 using StockMate.Achievements;
 using StockMate.Automation;
 using StockMate.Inventory;
+using StockMate.Ipc;
 using StockMate.Knowledge;
 using StockMate.NativeUi;
 using StockMate.Presentation;
@@ -30,6 +31,7 @@ public sealed class Plugin : IAsyncDalamudPlugin
     private readonly IPluginLog log;
     private readonly BagContextMenuService bagContextMenu;
     private readonly IStockMateUiHost uiHost;
+    private readonly StockMateIpcProvider ipcProvider;
 
     private bool isDisposed;
 
@@ -93,6 +95,10 @@ public sealed class Plugin : IAsyncDalamudPlugin
             this.Inventory,
             ownershipReader,
             achievementReader);
+        this.BellInteract = new BellInteractService(
+            framework, objectTable, clientState, playerState, dataManager, gameGui, condition, log,
+            () => this.Configuration.EnableAutoBellInteract,
+            () => this.IsAnyOtherAutomationRunning(this.BellInteract));
         this.RetainerAutoScan = new RetainerAutoScanService(
             framework,
             gameGui,
@@ -101,7 +107,8 @@ public sealed class Plugin : IAsyncDalamudPlugin
             playerState,
             chatGui,
             log,
-            this.Inventory);
+            this.Inventory,
+            this.BellInteract);
         this.BatchDisposal = new BatchDisposalService(
             framework,
             gameGui,
@@ -113,10 +120,6 @@ public sealed class Plugin : IAsyncDalamudPlugin
             this.Inventory,
             () => this.IsAnyOtherAutomationRunning(this.BatchDisposal),
             this.IsItemProtected);
-        this.BellInteract = new BellInteractService(
-            framework, objectTable, clientState, playerState, dataManager, gameGui, condition, log,
-            () => this.Configuration.EnableAutoBellInteract,
-            () => this.IsAnyOtherAutomationRunning(this.BellInteract));
         this.StackMerge = new StackMergeService(
             framework,
             gameGui,
@@ -143,6 +146,17 @@ public sealed class Plugin : IAsyncDalamudPlugin
             () => this.IsAnyOtherAutomationRunning(this.RecipeRestock),
             this.BellInteract,
             () => this.Configuration.EnableAutoBellInteract);
+        this.SaddleBagWithdraw = new SaddleBagWithdrawService(
+            framework,
+            gameGui,
+            condition,
+            clientState,
+            playerState,
+            chatGui,
+            log,
+            this.Inventory,
+            () => this.IsAnyOtherAutomationRunning(this.SaddleBagWithdraw),
+            this.BellInteract);
         this.RetainerOrganization = new RetainerOrganizationService(
             framework,
             gameGui,
@@ -168,6 +182,24 @@ public sealed class Plugin : IAsyncDalamudPlugin
             this.SaveConfiguration,
             () => this.IsAnyOtherAutomationRunning(this.RetainerSwap));
         this.RetainerAutoScan.IsOtherTaskRunning = () => this.IsAnyOtherAutomationRunning(this.RetainerAutoScan);
+        this.IpcWithdraw = new IpcWithdrawCoordinator(
+            framework,
+            gameInventory,
+            log,
+            this.Inventory,
+            this.SaddleBagWithdraw,
+            this.RecipeRestock,
+            this.RetainerAutoScan,
+            this.BellInteract,
+            () => this.IsAnyOtherAutomationRunning(this.IpcWithdraw));
+        this.ipcProvider = new StockMateIpcProvider(
+            pluginInterface,
+            this,
+            framework,
+            gameInventory,
+            log,
+            ownershipReader,
+            this.IpcWithdraw);
 
         var recipeNoteController = new RecipeNoteRestockController(
             this,
@@ -261,6 +293,10 @@ public sealed class Plugin : IAsyncDalamudPlugin
 
     public RecipeRestockService RecipeRestock { get; }
 
+    public SaddleBagWithdrawService SaddleBagWithdraw { get; }
+
+    public IpcWithdrawCoordinator IpcWithdraw { get; }
+
     public RetainerOrganizationService RetainerOrganization { get; }
 
     public RetainerSwapService RetainerSwap { get; }
@@ -272,13 +308,21 @@ public sealed class Plugin : IAsyncDalamudPlugin
     public bool IsAnyAutomationRunning => this.IsAnyOtherAutomationRunning();
 
     public bool IsAnyOtherAutomationRunning(object? excludeService = null)
-        => (!ReferenceEquals(excludeService, this.BellInteract) && this.BellInteract?.IsPending == true)
+    {
+        var allowIpcOwned = ReferenceEquals(excludeService, this.IpcWithdraw)
+            || ReferenceEquals(excludeService, this.SaddleBagWithdraw)
+            || ReferenceEquals(excludeService, this.RecipeRestock)
+            || ReferenceEquals(excludeService, this.BellInteract);
+        return (!ReferenceEquals(excludeService, this.BellInteract) && this.BellInteract?.IsPending == true)
             || (!ReferenceEquals(excludeService, this.BatchDisposal) && this.BatchDisposal?.IsRunning == true)
             || (!ReferenceEquals(excludeService, this.StackMerge) && this.StackMerge?.IsRunning == true)
-            || (!ReferenceEquals(excludeService, this.RecipeRestock) && this.RecipeRestock?.IsRunning == true)
+            || (!ReferenceEquals(excludeService, this.RecipeRestock) && (this.RecipeRestock?.IsRunning == true || this.RecipeRestock?.IsOpeningBell == true))
+            || (!ReferenceEquals(excludeService, this.SaddleBagWithdraw) && this.SaddleBagWithdraw?.IsRunning == true)
+            || (!allowIpcOwned && this.IpcWithdraw?.IsRunning == true)
             || (!ReferenceEquals(excludeService, this.RetainerOrganization) && this.RetainerOrganization?.IsRunning == true)
             || (!ReferenceEquals(excludeService, this.RetainerSwap) && this.RetainerSwap?.IsRunning == true)
-            || (!ReferenceEquals(excludeService, this.RetainerAutoScan) && this.RetainerAutoScan?.IsRunning == true);
+            || (!ReferenceEquals(excludeService, this.RetainerAutoScan) && (this.RetainerAutoScan?.IsRunning == true || this.RetainerAutoScan?.IsOpeningBell == true));
+    }
 
     internal IDataManager DataManager { get; }
 
@@ -326,12 +370,15 @@ public sealed class Plugin : IAsyncDalamudPlugin
         this.pluginInterface.UiBuilder.OpenConfigUi -= this.OpenMainWindow;
         this.pluginInterface.UiBuilder.OpenMainUi -= this.OpenMainWindow;
         this.commandManager.RemoveHandler(CommandName);
+        this.ipcProvider.Dispose();
+        this.IpcWithdraw.Dispose();
         this.bagContextMenu.Dispose();
 
         await this.uiHost.DisposeAsync().ConfigureAwait(false);
 
         this.RetainerSwap.Dispose();
         this.RetainerOrganization.Dispose();
+        this.SaddleBagWithdraw.Dispose();
         this.RecipeRestock.Dispose();
         this.StackMerge.Dispose();
         this.BellInteract.Dispose();
