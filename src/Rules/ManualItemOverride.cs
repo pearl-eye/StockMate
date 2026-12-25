@@ -484,7 +484,8 @@ public readonly record struct AppliedManualResult(
     string DetailedTooltip,
     bool IsProtected,
     ManualVerdictOverride ManualVerdict,
-    string ManualNote);
+    string ManualNote,
+    bool IsAutoProtectedBySpecialWeapon = false);
 
 public static class ManualOverrideEvaluator
 {
@@ -492,12 +493,24 @@ public static class ManualOverrideEvaluator
         ItemEvaluationResult autoEvaluation,
         ItemKnowledgeProfile profile,
         ManualItemOverrideEntry? manual,
-        string displayName)
+        string displayName,
+        bool autoProtectSpecialWeapons = false,
+        IReadOnlyList<string>? specialWeaponLocations = null)
     {
         var autoCompact = autoEvaluation.FormatCompactVerdictLabel(profile);
         var autoTooltip = autoEvaluation.FormatDetailedTooltip(profile, displayName);
 
-        if (manual is null || manual.IsEmpty)
+        var manualProtected = manual?.IsProtected == true;
+        var manualVerdict = manual?.VerdictOverride ?? ManualVerdictOverride.None;
+        var manualNote = manual?.Note ?? string.Empty;
+        var autoProtected = !manualProtected
+            && autoProtectSpecialWeapons
+            && profile.IsSpecialWeapon
+            && manualVerdict != ManualVerdictOverride.ForceLowDifficulty;
+        var effectiveProtected = manualProtected || autoProtected;
+
+        var hasManual = manual is not null && !manual.IsEmpty;
+        if (!hasManual && !autoProtected && (specialWeaponLocations is null || specialWeaponLocations.Count == 0))
         {
             return new AppliedManualResult(
                 autoEvaluation.Verdict,
@@ -505,10 +518,11 @@ public static class ManualOverrideEvaluator
                 autoTooltip,
                 false,
                 ManualVerdictOverride.None,
-                string.Empty);
+                string.Empty,
+                false);
         }
 
-        var effectiveVerdict = manual.VerdictOverride switch
+        var effectiveVerdict = manualVerdict switch
         {
             ManualVerdictOverride.ForceLowDifficulty => new VerdictResult(
                 RuleVerdict.LowDifficulty,
@@ -526,56 +540,84 @@ public static class ManualOverrideEvaluator
         };
 
         string compactLabel;
-        if (manual.IsProtected)
+        if (manualProtected)
         {
-            compactLabel = manual.VerdictOverride == ManualVerdictOverride.ForceHighDifficulty
-                ? "[保护] 建议保留 · 人工"
+            compactLabel = manualVerdict == ManualVerdictOverride.ForceHighDifficulty
+                ? "[保护] 建议保留 · 手动设置"
                 : $"[保护] {autoCompact}";
         }
-        else if (manual.VerdictOverride == ManualVerdictOverride.ForceLowDifficulty)
+        else if (autoProtected)
         {
-            compactLabel = "可精简 · 人工覆盖";
+            compactLabel = $"[保护] {autoCompact}";
         }
-        else if (manual.VerdictOverride == ManualVerdictOverride.ForceHighDifficulty)
+        else if (manualVerdict == ManualVerdictOverride.ForceLowDifficulty)
         {
-            compactLabel = "建议保留 · 人工覆盖";
+            compactLabel = "可精简 · 手动设置";
+        }
+        else if (manualVerdict == ManualVerdictOverride.ForceHighDifficulty)
+        {
+            compactLabel = "建议保留 · 手动设置";
+        }
+        else if (!string.IsNullOrWhiteSpace(manualNote))
+        {
+            compactLabel = $"{autoCompact} · 已添加备注";
         }
         else
         {
-            compactLabel = $"{autoCompact} · 有备注";
+            compactLabel = autoCompact;
         }
 
         var sb = new StringBuilder();
-        sb.AppendLine("【个人白名单与人工覆盖】");
-        if (manual.IsProtected)
+        if (autoProtected && profile.SpecialWeapon is { } sw)
         {
-            sb.AppendLine("• 永久保护：已锁定，禁止勾选、卖店与丢弃。");
+            sb.AppendLine("【特殊武器自动保护】");
+            sb.Append("• 武器分类：").AppendLine(sw.FormatFullClassification());
+            sb.AppendLine("• 保护期间，库存页将禁用勾选、npc商店售卖和丢弃。右键选择「强制可精简」可单独解除保护，也可在【设置】中关闭自动保护。");
         }
 
-        if (manual.VerdictOverride == ManualVerdictOverride.ForceLowDifficulty)
+        if (specialWeaponLocations is { Count: > 0 })
         {
-            sb.Append("• 人工结论：强制设为【可精简】（原自动结论：").Append(autoCompact).AppendLine("）");
-        }
-        else if (manual.VerdictOverride == ManualVerdictOverride.ForceHighDifficulty)
-        {
-            sb.Append("• 人工结论：强制设为【建议保留】（原自动结论：").Append(autoCompact).AppendLine("）");
+            sb.Append("• 存放位置：").AppendLine(string.Join("、", specialWeaponLocations));
         }
 
-        if (!string.IsNullOrWhiteSpace(manual.Note))
+        if (hasManual)
         {
-            sb.Append("• 个人备注：").AppendLine(manual.Note);
+            sb.AppendLine("【个人白名单与手动设置】");
+            if (manualProtected)
+            {
+                sb.AppendLine("• 永久保护已开启，库存页已禁用勾选、npc商店售卖和丢弃。");
+            }
+
+            if (manualVerdict == ManualVerdictOverride.ForceLowDifficulty)
+            {
+                sb.Append("• 手动设置：可精简（自动建议：").Append(autoCompact).AppendLine("）");
+            }
+            else if (manualVerdict == ManualVerdictOverride.ForceHighDifficulty)
+            {
+                sb.Append("• 手动设置：建议保留（自动建议：").Append(autoCompact).AppendLine("）");
+            }
+
+            if (!string.IsNullOrWhiteSpace(manualNote))
+            {
+                sb.Append("• 个人备注：").AppendLine(manualNote);
+            }
         }
 
-        sb.AppendLine("——— 自动规则分析（对照） ———");
+        if (sb.Length > 0)
+        {
+            sb.AppendLine("【自动判断依据】");
+        }
+
         sb.Append(autoTooltip);
 
         return new AppliedManualResult(
             effectiveVerdict,
             compactLabel,
             sb.ToString().TrimEnd(),
-            manual.IsProtected,
-            manual.VerdictOverride,
-            manual.Note);
+            effectiveProtected,
+            manualVerdict,
+            manualNote,
+            autoProtected);
     }
 
     public static string GetOverrideDisplayName(ManualVerdictOverride value) => value switch

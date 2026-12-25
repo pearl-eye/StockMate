@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using StockMate.Rules;
+using StockMate.SpecialWeapons;
 
 namespace StockMate.Knowledge;
 
@@ -29,4 +30,8 @@ public sealed class ItemKnowledgeProfile
     public IReadOnlyList<string> SupplementalNotes { get; init; } = [];
 
     public MaterialUsageSummary Usage { get; init; } = MaterialUsageSummary.Empty;
+
+    public SpecialWeaponClassification? SpecialWeapon { get; init; }
+
+    public bool IsSpecialWeapon => this.SpecialWeapon is not null;
 }
