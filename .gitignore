@@ -1,5 +1,7 @@
 src/bin/
 src/obj/
+src/Vendor/**/bin/
+src/Vendor/**/obj/
 bin/
 obj/
 artifacts/

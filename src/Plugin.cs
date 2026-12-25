@@ -1,29 +1,36 @@
+using System;
+using System.Threading;
+using System.Threading.Tasks;
 using Dalamud.Game.Command;
-using Dalamud.Interface.Windowing;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
 using StockMate.Achievements;
 using StockMate.Automation;
 using StockMate.Inventory;
 using StockMate.Knowledge;
+using StockMate.NativeUi;
+using StockMate.Presentation;
 using StockMate.Rules;
-using StockMate.Windows;
+using StockMate.SpecialWeapons;
+using StockMate.Ui;
 
 namespace StockMate;
 
-public sealed class Plugin : IDalamudPlugin
+public sealed class Plugin : IAsyncDalamudPlugin
 {
     private const string CommandName = "/stockmate";
+    private const string CommandHelp = "/stockmate 打开或关闭主窗口，/stockmate status 查看状态，/stockmate ui 查看界面切换指令，/stockmate reset 恢复默认规则。";
+    private const string StyleHelp = "/stockmate ui style <风格> 更换游戏原生界面的风格，例如 /stockmate ui style island。可选风格有 standard（标准）、island（无人岛）、occult（新月岛）、bluemage（青魔法典籍）、cosmic（宇宙探索）、lobby（登录大厅）。";
+    private const string UiHelp = "/stockmate ui native 切换到游戏原生界面，/stockmate ui imgui 切换到经典界面。" + StyleHelp;
 
     private readonly IDalamudPluginInterface pluginInterface;
     private readonly ICommandManager commandManager;
     private readonly IChatGui chatGui;
     private readonly IPluginLog log;
-    private readonly WindowSystem windowSystem = new("StockMate");
     private readonly BagContextMenuService bagContextMenu;
-    private readonly BellQuickBarWindow bellQuickBar;
-    private readonly RecipeNoteOverlay recipeNoteOverlay;
-    private readonly MainWindow mainWindow;
+    private readonly IStockMateUiHost uiHost;
+
+    private bool isDisposed;
 
     public Plugin(
         IDalamudPluginInterface pluginInterface,
@@ -39,7 +46,8 @@ public sealed class Plugin : IDalamudPlugin
         ICondition condition,
         ITextureProvider textureProvider,
         IContextMenu contextMenu,
-        IObjectTable objectTable)
+        IObjectTable objectTable,
+        ISigScanner sigScanner)
     {
         this.pluginInterface = pluginInterface;
         this.commandManager = commandManager;
@@ -57,7 +65,8 @@ public sealed class Plugin : IDalamudPlugin
         this.SaveConfiguration();
 
         var store = new InventoryCacheStore(pluginInterface.ConfigDirectory.FullName, log);
-        this.Knowledge = new ItemKnowledgeService(dataManager, log, pluginInterface.ConfigDirectory.FullName);
+        var specialWeaponCatalog = SpecialWeaponCatalog.LoadEmbedded();
+        this.Knowledge = new ItemKnowledgeService(dataManager, log, pluginInterface.ConfigDirectory.FullName, specialWeaponCatalog);
         this.Inventory = new InventoryScanService(
             gameInventory,
             framework,
@@ -67,11 +76,21 @@ public sealed class Plugin : IDalamudPlugin
             gameGui,
             log,
             store);
+        var ownershipReader = new CharacterItemOwnershipReader(dataManager, gameInventory, this.Inventory);
+        var achievementReader = new CharacterAchievementReader(this.Inventory, log);
         this.AchievementArmoire = new AchievementArmoireService(
             dataManager,
-            gameInventory,
             log,
-            this.Inventory);
+            this.Inventory,
+            ownershipReader,
+            achievementReader);
+        this.SpecialWeapons = new SpecialWeaponService(
+            specialWeaponCatalog,
+            dataManager,
+            log,
+            this.Inventory,
+            ownershipReader,
+            achievementReader);
         this.RetainerAutoScan = new RetainerAutoScanService(
             framework,
             gameGui,
@@ -91,7 +110,7 @@ public sealed class Plugin : IDalamudPlugin
             log,
             this.Inventory,
             () => this.IsAnyOtherAutomationRunning(this.BatchDisposal),
-            this.ManualOverrides.IsProtected);
+            this.IsItemProtected);
         this.BellInteract = new BellInteractService(
             framework, objectTable, clientState, playerState, dataManager, gameGui, condition, log,
             () => this.Configuration.EnableAutoBellInteract,
@@ -106,7 +125,7 @@ public sealed class Plugin : IDalamudPlugin
             log,
             this.Inventory,
             () => this.IsAnyOtherAutomationRunning(this.StackMerge),
-            this.ManualOverrides.IsProtected,
+            this.IsItemProtected,
             () => this.Configuration.AutoSwitchSaddleBagWindow,
             this.BellInteract,
             () => this.Configuration.EnableAutoBellInteract);
@@ -148,25 +167,54 @@ public sealed class Plugin : IDalamudPlugin
             () => this.IsAnyOtherAutomationRunning(this.RetainerSwap));
         this.RetainerAutoScan.IsOtherTaskRunning = () => this.IsAnyOtherAutomationRunning(this.RetainerAutoScan);
 
-        this.mainWindow = new MainWindow(this);
+        var recipeNoteController = new RecipeNoteRestockController(
+            this,
+            gameGui,
+            gameInventory,
+            dataManager,
+            pluginInterface);
+
+        this.uiHost = new StockMateUiHost(
+            () => this.Configuration.UiEngine,
+            engine => this.Configuration.UiEngine = engine,
+            () => this.Configuration.NativeWindowStyle,
+            style => this.Configuration.NativeWindowStyle = style,
+            () => this.Configuration.RecipeNoteDockMode,
+            this.SaveConfiguration,
+            this.PrintNotice,
+            msg => log.Information(msg),
+            msg => log.Warning(msg),
+            (getModel, openMain, openOrgBagReturn) => new ImGuiUiHost(
+                this,
+                gameGui,
+                recipeNoteController,
+                getModel,
+                openMain,
+                openOrgBagReturn),
+            host => new AddonToolkitUiBackend(
+                this,
+                host,
+                recipeNoteController,
+                text => Dalamud.Bindings.ImGui.ImGui.SetClipboardText(text),
+                pluginInterface,
+                framework,
+                sigScanner,
+                log));
+
         this.bagContextMenu = new BagContextMenuService(
             contextMenu, clientState, playerState, log, this,
-            this.mainWindow.OpenItemUsageModal, this.mainWindow.LocateItemInPlayerBag);
-        this.bellQuickBar = new BellQuickBarWindow(
-            this, gameGui, this.mainWindow.OpenOrganizationBagReturn, this.OpenMainWindow);
-        this.recipeNoteOverlay = new RecipeNoteOverlay(
-            this, gameGui, gameInventory, dataManager, pluginInterface, this.OpenMainWindow);
-        this.windowSystem.AddWindow(this.mainWindow);
+            this.uiHost.OpenItemUsageModal, this.uiHost.LocateItemInPlayerBag);
+
         pluginInterface.UiBuilder.Draw += this.DrawUi;
         pluginInterface.UiBuilder.OpenConfigUi += this.OpenMainWindow;
         pluginInterface.UiBuilder.OpenMainUi += this.OpenMainWindow;
 
         commandManager.AddHandler(CommandName, new CommandInfo(this.OnCommand)
         {
-            HelpMessage = "打开或关闭主窗口；/stockmate status 在聊天栏查看当前规则策略；/stockmate reset 恢复并保存默认规则策略。",
+            HelpMessage = CommandHelp,
         });
 
-        log.Information($"[StockMate] 已加载：{this.Policy.Describe()}");
+        log.Information($"[StockMate] 已构造：{this.Policy.Describe()}");
     }
 
     public Configuration Configuration { get; }
@@ -183,6 +231,24 @@ public sealed class Plugin : IDalamudPlugin
 
     public AchievementArmoireService AchievementArmoire { get; }
 
+    public SpecialWeaponService SpecialWeapons { get; }
+
+    /// <summary>
+    /// 统一保护判定：个人永久白名单 或 已开启特殊武器默认保护且未人工设为强制可精简。
+    /// </summary>
+    public bool IsItemProtected(uint itemId)
+    {
+        var manual = this.ManualOverrides.Get(itemId);
+        if (manual?.IsProtected == true)
+        {
+            return true;
+        }
+
+        return this.Configuration.AutoProtectSpecialWeapons
+            && manual?.VerdictOverride != ManualVerdictOverride.ForceLowDifficulty
+            && this.SpecialWeapons.IsSpecialWeapon(itemId);
+    }
+
     public RetainerAutoScanService RetainerAutoScan { get; }
 
     public BatchDisposalService BatchDisposal { get; }
@@ -196,6 +262,8 @@ public sealed class Plugin : IDalamudPlugin
     public RetainerSwapService RetainerSwap { get; }
 
     public BellInteractService BellInteract { get; }
+
+    internal IStockMateUiHost UiHost => this.uiHost;
 
     public bool IsAnyAutomationRunning => this.IsAnyOtherAutomationRunning();
 
@@ -214,6 +282,12 @@ public sealed class Plugin : IDalamudPlugin
 
     public string VersionText { get; }
 
+    public async Task LoadAsync(CancellationToken cancellationToken)
+    {
+        await this.uiHost.InitializeAsync(cancellationToken).ConfigureAwait(false);
+        this.log.Information($"[StockMate] 加载完成，附着侧边栏引擎：{this.uiHost.ActiveAttachedEngine}。");
+    }
+
     public void PrintNotice(string message)
     {
         this.chatGui.Print($"[StockMate] {message}");
@@ -231,17 +305,26 @@ public sealed class Plugin : IDalamudPlugin
     {
         this.Policy.ResetToDefaults();
         this.SaveConfiguration();
-        this.chatGui.Print($"[StockMate] 已恢复默认规则策略。{this.Policy.Describe()}");
+        this.PrintNotice($"已恢复默认规则。{this.Policy.Describe()}");
         this.log.Information($"[StockMate] 规则策略已恢复默认：{this.Policy.Describe()}");
     }
 
-    public void Dispose()
+    public async ValueTask DisposeAsync()
     {
+        if (this.isDisposed)
+        {
+            return;
+        }
+
+        this.isDisposed = true;
         this.pluginInterface.UiBuilder.Draw -= this.DrawUi;
-        this.bagContextMenu.Dispose();
         this.pluginInterface.UiBuilder.OpenConfigUi -= this.OpenMainWindow;
         this.pluginInterface.UiBuilder.OpenMainUi -= this.OpenMainWindow;
-        this.windowSystem.RemoveAllWindows();
+        this.commandManager.RemoveHandler(CommandName);
+        this.bagContextMenu.Dispose();
+
+        await this.uiHost.DisposeAsync().ConfigureAwait(false);
+
         this.RetainerSwap.Dispose();
         this.RetainerOrganization.Dispose();
         this.RecipeRestock.Dispose();
@@ -251,41 +334,88 @@ public sealed class Plugin : IDalamudPlugin
         this.RetainerAutoScan.Dispose();
         this.Inventory.Dispose();
         this.Knowledge.Dispose();
-        this.commandManager.RemoveHandler(CommandName);
         this.log.Information("[StockMate] 已卸载。");
     }
 
-    private void DrawUi()
-    {
-        this.windowSystem.Draw();
-        this.bellQuickBar.Draw();
-        this.recipeNoteOverlay.Draw();
-    }
+    private void DrawUi() => this.uiHost.DrawImGuiFrame();
 
-    private void OpenMainWindow()
-    {
-        this.mainWindow.IsOpen = true;
-        this.mainWindow.BringToFront();
-    }
+    private void OpenMainWindow() => this.uiHost.OpenMainWindow();
 
     private void OnCommand(string command, string arguments)
     {
-        switch (arguments.Trim().ToLowerInvariant())
+        var trimmed = arguments.Trim();
+        if (trimmed.Length == 0)
         {
-            case "":
-                this.mainWindow.Toggle();
-                break;
+            this.uiHost.ToggleMainWindow();
+            return;
+        }
 
+        var parts = trimmed.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        switch (parts[0].ToLowerInvariant())
+        {
             case "status":
-                this.chatGui.Print($"[StockMate] {this.Policy.Describe()}");
+                this.PrintNotice($"{this.GetInterfaceStatus()} 当前规则：{this.Policy.Describe()}");
+                this.PrintNotice(UiHelp);
                 break;
 
             case "reset":
                 this.ResetPolicyToDefaults();
                 break;
 
+            case "ui":
+                this.HandleUiCommand(parts);
+                break;
+
             default:
-                this.chatGui.Print("[StockMate] 用法：/stockmate 打开或关闭主窗口；/stockmate status 在聊天栏查看当前规则策略；/stockmate reset 恢复并保存默认规则策略。");
+                this.PrintNotice(CommandHelp);
+                break;
+        }
+    }
+
+    private string GetInterfaceStatus()
+    {
+        var label = this.uiHost.ActiveAttachedEngine == UiRenderEngine.NativeAddonToolkit
+            ? $"游戏原生界面（{NativeStyleCatalog.GetDisplayLabel(this.Configuration.NativeWindowStyle)}）"
+            : "经典界面";
+        return $"传唤铃快捷栏和制作笔记备料面板当前使用{label}。";
+    }
+
+    private void HandleUiCommand(string[] parts)
+    {
+        if (parts.Length == 1)
+        {
+            this.PrintNotice(this.GetInterfaceStatus());
+            this.PrintNotice(UiHelp);
+            return;
+        }
+
+        switch (parts[1].ToLowerInvariant())
+        {
+            case "native" or "atk":
+                this.uiHost.SwitchAttachedEngine(UiRenderEngine.NativeAddonToolkit);
+                this.PrintNotice("传唤铃快捷栏和制作笔记备料面板已设为游戏原生界面。");
+                break;
+
+            case "imgui" or "classic":
+                this.uiHost.SwitchAttachedEngine(UiRenderEngine.ImGui);
+                this.PrintNotice("传唤铃快捷栏和制作笔记备料面板已切换到经典界面。");
+                break;
+
+            case "style" when parts.Length >= 3:
+                if (NativeStyleCatalog.TryParseCommandKeyword(parts[2], out var preset))
+                {
+                    this.uiHost.SwitchNativeStyle(preset);
+                    this.PrintNotice($"游戏原生界面的风格已设为「{NativeStyleCatalog.GetDisplayLabel(preset)}」。");
+                }
+                else
+                {
+                    this.PrintNotice(StyleHelp);
+                }
+
+                break;
+
+            default:
+                this.PrintNotice(UiHelp);
                 break;
         }
     }

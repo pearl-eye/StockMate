@@ -1,0 +1,382 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Dalamud.Game.Inventory;
+using Dalamud.Plugin;
+using Dalamud.Plugin.Services;
+using StockMate.Automation;
+using Note = FFXIVClientStructs.FFXIV.Client.Game.UI.RecipeNote;
+using Recipe = Lumina.Excel.Sheets.Recipe;
+
+namespace StockMate.Ui;
+
+/// <summary>
+/// 制作笔记（RecipeNote）贴边备料面板的共享纯业务控制器（零 ImGui、零 AddonToolkit）：
+/// 同时驱动 ImGui 备料窗（回退/自由拖动）与 AddonToolkit 原生附着窗，保证双端状态、缓存与行为完全一致。
+/// </summary>
+internal sealed class RecipeNoteRestockController
+{
+    private readonly Plugin plugin;
+    private readonly IGameGui gameGui;
+    private readonly IGameInventory gameInventory;
+    private readonly IDataManager dataManager;
+    private readonly IDalamudPluginInterface pluginInterface;
+
+    private readonly Dictionary<uint, uint> materialIcons = [];
+    private RecipeRestockSummary? summary;
+    private List<RecipeWithdrawTask> tasks = [];
+    private uint resultIconId;
+    private long snapshotRevision = -1;
+    private long refreshAfterTick;
+    private long artisanCheckTick;
+    private bool artisanLoaded;
+    private int craftCount = 1;
+    private bool onlyNeeded;
+    private bool recursiveProtect;
+    private bool expandedFromSummary;
+    private string toastMessage = string.Empty;
+    private long toastUntilTick;
+    private long stateVersion;
+
+    public RecipeNoteRestockController(
+        Plugin plugin,
+        IGameGui gameGui,
+        IGameInventory gameInventory,
+        IDataManager dataManager,
+        IDalamudPluginInterface pluginInterface)
+    {
+        this.plugin = plugin;
+        this.gameGui = gameGui;
+        this.gameInventory = gameInventory;
+        this.dataManager = dataManager;
+        this.pluginInterface = pluginInterface;
+    }
+
+    public RecipeRestockSummary? Summary => this.summary;
+
+    public IReadOnlyList<RecipeWithdrawTask> Tasks => this.tasks;
+
+    public uint ResultIconId => this.resultIconId;
+
+    public long StateVersion => this.stateVersion;
+
+    public int CraftCount => this.craftCount;
+
+    public bool OnlyNeeded
+    {
+        get => this.onlyNeeded;
+        set
+        {
+            if (this.onlyNeeded != value)
+            {
+                this.onlyNeeded = value;
+                this.stateVersion++;
+            }
+        }
+    }
+
+    public bool RecursiveProtect
+    {
+        get => this.recursiveProtect;
+        set
+        {
+            if (this.recursiveProtect != value)
+            {
+                this.recursiveProtect = value;
+                this.stateVersion++;
+            }
+        }
+    }
+
+    public bool ExpandedFromSummary
+    {
+        get => this.expandedFromSummary;
+        set
+        {
+            if (this.expandedFromSummary != value)
+            {
+                this.expandedFromSummary = value;
+                this.stateVersion++;
+            }
+        }
+    }
+
+    public string ActiveToastMessage
+        => Environment.TickCount64 < this.toastUntilTick ? this.toastMessage : string.Empty;
+
+    public bool IsArtisanLoaded(long nowTick)
+    {
+        if (nowTick >= this.artisanCheckTick)
+        {
+            this.artisanCheckTick = nowTick + 3000;
+            this.artisanLoaded = this.pluginInterface.InstalledPlugins.Any(p => p.IsLoaded
+                && string.Equals(p.InternalName, "Artisan", StringComparison.OrdinalIgnoreCase));
+        }
+
+        return this.artisanLoaded;
+    }
+
+    public uint GetMaterialIconId(uint itemId)
+        => this.materialIcons.TryGetValue(itemId, out var icon) ? icon : 0u;
+
+    public void SetCraftCount(int value)
+    {
+        var clamped = Math.Clamp(value, 1, 999);
+        if (this.craftCount != clamped)
+        {
+            this.craftCount = clamped;
+            this.refreshAfterTick = 0;
+            this.stateVersion++;
+        }
+    }
+
+    public void AdjustCraftCount(int delta)
+        => this.SetCraftCount(this.craftCount + delta);
+
+    public void SetDockMode(RecipeNoteDockMode mode)
+    {
+        var config = this.plugin.Configuration;
+        if (config.RecipeNoteDockMode == mode)
+        {
+            return;
+        }
+
+        config.RecipeNoteDockMode = mode;
+        this.expandedFromSummary = false;
+        this.plugin.SaveConfiguration();
+        this.stateVersion++;
+    }
+
+    public void Notify(string message, int durationMs = 3500)
+    {
+        this.toastMessage = message;
+        this.toastUntilTick = Environment.TickCount64 + durationMs;
+        this.stateVersion++;
+    }
+
+    public unsafe bool HasSelectedRecipeReady()
+    {
+        if (!RetainerAddonHelper.TryGetReadyAddon(this.gameGui, "RecipeNote", out var addon) || !addon->IsReady)
+        {
+            this.expandedFromSummary = false;
+            return false;
+        }
+
+        var note = Note.Instance();
+        if (note == null || !note->IsRecipeListReady || note->RecipeList == null || note->RecipeList->Recipes == null)
+        {
+            return false;
+        }
+
+        var selected = note->RecipeList->SelectedRecipe;
+        return selected != null && selected->RecipeId != 0 && selected->ItemId != 0;
+    }
+
+    public unsafe bool TrySyncSelectedRecipe(long nowTick, out RecipeRestockSummary data)
+    {
+        if (!RetainerAddonHelper.TryGetReadyAddon(this.gameGui, "RecipeNote", out var addon) || !addon->IsReady)
+        {
+            this.expandedFromSummary = false;
+            data = default!;
+            return false;
+        }
+
+        var note = Note.Instance();
+        if (note == null || !note->IsRecipeListReady || note->RecipeList == null || note->RecipeList->Recipes == null)
+        {
+            data = default!;
+            return false;
+        }
+
+        var selected = note->RecipeList->SelectedRecipe;
+        if (selected == null || selected->RecipeId == 0 || selected->ItemId == 0)
+        {
+            data = default!;
+            return false;
+        }
+
+        if (this.summary == null
+            || this.summary.RecipeId != selected->RecipeId
+            || this.summary.ResultItemId != selected->ItemId
+            || this.summary.CraftCount != this.craftCount
+            || this.snapshotRevision != this.plugin.Inventory.SnapshotRevision
+            || nowTick >= this.refreshAfterTick)
+        {
+            if (!this.RefreshCore(selected->RecipeId, selected->ItemId, nowTick))
+            {
+                data = default!;
+                return false;
+            }
+        }
+
+        data = this.summary!;
+        return true;
+    }
+
+    public IReadOnlyList<RecipeRestockLine> GetVisibleMaterials(RecipeRestockSummary data)
+    {
+        if (!this.onlyNeeded)
+        {
+            return data.Materials;
+        }
+
+        var filtered = new List<RecipeRestockLine>(data.Materials.Count);
+        foreach (var line in data.Materials)
+        {
+            if (line.BagQuantity < line.RequiredTotal)
+            {
+                filtered.Add(line);
+            }
+        }
+
+        return filtered;
+    }
+
+    public void ProtectMaterials(RecipeRestockSummary data)
+    {
+        if (this.recursiveProtect && !this.plugin.Knowledge.IsReady)
+        {
+            this.Notify("正在读取配方，请稍后再试。");
+            return;
+        }
+
+        var seen = new HashSet<uint> { data.ResultItemId };
+        var pending = new Stack<uint>(data.Materials.Select(static m => m.ItemId));
+        while (pending.TryPop(out var id))
+        {
+            if (id == 0 || id is >= 2 and <= 19 || !seen.Add(id))
+            {
+                continue;
+            }
+
+            if (!this.recursiveProtect)
+            {
+                continue;
+            }
+
+            foreach (var recipe in this.plugin.Knowledge.GetCraftingRecipes(id))
+            {
+                foreach (var ingredient in recipe.Ingredients)
+                {
+                    if (ingredient.Amount > 0 && !seen.Contains(ingredient.ItemId))
+                    {
+                        pending.Push(ingredient.ItemId);
+                    }
+                }
+            }
+        }
+
+        seen.Remove(data.ResultItemId);
+        var added = this.plugin.ManualOverrides.AddProtectedRange(seen);
+        if (added > 0)
+        {
+            this.plugin.SaveConfiguration();
+        }
+
+        this.Notify($"已检查 {seen.Count} 种材料，已将其中 {added} 种加入白名单。");
+    }
+
+    public bool CanStartWithdraw(RecipeRestockSummary data)
+        => this.tasks.Count > 0 && data.CraftCount == this.craftCount;
+
+    public void StartWithdraw(RecipeRestockSummary data)
+    {
+        this.plugin.RecipeRestock.TryStart(data.ResultName, this.tasks, out var message);
+        this.Notify(message);
+    }
+
+    public void StopWithdraw()
+    {
+        this.plugin.RecipeRestock.Stop();
+        this.stateVersion++;
+    }
+
+    public static string FormatMaterialTooltip(RecipeRestockLine line, bool includeCopyHint)
+    {
+        var locations = line.Sources.Select(static s =>
+            $"{s.LocationName} ×{s.Quantity}（普通品质 {s.NqQuantity} / 高品质 {s.HqQuantity}） {s.PageSummary}"
+            + (s.IsFreshThisSession ? string.Empty : " · 本次登录前的记录"));
+        var hint = includeCopyHint ? " · 左键点击可复制名称" : string.Empty;
+        var body = string.Join("\n", locations);
+        return string.IsNullOrEmpty(body)
+            ? $"{line.DisplayName} · 每次制作需要 {line.AmountPerCraft}{hint}\n当前库存为零"
+            : $"{line.DisplayName} · 每次制作需要 {line.AmountPerCraft}{hint}\n{body}";
+    }
+
+    public static string FormatCrystalsInline(RecipeRestockSummary data)
+    {
+        if (data.Crystals.Count == 0)
+        {
+            return string.Empty;
+        }
+
+        var parts = new string[data.Crystals.Count];
+        for (var i = 0; i < data.Crystals.Count; i++)
+        {
+            var c = data.Crystals[i];
+            parts[i] = $"{c.DisplayName} {c.BagQuantity}/{c.RequiredTotal}"
+                + (c.Shortage > 0 ? $"（缺少 {c.Shortage}）" : string.Empty);
+        }
+
+        return $"水晶（背包 / 需求）：{string.Join("  ·  ", parts)}";
+    }
+
+    private bool RefreshCore(uint recipeId, uint resultId, long nowTick)
+    {
+        if (!this.dataManager.GetExcelSheet<Recipe>().TryGetRow(recipeId, out var row) || row.ItemResult.RowId != resultId)
+        {
+            return false;
+        }
+
+        var ingredients = new List<RecipeIngredientSpec>();
+        for (var i = 0; i < Math.Min(row.Ingredient.Count, row.AmountIngredient.Count); i++)
+        {
+            var id = row.Ingredient[i].RowId;
+            var amount = row.AmountIngredient[i];
+            if (id != 0 && amount > 0)
+            {
+                ingredients.Add(new(id, amount, id is >= 2 and <= 19));
+            }
+        }
+
+        var crystals = new Dictionary<uint, int>();
+        foreach (ref readonly var item in this.gameInventory.GetInventoryItems(GameInventoryType.Crystals))
+        {
+            if (!item.IsEmpty)
+            {
+                crystals[item.BaseItemId] = crystals.GetValueOrDefault(item.BaseItemId) + item.Quantity;
+            }
+        }
+
+        var inventory = this.plugin.Inventory;
+        var result = inventory.GetItemMetadata(resultId);
+        var live = inventory.GetRetainerTargetsForAutoScan().ToDictionary(t => t.RetainerKey, t => (t.SortOrder, t.Name));
+        var data = RecipeRestockPlanner.Evaluate(
+            recipeId,
+            resultId,
+            result.Name,
+            result.IconId,
+            Math.Max(1, (int)row.AmountResult),
+            this.craftCount,
+            ingredients,
+            inventory.CurrentSnapshot,
+            crystals,
+            inventory.GetItemMetadata,
+            live,
+            inventory.SessionStartedAtUtc);
+
+        this.tasks = RecipeRestockPlanner.BuildWithdrawTasks(data, inventory.GetItemMetadata);
+        this.resultIconId = result.IconId;
+        this.materialIcons.Clear();
+        foreach (var line in data.Materials)
+        {
+            this.materialIcons[line.ItemId] = inventory.GetItemMetadata(line.ItemId).IconId;
+        }
+
+        this.summary = data;
+        this.snapshotRevision = inventory.SnapshotRevision;
+        this.refreshAfterTick = nowTick + 400;
+        this.stateVersion++;
+        return true;
+    }
+}

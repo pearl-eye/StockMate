@@ -5,7 +5,9 @@ param(
     [string]$DotNet = 'dotnet',
     [ValidatePattern('^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$')]
     [string]$Repository = 'pearl-eye/StockMate',
-    [string]$ReleaseTag = ''
+    [string]$ReleaseTag = '',
+    [string]$AddonToolkitDir = '',
+    [string]$ClientStructsExpansionDir = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -26,8 +28,22 @@ if ($dalamud.Version.Major -ne 15) {
 }
 
 $outputDirectory = Join-Path $PSScriptRoot 'artifacts/plugin'
-& $DotNet build (Join-Path $PSScriptRoot 'src/StockMate.csproj') -c Release `
-    "-p:DalamudLibPath=$libraryPath/" --output $outputDirectory --nologo
+$buildArgs = @(
+    'build',
+    (Join-Path $PSScriptRoot 'src/StockMate.csproj'),
+    '-c', 'Release',
+    "-p:DalamudLibPath=$libraryPath/",
+    '--output', $outputDirectory,
+    '--nologo'
+)
+if (-not [string]::IsNullOrWhiteSpace($AddonToolkitDir)) {
+    $buildArgs += "-p:AddonToolkitDir=$((Resolve-Path -LiteralPath $AddonToolkitDir).Path)"
+}
+if (-not [string]::IsNullOrWhiteSpace($ClientStructsExpansionDir)) {
+    $buildArgs += "-p:ClientStructsExpansionDir=$((Resolve-Path -LiteralPath $ClientStructsExpansionDir).Path)"
+}
+
+& $DotNet @buildArgs
 if ($LASTEXITCODE -ne 0) {
     throw 'StockMate build failed.'
 }

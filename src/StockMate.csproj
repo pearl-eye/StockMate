@@ -9,7 +9,11 @@
     <IconUrl>https://raw.githubusercontent.com/pearl-eye/StockMate/main/images/icon.png</IconUrl>
     <Tags>库存;材料;背包;雇员;存储;成就;收藏柜</Tags>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <DefaultItemExcludes>$(DefaultItemExcludes);Vendor/**</DefaultItemExcludes>
   </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="Vendor\AddonToolkit\AddonToolkit.Bridge.csproj" />
+  </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="..\images\icon.png" LogicalName="StockMate.icon.png" />
     <Content Include="..\images\icon.png" Link="images\icon.png" CopyToOutputDirectory="PreserveNewest" />
@@ -21,5 +25,6 @@
     <EmbeddedResource Include="Data\desynth-reduction.csv" LogicalName="StockMate.Data.desynth-reduction.csv" />
     <EmbeddedResource Include="Data\gardening.csv" LogicalName="StockMate.Data.gardening.csv" />
     <EmbeddedResource Include="Data\grey-hints.csv" LogicalName="StockMate.Data.grey-hints.csv" />
+    <EmbeddedResource Include="Data\special-weapons.json" LogicalName="StockMate.Data.special-weapons.json" />
   </ItemGroup>
 </Project>
