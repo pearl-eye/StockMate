@@ -1,9 +1,11 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface.Textures;
 using Dalamud.Plugin.Services;
+using StockMate.Automation;
 using StockMate.Inventory;
 using StockMate.Knowledge;
 using StockMate.Rules;
@@ -21,6 +23,59 @@ internal static class UiFormat
     public static readonly Vector4 ColorDanger = new(1.00f, 0.42f, 0.42f, 1.00f);
     public static readonly Vector4 ColorMuted = new(0.66f, 0.68f, 0.72f, 1.00f);
     public static readonly Vector4 ColorHq = new(0.98f, 0.84f, 0.42f, 1.00f);
+
+    public static string FormatQualityTag(bool isHq) => isHq ? "[HQ]" : "[NQ]";
+
+    public static string GetVerdictFilterLabel(VerdictFilter filter) => filter switch
+    {
+        VerdictFilter.LowDifficulty => "可精简",
+        VerdictFilter.HighDifficulty => "建议保留",
+        VerdictFilter.PendingReview => "待人工确认",
+        _ => "全部",
+    };
+
+    public static string ResolveItemDisplayName(uint itemId, string? metadataName, string? fallbackName = null)
+        => InventoryKeys.ResolveItemDisplayName(itemId, metadataName, fallbackName);
+
+    public static Vector4 GetTaskStatusColor(AutoScanStatus status)
+        => GetTaskStatusColor(status == AutoScanStatus.Completed, status == AutoScanStatus.Stopped, status == AutoScanStatus.Aborted);
+
+    public static Vector4 GetTaskStatusColor(StackMergeStatus status)
+        => GetTaskStatusColor(status == StackMergeStatus.Completed, status == StackMergeStatus.Stopped, status == StackMergeStatus.Aborted);
+
+    public static Vector4 GetTaskStatusColor(RetainerSwapStatus status)
+        => GetTaskStatusColor(status == RetainerSwapStatus.Completed, status == RetainerSwapStatus.Stopped, status == RetainerSwapStatus.Aborted);
+
+    public static Vector4 GetTaskStatusColor(OrganizationExecStatus status)
+        => GetTaskStatusColor(status == OrganizationExecStatus.Completed, status == OrganizationExecStatus.Stopped, status == OrganizationExecStatus.Aborted);
+
+    private static Vector4 GetTaskStatusColor(bool completed, bool stopped, bool aborted)
+        => completed ? ColorSuccess : stopped ? ColorWarning : aborted ? ColorDanger : ColorMuted;
+
+    public static void DrawSkippedDetailsPanel(
+        string title, IReadOnlyList<string> details, string childId, Vector4 titleColor, float maxHeight = 110f)
+    {
+        if (details.Count == 0)
+        {
+            return;
+        }
+
+        ImGui.Spacing();
+        ImGui.Separator();
+        DrawColoredText(titleColor, $"{title}（{details.Count} 项）");
+        var height = MathF.Min(maxHeight, (details.Count * 20f) + 14f);
+        if (ImGui.BeginChild(childId, new Vector2(0f, height), true, ImGuiWindowFlags.None))
+        {
+            for (var i = 0; i < details.Count; i++)
+            {
+                ImGui.Bullet();
+                ImGui.SameLine();
+                ImGui.TextWrapped(details[i]);
+            }
+        }
+
+        ImGui.EndChild();
+    }
 
     public static string FormatLocalTime(DateTime utc)
     {
@@ -43,14 +98,7 @@ internal static class UiFormat
         _ => "库存",
     };
 
-    public static string GetVerdictDisplayText(VerdictResult verdict) => verdict.Verdict switch
-    {
-        RuleVerdict.LowDifficulty => "可精简",
-        RuleVerdict.HighDifficulty => verdict.DifficultyScore.HasValue
-            ? $"建议保留（{verdict.DifficultyScore.Value.ToString("0.##", CultureInfo.InvariantCulture)}）"
-            : "建议保留",
-        _ => "待人工确认",
-    };
+    public static string GetVerdictDisplayText(VerdictResult verdict) => verdict.FormatBaseLabel();
 
     public static Vector4 GetVerdictColor(RuleVerdict verdict) => verdict switch
     {

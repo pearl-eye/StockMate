@@ -84,10 +84,7 @@ public sealed class Plugin : IDalamudPlugin
             chatGui,
             log,
             this.Inventory,
-            () => this.RetainerAutoScan.IsRunning
-                || (this.StackMerge?.IsRunning ?? false)
-                || (this.RetainerOrganization?.IsRunning ?? false)
-                || (this.RetainerSwap?.IsRunning ?? false),
+            () => this.IsAnyOtherAutomationRunning(this.BatchDisposal),
             this.ManualOverrides.IsProtected);
         this.StackMerge = new StackMergeService(
             framework,
@@ -98,10 +95,7 @@ public sealed class Plugin : IDalamudPlugin
             chatGui,
             log,
             this.Inventory,
-            () => this.RetainerAutoScan.IsRunning
-                || this.BatchDisposal.IsRunning
-                || (this.RetainerOrganization?.IsRunning ?? false)
-                || (this.RetainerSwap?.IsRunning ?? false),
+            () => this.IsAnyOtherAutomationRunning(this.StackMerge),
             this.ManualOverrides.IsProtected);
         this.RetainerOrganization = new RetainerOrganizationService(
             framework,
@@ -113,10 +107,7 @@ public sealed class Plugin : IDalamudPlugin
             chatGui,
             log,
             this.Inventory,
-            () => this.RetainerAutoScan.IsRunning
-                || this.BatchDisposal.IsRunning
-                || this.StackMerge.IsRunning
-                || (this.RetainerSwap?.IsRunning ?? false));
+            () => this.IsAnyOtherAutomationRunning(this.RetainerOrganization));
         this.RetainerSwap = new RetainerSwapService(
             framework,
             gameGui,
@@ -129,15 +120,8 @@ public sealed class Plugin : IDalamudPlugin
             this.Inventory,
             this.OrganizationRules,
             this.SaveConfiguration,
-            () => this.RetainerAutoScan.IsRunning
-                || this.BatchDisposal.IsRunning
-                || this.StackMerge.IsRunning
-                || this.RetainerOrganization.IsRunning);
-        this.RetainerAutoScan.IsOtherTaskRunning = () =>
-            this.BatchDisposal.IsRunning
-            || this.StackMerge.IsRunning
-            || this.RetainerOrganization.IsRunning
-            || (this.RetainerSwap?.IsRunning ?? false);
+            () => this.IsAnyOtherAutomationRunning(this.RetainerSwap));
+        this.RetainerAutoScan.IsOtherTaskRunning = () => this.IsAnyOtherAutomationRunning(this.RetainerAutoScan);
 
         this.mainWindow = new MainWindow(this);
         this.windowSystem.AddWindow(this.mainWindow);
@@ -147,7 +131,7 @@ public sealed class Plugin : IDalamudPlugin
 
         commandManager.AddHandler(CommandName, new CommandInfo(this.OnCommand)
         {
-            HelpMessage = "打开 StockMate 主窗口；/stockmate status 查看当前策略；/stockmate reset 恢复默认策略。",
+            HelpMessage = "打开或关闭主窗口；/stockmate status 在聊天栏查看当前规则策略；/stockmate reset 恢复并保存默认规则策略。",
         });
 
         log.Information($"[StockMate] 已加载：{this.Policy.Describe()}");
@@ -176,6 +160,15 @@ public sealed class Plugin : IDalamudPlugin
     public RetainerOrganizationService RetainerOrganization { get; }
 
     public RetainerSwapService RetainerSwap { get; }
+
+    public bool IsAnyAutomationRunning => this.IsAnyOtherAutomationRunning();
+
+    public bool IsAnyOtherAutomationRunning(object? excludeService = null)
+        => (!ReferenceEquals(excludeService, this.BatchDisposal) && this.BatchDisposal?.IsRunning == true)
+            || (!ReferenceEquals(excludeService, this.StackMerge) && this.StackMerge?.IsRunning == true)
+            || (!ReferenceEquals(excludeService, this.RetainerOrganization) && this.RetainerOrganization?.IsRunning == true)
+            || (!ReferenceEquals(excludeService, this.RetainerSwap) && this.RetainerSwap?.IsRunning == true)
+            || (!ReferenceEquals(excludeService, this.RetainerAutoScan) && this.RetainerAutoScan?.IsRunning == true);
 
     public ITextureProvider TextureProvider { get; }
 
@@ -241,7 +234,7 @@ public sealed class Plugin : IDalamudPlugin
                 break;
 
             default:
-                this.chatGui.Print("[StockMate] 用法：/stockmate 打开或关闭配置窗口；/stockmate status 查看当前策略；/stockmate reset 恢复默认策略。");
+                this.chatGui.Print("[StockMate] 用法：/stockmate 打开或关闭主窗口；/stockmate status 在聊天栏查看当前规则策略；/stockmate reset 恢复并保存默认规则策略。");
                 break;
         }
     }
