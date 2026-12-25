@@ -14,7 +14,7 @@
     <DebugType>none</DebugType>
     <DebugSymbols>false</DebugSymbols>
     <NoWarn>$(NoWarn);CS1591;CS0618</NoWarn>
-    <ClientStructsExpansionDir Condition="'$(ClientStructsExpansionDir)' == ''">$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)/../../../../../references/FFXIVClientStructs.Expansion'))</ClientStructsExpansionDir>
+    <ClientStructsExpansionDir Condition="'$(ClientStructsExpansionDir)' == ''">$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)/../Upstream/FFXIVClientStructs.Expansion'))</ClientStructsExpansionDir>
     <DalamudLibPath Condition="'$(DalamudLibPath)' == '' and '$(DALAMUD_HOME)' != ''">$(DALAMUD_HOME)/</DalamudLibPath>
     <DalamudLibPath Condition="'$(DalamudLibPath)' == ''">$(AppData)/XIVLauncherCN/addon/Hooks/dev/</DalamudLibPath>
   </PropertyGroup>

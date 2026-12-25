@@ -11,7 +11,7 @@
     <DebugType>none</DebugType>
     <DebugSymbols>false</DebugSymbols>
     <NoWarn>$(NoWarn);CS1591;CS0618</NoWarn>
-    <AddonToolkitDir Condition="'$(AddonToolkitDir)' == ''">$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)/../../../../../references/AddonToolkit'))</AddonToolkitDir>
+    <AddonToolkitDir Condition="'$(AddonToolkitDir)' == ''">$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)/../Upstream/AddonToolkit'))</AddonToolkitDir>
   </PropertyGroup>
 
   <ItemGroup>
