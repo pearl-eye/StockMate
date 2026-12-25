@@ -14,12 +14,7 @@ internal sealed class CommandsView
 
     public void Draw()
     {
-        if (UiFormat.BeginCardPanel("##Commands", Vector2.Zero))
-        {
-            this.DrawCommands();
-        }
-
-        UiFormat.EndCardPanel();
+        this.DrawCommands();
     }
 
     private void DrawCommands()

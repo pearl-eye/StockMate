@@ -127,6 +127,8 @@ public sealed class MainWindow : Window
         this.DrawSidebar();
         ImGui.SameLine(0f, UiTheme.Scaled(10f));
         this.DrawContentPane();
+        UiFormat.DrawOrnateGoldWindowFrame(compact: false, drawTitleDivider: true);
+        UiFormat.DrawCopyToastOverlay();
         this.confirmModal.Draw();
         this.usageModal.Draw();
         this.manualNoteModal.Draw();
@@ -162,7 +164,7 @@ public sealed class MainWindow : Window
                 "成就收藏柜",
                 this.plugin.AchievementArmoire.GetReport().ActionableCount);
             this.DrawNavButton(NavPage.Settings, "设置", 0);
-        this.DrawNavButton(NavPage.Commands, "指令", 0);
+            this.DrawNavButton(NavPage.Commands, "指令", 0);
 
             // 底部简要角色与任务状态
             var autoScan = this.plugin.RetainerAutoScan;
@@ -348,7 +350,7 @@ public sealed class MainWindow : Window
 
     private void DrawContentPane()
     {
-        if (ImGui.BeginChild("StockMateContentPane"u8, Vector2.Zero, false, ImGuiWindowFlags.None))
+        if (ImGui.BeginChild("StockMateContentPane"u8, Vector2.Zero, true, ImGuiWindowFlags.None))
         {
             switch (this.activePage)
             {

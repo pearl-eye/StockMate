@@ -203,6 +203,7 @@ internal sealed partial class OrganizationView
                 foreach (var conflict in preview.Conflicts)
                 {
                     ImGui.TextWrapped($"• {conflict.RetainerName} 第{conflict.Page}页第{conflict.Slot + 1}格「{conflict.ItemName}」：{conflict.Reason}");
+                    UiFormat.TryCopyItemNameOnClick(conflict.ItemName);
                 }
             }
 
@@ -281,6 +282,7 @@ internal sealed partial class OrganizationView
             ImGui.CloseCurrentPopup();
         }
 
+        UiFormat.DrawOrnateGoldWindowFrame(compact: true);
         ImGui.EndPopup();
     }
 }
