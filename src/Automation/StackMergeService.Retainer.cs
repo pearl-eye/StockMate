@@ -32,6 +32,7 @@ public sealed partial class StackMergeService
         public HashSet<(int ContainerKey, int Slot)> ProtectedPlayerBagSlots { get; } = [];
 
         public int PendingDepositQuantity { get; set; }
+        public bool RetrievedFromSaddleBag { get; set; }
 
         public int RetrievedQuantity { get; set; }
 
@@ -60,6 +61,61 @@ public sealed partial class StackMergeService
         return targets
             .OrderBy(t => activeId != 0 && t.RetainerId == activeId ? 0 : 1)
             .ThenBy(static t => t.SortOrder)
+            .ToList();
+    }
+
+    private List<RetainerVisit> BuildSourceRetainerVisits()
+    {
+        var keys = this.items
+            .SelectMany(static i => i.RemainingSourceRetainers)
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+
+        var targets = new List<AutoScanRetainerTarget>();
+        foreach (var key in keys)
+        {
+            if (this.liveRetainerMap.TryGetValue(key, out var target) && target.IsAvailable)
+            {
+                targets.Add(target);
+            }
+        }
+
+        return this.OrderTargetsPreferActive(targets)
+            .Select(static t => new RetainerVisit(RetainerVisitKind.SourceRetrieve, t))
+            .ToList();
+    }
+
+    private List<RetainerVisit> BuildTargetRetainerVisits()
+    {
+        var keys = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var item in this.items)
+        {
+            if (item.Request.Target.Scope != InventoryScope.Retainer
+                || string.IsNullOrEmpty(item.Request.Target.RetainerKey))
+            {
+                continue;
+            }
+
+            var needsDeposit = item.PendingDepositQuantity > 0 && !item.TargetRetainerFull;
+            var needsIntra = !item.TargetIntraMerged;
+            var needsTargetHqLower = item.Request.LowerQualityToNq && !item.TargetHqLowered;
+            if (needsDeposit || needsIntra || needsTargetHqLower)
+            {
+                keys.Add(item.Request.Target.RetainerKey);
+            }
+        }
+
+        var targets = new List<AutoScanRetainerTarget>();
+        foreach (var key in keys)
+        {
+            if (this.liveRetainerMap.TryGetValue(key, out var target) && target.IsAvailable)
+            {
+                targets.Add(target);
+            }
+        }
+
+        return this.OrderTargetsPreferActive(targets)
+            .Select(static t => new RetainerVisit(RetainerVisitKind.TargetDeposit, t))
             .ToList();
     }
 
@@ -655,6 +711,7 @@ public sealed partial class StackMergeService
             if (move.Item.Request.Target.Scope == InventoryScope.Retainer)
             {
                 move.Item.PendingDepositQuantity += actualMoved;
+                move.Item.RetrievedFromSaddleBag |= this.useSaddleBagFlow && actualMoved > 0;
             }
 
             this.retrievedMovesThisRound++;

@@ -29,6 +29,9 @@ public sealed partial class StackMergeService : IDisposable
     private readonly Func<uint, bool> isItemProtected;
     private readonly AutomationTaskLog taskLog = new();
     private readonly RetainerNavigationDriver navigation;
+    private readonly Func<bool> isAutoSaddleBagEnabled;
+    private readonly BellInteractService? bellInteract;
+    private readonly Func<bool> isAutoBellEnabled;
 
     private StackMergeMode activeMode;
     private bool openTargetAfterRetrieve;
@@ -65,7 +68,10 @@ public sealed partial class StackMergeService : IDisposable
         IPluginLog log,
         InventoryScanService inventory,
         Func<bool> isOtherTaskRunning,
-        Func<uint, bool>? isItemProtected = null)
+        Func<uint, bool>? isItemProtected = null,
+        Func<bool>? isAutoSaddleBagEnabled = null,
+        BellInteractService? bellInteract = null,
+        Func<bool>? isAutoBellEnabled = null)
     {
         this.framework = framework;
         this.gameGui = gameGui;
@@ -78,6 +84,9 @@ public sealed partial class StackMergeService : IDisposable
         this.navigation = new RetainerNavigationDriver(gameGui, inventory, log, ListSelectionPolicy.PreferName);
         this.isOtherTaskRunning = isOtherTaskRunning;
         this.isItemProtected = isItemProtected ?? (static _ => false);
+        this.isAutoSaddleBagEnabled = isAutoSaddleBagEnabled ?? (static () => false);
+        this.bellInteract = bellInteract;
+        this.isAutoBellEnabled = isAutoBellEnabled ?? (static () => false);
 
         this.framework.Update += this.OnFrameworkUpdate;
     }
@@ -94,6 +103,10 @@ public sealed partial class StackMergeService : IDisposable
         RetainerWaitLowerQuality = 10,
         RetainerSettleAndRefresh = 11,
         ClosingRetainer = 12,
+        OpeningSaddleBag,
+        ClosingBellForSaddleBag,
+        ClosingSaddleBagForBell,
+        OpeningBellFromSaddleBag,
     }
 
     public StackMergeStatus Status { get; private set; } = StackMergeStatus.Idle;
@@ -190,7 +203,7 @@ public sealed partial class StackMergeService : IDisposable
             return false;
         }
 
-        if (!needsRetainers && hasSaddleBag && !atSaddleBag)
+        if (!needsRetainers && hasSaddleBag && !atSaddleBag && !this.isAutoSaddleBagEnabled())
         {
             reason = "所选条目涉及陆行鸟包，请先在游戏内打开陆行鸟鞍囊窗口后再执行。";
             return false;
@@ -211,6 +224,7 @@ public sealed partial class StackMergeService : IDisposable
             return false;
         }
 
+        this.ResetWindowSwitch();
         this.taskLog.SkippedDetails.Clear();
         this.activeMode = mode;
         this.openTargetAfterRetrieve = openTargetRetainerAfterRetrieve;
@@ -236,7 +250,8 @@ public sealed partial class StackMergeService : IDisposable
         var needsRetainers = sourceRetainers.Count > 0 || targetRetainers.Count > 0;
 
         this.useBellFlow = needsRetainers && atBell;
-        this.useSaddleBagFlow = !this.useBellFlow && hasSaddleBag && atSaddleBag;
+        this.useSaddleBagFlow = !this.useBellFlow && hasSaddleBag;
+        var autoSaddleBag = hasSaddleBag && this.isAutoSaddleBagEnabled();
 
         this.liveRetainerMap = this.inventory.GetRetainerTargetsForAutoScan()
             .ToDictionary(static t => t.RetainerKey, StringComparer.Ordinal);
@@ -293,7 +308,7 @@ public sealed partial class StackMergeService : IDisposable
                 itemSources.Add(loc.RetainerKey);
             }
 
-            if (this.useBellFlow && itemHasSaddleSlice)
+            if (this.useBellFlow && itemHasSaddleSlice && !autoSaddleBag)
             {
                 var tag = req.LowerQualityToNq ? "NQ+HQ" : (req.IsHq ? "HQ" : "NQ");
                 this.RecordSkipped(
@@ -358,6 +373,7 @@ public sealed partial class StackMergeService : IDisposable
                 }
             }
 
+            this.pendingSaddleBagPhase |= this.useBellFlow && autoSaddleBag && itemHasSaddleSlice;
             plannedItems.Add(itemState);
         }
 
@@ -368,6 +384,9 @@ public sealed partial class StackMergeService : IDisposable
         }
 
         this.items = plannedItems;
+        this.openTargetAfterRetrieve &= !this.pendingSaddleBagPhase;
+        this.includePremium = plannedItems.Any(static i => i.Request.Target.Scope == InventoryScope.PremiumSaddleBag
+            || i.Request.KnownLocations.Any(static l => l.Scope == InventoryScope.PremiumSaddleBag));
         this.TotalPlannedItems = plannedItems.Count;
         this.EstimatedSaveableSlots = plannedItems.Sum(static i => i.Request.EstimatedSaveableSlots);
 
@@ -386,6 +405,7 @@ public sealed partial class StackMergeService : IDisposable
 
         var now = DateTime.UtcNow;
         this.startContentId = this.playerState.ContentId;
+        this.startZone = this.clientState.TerritoryType;
         this.bellLostSinceUtc = default;
         this.nextMoveReadyAtUtc = now;
         this.Status = StackMergeStatus.Running;
@@ -393,8 +413,15 @@ public sealed partial class StackMergeService : IDisposable
 
         this.AppendLog(
             $"开始堆叠合并（{this.ModeDisplayName}）：共 {this.TotalPlannedItems} 项，预计最多省 {this.EstimatedSaveableSlots} 格。");
-        this.CurrentStepDescription = "准备执行本地容器原地合并……";
-        this.EnterState(ExecState.DirectExecuteMove, now);
+        if (this.useSaddleBagFlow && !atSaddleBag)
+        {
+            this.BeginSaddleBagPhase(now);
+        }
+        else
+        {
+            this.CurrentStepDescription = "准备执行本地容器原地合并……";
+            this.EnterState(ExecState.DirectExecuteMove, now);
+        }
         message = string.Empty;
         return true;
     }
@@ -415,6 +442,7 @@ public sealed partial class StackMergeService : IDisposable
     public void Dispose()
     {
         this.framework.Update -= this.OnFrameworkUpdate;
+        this.ResetWindowSwitch();
         this.inventory.SuspendPassiveRetainerScan = false;
     }
 
@@ -433,6 +461,13 @@ public sealed partial class StackMergeService : IDisposable
 
         switch (this.state)
         {
+            case ExecState.ClosingBellForSaddleBag:
+            case ExecState.OpeningSaddleBag:
+            case ExecState.ClosingSaddleBagForBell:
+            case ExecState.OpeningBellFromSaddleBag:
+                this.TickWindowSwitch(now);
+                break;
+
             case ExecState.DirectExecuteMove:
                 this.TickDirectExecuteMove(now);
                 break;
@@ -473,7 +508,7 @@ public sealed partial class StackMergeService : IDisposable
 
     private unsafe bool CheckRuntimeSafety(DateTime now)
     {
-        var requireBell = this.useBellFlow && this.state >= ExecState.NavigatingToRetainer;
+        var requireBell = this.useBellFlow && this.state >= ExecState.NavigatingToRetainer && this.state <= ExecState.ClosingRetainer;
         if (!AutomationGuards.CheckCommonRuntimeSafety(
                 this.clientState, this.playerState, this.condition, this.gameGui,
                 this.startContentId, now,
@@ -487,7 +522,9 @@ public sealed partial class StackMergeService : IDisposable
             return false;
         }
 
-        if (this.useSaddleBagFlow && !RetainerAddonHelper.IsAnySaddleBagOpen(this.gameGui))
+        if (this.useSaddleBagFlow
+            && this.state is (ExecState.DirectExecuteMove or ExecState.DirectWaitMoveVerified or ExecState.DirectWaitLowerQuality)
+            && !RetainerAddonHelper.IsAnySaddleBagOpen(this.gameGui))
         {
             this.Finish(StackMergeStatus.Aborted, "检测到陆行鸟鞍囊窗口已关闭，已自动中止堆叠合并。", printChat: true);
             return false;
@@ -527,6 +564,12 @@ public sealed partial class StackMergeService : IDisposable
                 return;
             }
 
+            if (this.pendingSaddleBagPhase)
+            {
+                this.BeginSaddleBagPhase(now);
+                return;
+            }
+
             if (this.hitBagSpaceReserve && this.HasPendingSourceRetainers())
             {
                 this.Finish(
@@ -536,7 +579,10 @@ public sealed partial class StackMergeService : IDisposable
                 return;
             }
 
-            this.CompleteTask(string.Empty);
+            var pendingHint = this.retriedBellAfterSaddleBag && this.items.Any(static i => i.PendingDepositQuantity > 0)
+                ? "仍有物品留在背包，请检查目标雇员是否可用及仓库空位。"
+                : string.Empty;
+            this.CompleteTask(pendingHint);
             return;
         }
 
@@ -548,6 +594,12 @@ public sealed partial class StackMergeService : IDisposable
             this.currentRoundVisits = sameRetainerVisits;
             this.currentVisitIndex = 0;
             this.StartCurrentRetainerVisit(now);
+            return;
+        }
+
+        if (this.pendingSaddleBagPhase)
+        {
+            this.BeginSaddleBagPhase(now);
             return;
         }
 
@@ -568,61 +620,6 @@ public sealed partial class StackMergeService : IDisposable
             ? "（因背包空位已达安全余量，仅取出部分零散堆叠；存入目标雇员后可再次继续）"
             : "（已全部取回并合并到玩家背包，可在传唤铃打开目标雇员核对放入）";
         this.CompleteTask(bagHint);
-    }
-
-    private List<RetainerVisit> BuildSourceRetainerVisits()
-    {
-        var keys = this.items
-            .SelectMany(static i => i.RemainingSourceRetainers)
-            .Distinct(StringComparer.Ordinal)
-            .ToList();
-
-        var targets = new List<AutoScanRetainerTarget>();
-        foreach (var key in keys)
-        {
-            if (this.liveRetainerMap.TryGetValue(key, out var target) && target.IsAvailable)
-            {
-                targets.Add(target);
-            }
-        }
-
-        return this.OrderTargetsPreferActive(targets)
-            .Select(static t => new RetainerVisit(RetainerVisitKind.SourceRetrieve, t))
-            .ToList();
-    }
-
-    private List<RetainerVisit> BuildTargetRetainerVisits()
-    {
-        var keys = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var item in this.items)
-        {
-            if (item.Request.Target.Scope != InventoryScope.Retainer
-                || string.IsNullOrEmpty(item.Request.Target.RetainerKey))
-            {
-                continue;
-            }
-
-            var needsDeposit = item.PendingDepositQuantity > 0 && !item.TargetRetainerFull;
-            var needsIntra = !item.TargetIntraMerged;
-            var needsTargetHqLower = item.Request.LowerQualityToNq && !item.TargetHqLowered;
-            if (needsDeposit || needsIntra || needsTargetHqLower)
-            {
-                keys.Add(item.Request.Target.RetainerKey);
-            }
-        }
-
-        var targets = new List<AutoScanRetainerTarget>();
-        foreach (var key in keys)
-        {
-            if (this.liveRetainerMap.TryGetValue(key, out var target) && target.IsAvailable)
-            {
-                targets.Add(target);
-            }
-        }
-
-        return this.OrderTargetsPreferActive(targets)
-            .Select(static t => new RetainerVisit(RetainerVisitKind.TargetDeposit, t))
-            .ToList();
     }
 
     private List<RetainerVisit> BuildSameRetainerOnlyTidyVisits()
@@ -714,6 +711,7 @@ public sealed partial class StackMergeService : IDisposable
     {
         this.Status = finalStatus;
         this.state = ExecState.Idle;
+        this.ResetWindowSwitch();
         this.activeMove = null;
         this.activeLowerQuality = null;
         this.CurrentStepDescription = "空闲";

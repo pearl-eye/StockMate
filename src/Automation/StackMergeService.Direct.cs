@@ -8,6 +8,199 @@ namespace StockMate.Automation;
 
 public sealed partial class StackMergeService
 {
+    private SaddleBagWindowGate? saddleBagGate;
+    private uint startZone;
+    private bool pendingSaddleBagPhase;
+    private bool retriedBellAfterSaddleBag;
+    private bool startedBellInteract;
+    private bool closingActiveRetainer;
+    private bool includePremium;
+
+    private void ResetWindowSwitch()
+    {
+        if (this.startedBellInteract && this.bellInteract?.IsPending == true)
+        {
+            this.bellInteract.Stop();
+        }
+
+        this.startedBellInteract = false;
+        this.pendingSaddleBagPhase = false;
+        this.retriedBellAfterSaddleBag = false;
+        this.closingActiveRetainer = false;
+        this.includePremium = false;
+        this.useBellFlow = false;
+        this.useSaddleBagFlow = false;
+        this.saddleBagGate = null;
+        this.startZone = 0;
+    }
+
+    private bool IsBellSessionPresent() =>
+        this.navigation.IsBellInterfaceAvailable() || this.bellInteract?.IsBellEngaged == true;
+
+    private void BeginBellFromSaddleBag(DateTime now)
+    {
+        this.useSaddleBagFlow = false;
+        if (this.bellInteract == null || !this.isAutoBellEnabled() || this.bellInteract.IsPending)
+        {
+            this.CompleteTask("未能自动打开传唤铃，物品已保留在背包，请手动汇入目标雇员。");
+            return;
+        }
+
+        if (!this.bellInteract.TryStartAutoOpen(out var reason, allowWhenAutomationRunning: true))
+        {
+            this.CompleteTask($"无法自动打开传唤铃。{reason}物品已保留在背包，请手动汇入目标雇员。");
+            return;
+        }
+
+        this.startedBellInteract = true;
+        this.CurrentStepDescription = "正在重新打开传唤铃，准备汇入目标雇员……";
+        this.EnterState(ExecState.OpeningBellFromSaddleBag, now);
+    }
+
+    private void TickOpeningBellFromSaddleBag(DateTime now)
+    {
+        if ((now - this.stateEnteredAtUtc).TotalSeconds >= 15)
+        {
+            this.CompleteTask("自动打开传唤铃超时，物品已保留在背包，请手动汇入目标雇员。");
+            return;
+        }
+
+        if (this.bellInteract?.IsPending == true)
+        {
+            return;
+        }
+
+        this.startedBellInteract = false;
+        if (!this.navigation.IsBellInterfaceAvailable())
+        {
+            this.CompleteTask("未能重新打开传唤铃，物品已保留在背包，请手动汇入目标雇员。");
+            return;
+        }
+
+        this.useBellFlow = true;
+        this.inventory.SuspendPassiveRetainerScan = true;
+        this.bellLostSinceUtc = default;
+        this.liveRetainerMap = this.inventory.GetRetainerTargetsForAutoScan()
+            .ToDictionary(static t => t.RetainerKey, StringComparer.Ordinal);
+        this.TotalPlannedVisits = this.CompletedVisits + this.BuildTargetRetainerVisits().Count;
+        this.BeginNextRetainerRound(now);
+    }
+
+    private void BeginSaddleBagPhase(DateTime now)
+    {
+        this.pendingSaddleBagPhase = false;
+        this.directItemIndex = 0;
+        this.useBellFlow = false;
+        this.useSaddleBagFlow = true;
+        this.inventory.SuspendPassiveRetainerScan = false;
+        if (this.IsBellSessionPresent())
+        {
+            this.CurrentStepDescription = "正在退出雇员界面，准备打开陆行鸟鞍囊……";
+            this.EnterState(ExecState.ClosingBellForSaddleBag, now);
+            return;
+        }
+
+        this.BeginSaddleBagGate(SaddleBagTarget.OpenSaddleBag, now);
+    }
+
+    private void BeginSaddleBagGate(SaddleBagTarget target, DateTime now)
+    {
+        this.saddleBagGate = new SaddleBagWindowGate(target, this.startContentId, this.startZone, Environment.TickCount64);
+        this.CurrentStepDescription = this.saddleBagGate.StatusDescription;
+        this.EnterState(this.saddleBagGate.IsOpenTarget ? ExecState.OpeningSaddleBag : ExecState.ClosingSaddleBagForBell, now);
+    }
+
+    private unsafe void TickWindowSwitch(DateTime now)
+    {
+        if (this.clientState.TerritoryType != this.startZone || this.playerState.ContentId != this.startContentId)
+        {
+            this.Finish(StackMergeStatus.Aborted, "切换陆行鸟鞍囊时角色或场景改变。", printChat: true);
+            return;
+        }
+
+        if (this.state == ExecState.OpeningBellFromSaddleBag)
+        {
+            this.TickOpeningBellFromSaddleBag(now);
+            return;
+        }
+
+        var blocked = RetainerAddonHelper.HasPendingInventoryOperations()
+            || !this.navigation.CanFireAction(now)
+            || RetainerAddonHelper.TryGetReadyAddon(this.gameGui, RetainerAddonHelper.SelectYesnoAddon, out _);
+        if (this.state == ExecState.ClosingBellForSaddleBag)
+        {
+            if ((now - this.stateEnteredAtUtc).TotalSeconds >= 15)
+            {
+                this.Finish(StackMergeStatus.Aborted, "退出雇员界面超时，请关闭雇员界面后重试。", printChat: true);
+            }
+            else if (!this.IsBellSessionPresent())
+            {
+                this.BeginSaddleBagGate(SaddleBagTarget.OpenSaddleBag, now);
+            }
+            else if (!blocked)
+            {
+                if (RetainerAddonHelper.TryGetReadyAddon(this.gameGui, RetainerAddonHelper.RetainerListAddon, out _))
+                {
+                    RetainerAddonHelper.TryCloseAddon(this.gameGui, RetainerAddonHelper.RetainerListAddon);
+                    this.navigation.LastActionAtUtc = now;
+                }
+                else if (this.navigation.IsBellInterfaceAvailable())
+                {
+                    if (!this.closingActiveRetainer)
+                    {
+                        this.navigation.BeginClose("当前雇员", now);
+                        this.closingActiveRetainer = true;
+                    }
+
+                    this.navigation.TickClose(now, out var step);
+                    this.CurrentStepDescription = step;
+                }
+            }
+
+            return;
+        }
+
+        var gate = this.saddleBagGate!;
+        var visible = RetainerAddonHelper.IsAnySaddleBagOpen(this.gameGui);
+        var active = RetainerAddonHelper.IsSaddleBagAgentActive();
+        var bellOpen = this.IsBellSessionPresent();
+        var loaded = gate.IsOpenTarget && !bellOpen && visible && active && !blocked
+            && RetainerAddonHelper.AreSaddleBagContainersLoaded(this.includePremium);
+        var action = gate.Step(Environment.TickCount64, this.playerState.ContentId, this.clientState.TerritoryType,
+            bellOpen, visible, active, loaded, blocked, out var error);
+        if (error.Length > 0)
+        {
+            this.Finish(StackMergeStatus.Aborted, error, printChat: true);
+            return;
+        }
+
+        switch (action)
+        {
+            case SaddleBagGateAction.ShowSaddleBag:
+            case SaddleBagGateAction.HideSaddleBag:
+                if (!(gate.IsOpenTarget ? RetainerAddonHelper.TryShowSaddleBag() : RetainerAddonHelper.TryHideSaddleBag()))
+                {
+                    this.Finish(StackMergeStatus.Aborted, "无法取得陆行鸟鞍囊界面，请稍后重试。", printChat: true);
+                }
+
+                this.navigation.LastActionAtUtc = now;
+                break;
+            case SaddleBagGateAction.Ready:
+                this.saddleBagGate = null;
+                if (gate.IsOpenTarget)
+                {
+                    this.CurrentStepDescription = "正在整理背包与陆行鸟鞍囊……";
+                    this.EnterState(ExecState.DirectExecuteMove, now);
+                }
+                else
+                {
+                    this.BeginBellFromSaddleBag(now);
+                }
+
+                break;
+        }
+    }
+
     private sealed class ActiveLowerQualityContext
     {
         public required MergeItemState Item { get; init; }
@@ -170,10 +363,22 @@ public sealed partial class StackMergeService
         // 本地直接操作已完成
         if (!this.useBellFlow)
         {
-            var extraHint = this.useSaddleBagFlow
-                && this.items.Any(static i => i.Request.Target.Scope == InventoryScope.Retainer)
-                ? "（已将陆行鸟包零散件整理至背包，前往传唤铃即可继续一键汇入目标雇员）"
+            if (this.useSaddleBagFlow && this.activeMode == StackMergeMode.FullConsolidate
+                && !this.retriedBellAfterSaddleBag && this.bellInteract is { IsPending: false } && this.isAutoBellEnabled()
+                && this.items.Any(static i => i.RetrievedFromSaddleBag && i.PendingDepositQuantity > 0))
+            {
+                this.retriedBellAfterSaddleBag = true;
+                this.BeginSaddleBagGate(SaddleBagTarget.CloseSaddleBag, now);
+                return;
+            }
+
+            var extraHint = this.useSaddleBagFlow && this.items.Any(static i => i.PendingDepositQuantity > 0)
+                ? "背包中仍有待存物品，请在传唤铃处核对并汇入目标雇员。"
                 : string.Empty;
+            if (this.HasPendingSourceRetainers())
+            {
+                extraHint += "背包空位不足，请清理后继续取回剩余雇员物品。";
+            }
             this.CompleteTask(extraHint);
             return;
         }

@@ -22,6 +22,54 @@ internal readonly record struct LiveInventorySlot(
 
 internal static unsafe partial class RetainerAddonHelper
 {
+    private static AgentInterface* GetSaddleBagAgent()
+    {
+        var module = AgentModule.Instance();
+        return module == null ? null : module->GetAgentByInternalId(AgentId.InventoryBuddy);
+    }
+
+    public static bool IsSaddleBagAgentActive()
+    {
+        var agent = GetSaddleBagAgent();
+        return agent != null && agent->IsAgentActive();
+    }
+
+    public static bool TryShowSaddleBag()
+    {
+        var agent = GetSaddleBagAgent();
+        if (agent == null)
+        {
+            return false;
+        }
+
+        agent->Show();
+        return true;
+    }
+
+    public static bool TryHideSaddleBag()
+    {
+        var agent = GetSaddleBagAgent();
+        if (agent == null)
+        {
+            return false;
+        }
+
+        agent->Hide();
+        return true;
+    }
+
+    public static bool AreSaddleBagContainersLoaded(bool includePremium)
+    {
+        CountEmptySlotsInScope(InventoryScope.SaddleBag, out var normalLoaded);
+        if (!normalLoaded || !includePremium)
+        {
+            return normalLoaded;
+        }
+
+        CountEmptySlotsInScope(InventoryScope.PremiumSaddleBag, out var premiumLoaded);
+        return premiumLoaded;
+    }
+
     private static readonly (InventoryType Type, string Label)[] PlayerUniqueInventoryTypes =
     [
         (InventoryType.Inventory1, "玩家背包"),
