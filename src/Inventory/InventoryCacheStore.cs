@@ -64,6 +64,7 @@ public sealed class InventoryCacheStore
 
     public async Task SaveAsync(InventoryCache cache, CancellationToken cancellationToken = default)
     {
+        // 在首次等待前序列化，避免后台写入时读取仍在变化的缓存。
         var json = JsonConvert.SerializeObject(cache, Formatting.Indented);
         await this.saveLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -72,7 +73,7 @@ public sealed class InventoryCacheStore
         }
         catch (Exception ex)
         {
-            this.log.Error(ex, $"[StockMate] 写入库存缓存失败：{this.filePath}");
+            this.LogSaveError(ex);
         }
         finally
         {
@@ -84,22 +85,17 @@ public sealed class InventoryCacheStore
     {
         try
         {
-            var json = JsonConvert.SerializeObject(cache, Formatting.Indented);
-            this.saveLock.Wait();
-            try
-            {
-                this.WriteJsonAsync(json, CancellationToken.None).GetAwaiter().GetResult();
-            }
-            finally
-            {
-                this.saveLock.Release();
-            }
+            this.SaveAsync(cache).GetAwaiter().GetResult();
         }
         catch (Exception ex)
         {
-            this.log.Error(ex, $"[StockMate] 同步写入库存缓存失败：{this.filePath}");
+            // 序列化或获取锁失败时，同步刷新也不能中断退出流程。
+            this.LogSaveError(ex);
         }
     }
+
+    private void LogSaveError(Exception ex) =>
+        this.log.Error(ex, $"[StockMate] 写入库存缓存失败：{this.filePath}");
 
     private async Task WriteJsonAsync(string json, CancellationToken cancellationToken)
     {

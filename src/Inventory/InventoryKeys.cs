@@ -24,11 +24,24 @@ public static class InventoryKeys
 
     public static string RetainerPage(string retainerKey, int page) => $"retainer-{retainerKey}-page-{page}";
 
+    public static string ResolveItemDisplayName(uint itemId, string? metadataName, string? fallbackName = null) =>
+        !string.IsNullOrWhiteSpace(metadataName) ? metadataName
+        : !string.IsNullOrWhiteSpace(fallbackName) ? fallbackName
+        : $"物品 #{itemId}";
+
+    public static string GetScopeTitle(InventoryScope scope) => scope switch
+    {
+        InventoryScope.PlayerBag => "背包",
+        InventoryScope.SaddleBag => "陆行鸟包",
+        InventoryScope.PremiumSaddleBag => "高级陆行鸟包",
+        InventoryScope.Retainer => "雇员仓库",
+        _ => "库存",
+    };
+
     public static string GetDisplayName(ContainerSnapshot container) => container.Scope switch
     {
-        InventoryScope.PlayerBag => $"背包 {container.Page}",
-        InventoryScope.SaddleBag => $"陆行鸟包 {container.Page}",
-        InventoryScope.PremiumSaddleBag => $"高级陆行鸟包 {container.Page}",
+        InventoryScope.PlayerBag or InventoryScope.SaddleBag or InventoryScope.PremiumSaddleBag =>
+            $"{GetScopeTitle(container.Scope)} {container.Page}",
         InventoryScope.Retainer => $"雇员 {container.RetainerName ?? container.RetainerKey ?? "未知"} · 仓库页 {container.Page}",
         _ => container.ContainerKey,
     };

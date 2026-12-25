@@ -666,15 +666,8 @@ public static class StackFragmentationAnalyzer
             loc.Add(page, qty);
         }
 
-        public List<StackLocationSlice> BuildSortedSlices(uint stackSize)
-        {
-            return this.locations.Values
-                .Select(l => l.ToSlice(stackSize))
-                .OrderByDescending(static s => s.TotalQuantity)
-                .ThenBy(static s => s.SortOrder)
-                .ThenBy(static s => s.LocationName, StringComparer.CurrentCulture)
-                .ToList();
-        }
+        public List<StackLocationSlice> BuildSortedSlices(uint stackSize) =>
+            StackFragmentationAnalyzer.BuildSortedSlices(this.locations.Values, stackSize);
     }
 
     private sealed class MutableItemBothQualitiesBucket
@@ -724,14 +717,14 @@ public static class StackFragmentationAnalyzer
             loc.Add(page, qty);
         }
 
-        public List<StackLocationSlice> BuildSortedSlices(uint stackSize)
-        {
-            return this.locations.Values
-                .Select(l => l.ToSlice(stackSize))
-                .OrderByDescending(static s => s.TotalQuantity)
-                .ThenBy(static s => s.SortOrder)
-                .ThenBy(static s => s.LocationName, StringComparer.CurrentCulture)
-                .ToList();
-        }
+        public List<StackLocationSlice> BuildSortedSlices(uint stackSize) =>
+            StackFragmentationAnalyzer.BuildSortedSlices(this.locations.Values, stackSize);
     }
+
+    private static List<StackLocationSlice> BuildSortedSlices(IEnumerable<MutableLocationBucket> buckets, uint stackSize) =>
+        buckets.Select(l => l.ToSlice(stackSize))
+            .OrderByDescending(static s => s.TotalQuantity)
+            .ThenBy(static s => s.SortOrder)
+            .ThenBy(static s => s.LocationName, StringComparer.CurrentCulture)
+            .ToList();
 }
