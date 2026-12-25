@@ -1,0 +1,114 @@
+using System;
+using Dalamud.Game.ClientState.Conditions;
+using Dalamud.Plugin.Services;
+using StockMate.Inventory;
+using static StockMate.Automation.AutomationTimings;
+
+namespace StockMate.Automation;
+
+internal static class AutomationTimings
+{
+    internal const double InterRetainerDelaySeconds = 0.35d;
+    internal const double ActionThrottleSeconds = 0.25d;
+    internal const double MenuActionRetrySeconds = 1.5d;
+    internal const double CloseFallbackTriggerSeconds = 0.75d;
+    internal const double RetainerMutationSettleSeconds = 0.40d;
+    internal const double RetainerRefreshTimeoutSeconds = 2.5d;
+    internal const double StepTimeoutSeconds = 12.0d;
+    internal const double BellLostGraceSeconds = 1.8d;
+    internal const double MoveVerifyTimeoutSeconds = 3.5d;
+    internal const double MoveCooldownSeconds = 0.30d;
+}
+
+internal static class AutomationGuards
+{
+    internal static int GetLivePlayerBagEmptySlots(IClientState client, IPlayerState player) =>
+        client.IsLoggedIn && player.IsLoaded
+            ? RetainerAddonHelper.CountEmptySlotsInScope(InventoryScope.PlayerBag, out _)
+            : 0;
+
+    private static bool IsZoning(ICondition condition) =>
+        condition[ConditionFlag.LoggingOut] || condition[ConditionFlag.BetweenAreas] || condition[ConditionFlag.BetweenAreas51];
+
+    internal static bool IsZoningOrInCombat(ICondition condition) => IsZoning(condition) || condition[ConditionFlag.InCombat];
+
+    internal static bool CheckCommonStartPreconditions(
+        IClientState client, IPlayerState player, InventoryScanService inventory, ICondition condition,
+        bool running, Func<bool>? otherRunning, out string reason)
+    {
+        reason = running ? "该自动任务已在运行。"
+            : otherRunning?.Invoke() == true ? "其他自动任务正在运行，请先等待完成或停止。"
+            : !client.IsLoggedIn || !player.IsLoaded || inventory.CurrentSnapshot is null ? "请先登录角色并等待本地库存加载完成。"
+            : IsZoning(condition) ? "当前正在切图或登出，无法启动自动任务。"
+            : condition[ConditionFlag.InCombat] ? "战斗状态下禁止启动自动任务。"
+            : string.Empty;
+        return reason.Length == 0;
+    }
+
+    internal static bool CheckCommonRuntimeSafety(
+        IClientState client, IPlayerState player, ICondition condition, IGameGui gui,
+        ulong startContentId, DateTime now, DateTime entered, ref DateTime bellLostSince,
+        bool requireBell, bool checkTimeout, string step, out string reason, bool activeRetainerPresent = false)
+    {
+        if (!client.IsLoggedIn || !player.IsLoaded || player.ContentId != startContentId || IsZoningOrInCombat(condition))
+        {
+            reason = "检测到角色切换、登出、切图或战斗，已安全中止任务。";
+            return false;
+        }
+
+        if (requireBell)
+        {
+            if (activeRetainerPresent || condition[ConditionFlag.OccupiedSummoningBell]
+                || RetainerAddonHelper.IsAddonVisible(gui, RetainerAddonHelper.RetainerListAddon)
+                || RetainerAddonHelper.IsAddonVisible(gui, RetainerAddonHelper.SelectStringAddon)
+                || RetainerAddonHelper.IsAddonVisible(gui, RetainerAddonHelper.TalkAddon)
+                || RetainerAddonHelper.IsAnyRetainerInventoryOpen(gui))
+            {
+                bellLostSince = default;
+            }
+            else if (bellLostSince == default)
+            {
+                bellLostSince = now;
+            }
+            else if ((now - bellLostSince).TotalSeconds >= BellLostGraceSeconds)
+            {
+                reason = "已离开传唤铃交互界面，已安全中止任务。";
+                return false;
+            }
+        }
+
+        if (checkTimeout && (now - entered).TotalSeconds >= StepTimeoutSeconds)
+        {
+            reason = $"步骤超时（{step}），已安全中止任务。";
+            return false;
+        }
+
+        reason = string.Empty;
+        return true;
+    }
+
+    internal static bool CanCloseAfterMutation(
+        InventoryScanService inventory, ulong id, string name, TimeSpan elapsed,
+        AutomationTaskLog taskLog, IPluginLog log, bool ready = true)
+    {
+        if (elapsed.TotalSeconds < RetainerMutationSettleSeconds)
+        {
+            return false;
+        }
+
+        if (ready && inventory.ActiveRetainerId == id && inventory.TryRefreshActiveRetainerAfterMutation(id))
+        {
+            return true;
+        }
+
+        if (elapsed.TotalSeconds < RetainerRefreshTimeoutSeconds)
+        {
+            return false;
+        }
+
+        var warning = $"雇员“{name}”仓库刷新超时，缓存可能未更新，将继续关闭仓库。请稍后重新扫描。";
+        taskLog.AppendLog(warning);
+        log.Warning($"[StockMate] {warning}");
+        return true;
+    }
+}

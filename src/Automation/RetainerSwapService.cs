@@ -1,31 +1,21 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Plugin.Services;
 using FFXIVClientStructs.FFXIV.Client.Game;
 using StockMate.Inventory;
 using StockMate.Rules;
+using static StockMate.Automation.AutomationTimings;
 
 namespace StockMate.Automation;
 
 /// <summary>通过玩家背包中转，逐格核验两名雇员的整仓对换。</summary>
-public sealed class RetainerSwapService : IDisposable
+public sealed partial class RetainerSwapService : IDisposable
 {
-    private const double InterRetainerDelaySeconds = 0.35d;
-    private const double ActionThrottleSeconds = 0.25d;
-    private const double MenuActionRetrySeconds = 1.5d;
-    private const double MoveCooldownSeconds = 0.30d;
-    private const double MoveVerifyTimeoutSeconds = 3.5d;
     private const double NoPendingSettleSeconds = 0.15d;
-    private const double CloseFallbackTriggerSeconds = 0.75d;
-    private const double RetainerMutationSettleSeconds = 0.40d;
     private const double RetainerSortSettleSeconds = 0.80d;
     private const double RetainerSortWaitTimeoutSeconds = 4.5d;
     private const double RetainerLoadGraceSeconds = 2.0d;
-    private const double StepTimeoutSeconds = 12.0d;
-    private const double BellLostGraceSeconds = 1.8d;
-    private const int MaxRecentLogs = 100;
 
     private readonly IFramework framework;
     private readonly IGameGui gameGui;
@@ -39,16 +29,13 @@ public sealed class RetainerSwapService : IDisposable
     private readonly RetainerOrganizationStore organizationRules;
     private readonly Action saveConfiguration;
     private readonly Func<bool> isOtherTaskRunning;
-    private readonly List<string> recentLogs = [];
-    private readonly List<string> skippedDetails = [];
+    private readonly AutomationTaskLog taskLog = new();
+    private readonly RetainerNavigationDriver navigation;
 
     private enum ExecState
     {
         Idle,
-        ClosingUnrelatedRetainer,
-        SelectingRetainer,
-        WaitingForRetainerMenu,
-        OpeningRetainerInventory,
+        NavigatingToRetainer,
         RetainerExecuteStep,
         RetainerWaitMoveVerified,
         RetainerSorting,
@@ -82,15 +69,8 @@ public sealed class RetainerSwapService : IDisposable
     private Dictionary<uint, string> initialPlayerHeldUniques = [];
     private ExecState state;
     private DateTime stateEnteredAtUtc;
-    private DateTime lastActionAtUtc;
     private DateTime bellLostSinceUtc;
-    private DateTime closingListSinceUtc;
     private DateTime retainerInventoryReadySinceUtc;
-    private DateTime retainerListReadySinceUtc;
-    private bool selectRetainerSent;
-    private bool openInventorySent;
-    private bool closePrimarySent;
-    private bool closeFallbackSent;
     private bool preflightComplete;
     private bool completeAfterClose;
     private bool stopRequested;
@@ -132,6 +112,7 @@ public sealed class RetainerSwapService : IDisposable
         this.chatGui = chatGui;
         this.log = log;
         this.inventory = inventory;
+        this.navigation = new RetainerNavigationDriver(gameGui, inventory, log, ListSelectionPolicy.Swap);
         this.organizationRules = organizationRules;
         this.saveConfiguration = saveConfiguration;
         this.isOtherTaskRunning = isOtherTaskRunning;
@@ -152,8 +133,8 @@ public sealed class RetainerSwapService : IDisposable
     public string LastSummaryMessage { get; private set; } = "尚未执行过雇员整仓对换任务。";
     public bool CommentsSwappedInLastRun { get; private set; }
     public bool RulesSwappedInLastRun { get; private set; }
-    public IReadOnlyList<string> RecentLogs => this.recentLogs;
-    public IReadOnlyList<string> SkippedDetails => this.skippedDetails;
+    public IReadOnlyList<string> RecentLogs => this.taskLog.RecentLogs;
+    public IReadOnlyList<string> SkippedDetails => this.taskLog.SkippedDetails;
 
     /// <summary>从当前角色的缓存和玩家实时库存生成预览。</summary>
     public RetainerSwapPlanPreview BuildPreview(string retainerKeyA, string retainerKeyB, bool swapComments)
@@ -237,14 +218,14 @@ public sealed class RetainerSwapService : IDisposable
         this.CommentsSwappedInLastRun = false;
         this.RulesSwappedInLastRun = false;
         this.LastSummaryMessage = string.Empty;
-        this.recentLogs.Clear();
-        this.skippedDetails.Clear();
+        this.taskLog.RecentLogs.Clear();
+        this.taskLog.SkippedDetails.Clear();
         this.activeMove = null;
         this.preflightComplete = false;
         this.completeAfterClose = false;
         this.stopRequested = false;
         this.noProgressVisits = 0;
-        this.lastActionAtUtc = default;
+        this.navigation.LastActionAtUtc = default;
         this.bellLostSinceUtc = default;
 
         var preferred = RetainerSwapPlanner.ChooseInitialSide(
@@ -335,9 +316,10 @@ public sealed class RetainerSwapService : IDisposable
         string keyA, string keyB, out AutoScanRetainerTarget a, out AutoScanRetainerTarget b, out string reason)
     {
         a = b = null!;
-        if (this.disposed || this.IsRunning || this.isOtherTaskRunning())
+        if (!AutomationGuards.CheckCommonStartPreconditions(
+                this.clientState, this.playerState, this.inventory, this.condition,
+                this.disposed || this.IsRunning, this.isOtherTaskRunning, out reason))
         {
-            reason = "当前无法启动整仓对换，请先结束正在运行的自动任务。";
             return false;
         }
 
@@ -347,14 +329,13 @@ public sealed class RetainerSwapService : IDisposable
             return false;
         }
 
-        if (!this.clientState.IsLoggedIn || !this.playerState.IsLoaded
-            || string.IsNullOrWhiteSpace(this.inventory.ActiveCharacterKey) || this.IsZoningOrInCombat())
+        if (string.IsNullOrWhiteSpace(this.inventory.ActiveCharacterKey))
         {
             reason = "请在角色已登录、未切图且未进入战斗时执行整仓对换。";
             return false;
         }
 
-        if (!this.IsBellInterfaceAvailable())
+        if (!this.navigation.IsBellInterfaceAvailable())
         {
             reason = "请先打开传唤铃雇员列表或雇员仓库。";
             return false;
@@ -409,31 +390,6 @@ public sealed class RetainerSwapService : IDisposable
             && !string.Equals(keyA, keyB, StringComparison.Ordinal);
     }
 
-    private bool IsZoningOrInCombat()
-    {
-        return this.condition[ConditionFlag.LoggingOut]
-            || this.condition[ConditionFlag.BetweenAreas]
-            || this.condition[ConditionFlag.BetweenAreas51]
-            || this.condition[ConditionFlag.InCombat];
-    }
-
-    private unsafe bool IsBellInterfaceAvailable()
-    {
-        return RetainerAddonHelper.TryGetReadyAddon(this.gameGui, RetainerAddonHelper.RetainerListAddon, out _)
-            || (this.inventory.ActiveRetainerId != 0
-                && (RetainerAddonHelper.IsAddonVisible(this.gameGui, RetainerAddonHelper.SelectStringAddon)
-                    || RetainerAddonHelper.IsAnyRetainerInventoryOpen(this.gameGui)));
-    }
-
-    private bool IsBellSessionPresent()
-    {
-        return this.condition[ConditionFlag.OccupiedSummoningBell]
-            || RetainerAddonHelper.IsAddonVisible(this.gameGui, RetainerAddonHelper.RetainerListAddon)
-            || RetainerAddonHelper.IsAddonVisible(this.gameGui, RetainerAddonHelper.SelectStringAddon)
-            || RetainerAddonHelper.IsAddonVisible(this.gameGui, RetainerAddonHelper.TalkAddon)
-            || RetainerAddonHelper.IsAnyRetainerInventoryOpen(this.gameGui);
-    }
-
     private void OnFrameworkUpdate(IFramework _)
     {
         if (!this.IsRunning)
@@ -457,45 +413,27 @@ public sealed class RetainerSwapService : IDisposable
 
     private void Tick(DateTime now)
     {
-        if (!this.clientState.IsLoggedIn || !this.playerState.IsLoaded
-            || this.playerState.ContentId != this.startContentId || this.IsZoningOrInCombat())
+        var requireBell = true;
+        if (!AutomationGuards.CheckCommonRuntimeSafety(
+                this.clientState, this.playerState, this.condition, this.gameGui,
+                this.startContentId, now,
+                this.state is ExecState.NavigatingToRetainer or ExecState.ClosingRetainer
+                    ? this.navigation.PhaseEnteredAtUtc : this.stateEnteredAtUtc,
+                ref this.bellLostSinceUtc,
+                requireBell, true,
+                this.CurrentStepDescription, out var reason))
         {
-            this.Finish(RetainerSwapStatus.Aborted, "检测到角色状态变化、切图或战斗，已中止雇员整仓对换。");
-            return;
-        }
-
-        if (this.IsBellSessionPresent())
-        {
-            this.bellLostSinceUtc = default;
-        }
-        else if (this.bellLostSinceUtc == default)
-        {
-            this.bellLostSinceUtc = now;
-        }
-        else if ((now - this.bellLostSinceUtc).TotalSeconds >= BellLostGraceSeconds)
-        {
-            this.Finish(RetainerSwapStatus.Aborted, "已离开传唤铃，雇员整仓对换已中止。");
-            return;
-        }
-
-        if ((now - this.stateEnteredAtUtc).TotalSeconds >= StepTimeoutSeconds)
-        {
-            this.Finish(RetainerSwapStatus.Aborted, $"步骤超时（{this.CurrentStepDescription}），已中止雇员整仓对换。");
+            this.Finish(RetainerSwapStatus.Aborted, reason);
             return;
         }
 
         switch (this.state)
         {
-            case ExecState.ClosingUnrelatedRetainer:
+            case ExecState.NavigatingToRetainer:
+                this.TickNavigatingToRetainer(now);
+                break;
             case ExecState.ClosingRetainer:
                 this.TickClosing(now);
-                break;
-            case ExecState.SelectingRetainer:
-                this.TickSelecting(now);
-                break;
-            case ExecState.WaitingForRetainerMenu:
-            case ExecState.OpeningRetainerInventory:
-                this.TickOpening(now);
                 break;
             case ExecState.RetainerExecuteStep:
                 this.TickExecuteStep(now);
@@ -510,640 +448,6 @@ public sealed class RetainerSwapService : IDisposable
                 this.TickRefresh(now);
                 break;
         }
-    }
-
-    private unsafe void BeginVisit(DateTime now)
-    {
-        this.pendingAtVisitStart = this.current.PendingSource.Count;
-        this.movesAtVisitStart = this.CompletedMoves;
-        if (this.inventory.ActiveRetainerId == this.current.Target.RetainerId)
-        {
-            if (this.IsCurrentInventoryReady())
-            {
-                this.EnterOpenWarehouse(now);
-            }
-            else
-            {
-                this.EnterState(ExecState.OpeningRetainerInventory, now, $"正在打开雇员仓库：{this.current.Target.Name}");
-            }
-        }
-        else if (this.inventory.ActiveRetainerId != 0
-            || !RetainerAddonHelper.TryGetReadyAddon(this.gameGui, RetainerAddonHelper.RetainerListAddon, out _))
-        {
-            this.EnterState(ExecState.ClosingUnrelatedRetainer, now, "正在退出当前雇员并返回传唤铃列表……");
-        }
-        else
-        {
-            this.retainerListReadySinceUtc = now.AddSeconds(-InterRetainerDelaySeconds);
-            this.EnterState(ExecState.SelectingRetainer, now, $"正在选择雇员：{this.current.Target.Name}");
-        }
-    }
-
-    private unsafe void TickSelecting(DateTime now)
-    {
-        var target = this.current.Target;
-        var waitingDescription = $"正在进入雇员菜单：{target.Name}";
-        if (this.IsCurrentInventoryReady())
-        {
-            this.EnterOpenWarehouse(now);
-            return;
-        }
-
-        if (this.inventory.ActiveRetainerId == target.RetainerId
-            && (RetainerAddonHelper.IsAddonVisible(this.gameGui, RetainerAddonHelper.SelectStringAddon)
-                || RetainerAddonHelper.IsAddonVisible(this.gameGui, RetainerAddonHelper.TalkAddon)
-                || RetainerAddonHelper.IsAnyRetainerInventoryOpen(this.gameGui)))
-        {
-            this.EnterState(ExecState.WaitingForRetainerMenu, now, waitingDescription);
-            return;
-        }
-
-        if (RetainerAddonHelper.TryGetReadyAddon(this.gameGui, RetainerAddonHelper.TalkAddon, out var talk))
-        {
-            if (this.CanFireAction(now))
-            {
-                RetainerAddonHelper.ClickTalk(talk);
-                this.lastActionAtUtc = now;
-            }
-
-            if (this.selectRetainerSent)
-            {
-                this.EnterState(ExecState.WaitingForRetainerMenu, now, waitingDescription);
-            }
-
-            return;
-        }
-
-        if (!RetainerAddonHelper.TryGetReadyAddon(this.gameGui, RetainerAddonHelper.RetainerListAddon, out var list))
-        {
-            this.retainerListReadySinceUtc = default;
-            if (this.selectRetainerSent || RetainerAddonHelper.IsAddonVisible(this.gameGui, RetainerAddonHelper.SelectStringAddon))
-            {
-                this.EnterState(ExecState.WaitingForRetainerMenu, now, waitingDescription);
-            }
-
-            return;
-        }
-
-        if (this.retainerListReadySinceUtc == default)
-        {
-            this.retainerListReadySinceUtc = now;
-        }
-
-        if ((now - this.retainerListReadySinceUtc).TotalSeconds < InterRetainerDelaySeconds
-            || !this.CanFireAction(now)
-            || (this.selectRetainerSent && (now - this.lastActionAtUtc).TotalSeconds < MenuActionRetrySeconds))
-        {
-            return;
-        }
-
-        var entries = RetainerAddonHelper.ReadRetainerListEntries(list);
-        var listIndex = ResolveRetainerListIndex(entries, target);
-        if (listIndex < 0)
-        {
-            this.log.Debug($"[StockMate] 整仓对换未找到雇员：{target.Name}，排序 {target.SortOrder}，列表 {entries.Count} 行。");
-            this.Finish(RetainerSwapStatus.Aborted, $"无法在传唤铃列表中选择雇员“{target.Name}”，已中止雇员整仓对换。");
-            return;
-        }
-
-        // 回调可能返回 false，但原生界面仍会推进。以下一帧的界面状态确认结果。
-        var fired = RetainerAddonHelper.SelectRetainerInList(list, listIndex);
-        this.selectRetainerSent = true;
-        this.lastActionAtUtc = now;
-        this.log.Debug($"[StockMate] 整仓对换选择雇员：{target.Name}，排序 {target.SortOrder}，列表 {entries.Count} 行，选中 {listIndex}，回调返回 {fired}。");
-    }
-
-    private static int ResolveRetainerListIndex(List<RetainerListUiEntry> entries, AutoScanRetainerTarget target)
-    {
-        var match = entries.FindIndex(entry => entry.IsActive && string.Equals(entry.Name, target.Name, StringComparison.Ordinal));
-        if (match < 0)
-        {
-            match = entries.FindIndex(entry => string.Equals(entry.Name, target.Name, StringComparison.Ordinal));
-        }
-
-        if (match < 0)
-        {
-            match = entries.FindIndex(entry => entry.ListIndex == target.SortOrder && entry.IsActive);
-        }
-
-        return match >= 0 ? entries[match].ListIndex : target.IsAvailable && target.SortOrder >= 0 ? target.SortOrder : -1;
-    }
-
-    private unsafe void TickOpening(DateTime now)
-    {
-        if (this.IsCurrentInventoryReady())
-        {
-            this.EnterOpenWarehouse(now);
-            return;
-        }
-
-        if (!this.CanFireAction(now))
-        {
-            return;
-        }
-
-        if (RetainerAddonHelper.TryGetReadyAddon(this.gameGui, RetainerAddonHelper.TalkAddon, out var talk))
-        {
-            RetainerAddonHelper.ClickTalk(talk);
-            this.lastActionAtUtc = now;
-            return;
-        }
-
-        if ((this.openInventorySent && (now - this.lastActionAtUtc).TotalSeconds < MenuActionRetrySeconds)
-            || this.inventory.ActiveRetainerId != this.current.Target.RetainerId
-            || !RetainerAddonHelper.TryGetReadyAddon(this.gameGui, RetainerAddonHelper.SelectStringAddon, out var menu))
-        {
-            return;
-        }
-
-        if (this.state == ExecState.WaitingForRetainerMenu)
-        {
-            this.EnterState(ExecState.OpeningRetainerInventory, now, $"正在打开雇员仓库：{this.current.Target.Name}");
-        }
-
-        var index = RetainerAddonHelper.FindManageItemsEntryIndex(menu, out var text);
-        if (index < 0 || text.Contains("出售", StringComparison.Ordinal) || text.Contains("市场", StringComparison.Ordinal))
-        {
-            this.log.Debug($"[StockMate] 整仓对换拒绝仓库菜单项：索引 {index}，文本「{text}」。");
-            this.Finish(RetainerSwapStatus.Aborted, "未找到安全的道具管理菜单项，已中止雇员整仓对换。");
-            return;
-        }
-
-        var fired = RetainerAddonHelper.SelectStringIndex(menu, index);
-        this.openInventorySent = true;
-        this.lastActionAtUtc = now;
-        this.log.Debug($"[StockMate] 整仓对换打开仓库：索引 {index}，文本「{text}」，回调返回 {fired}。");
-    }
-
-    private void EnterOpenWarehouse(DateTime now)
-    {
-        this.retainerInventoryReadySinceUtc = now;
-        this.EnterState(ExecState.RetainerExecuteStep, now, $"正在核对雇员仓库：{this.current.Target.Name}");
-    }
-
-    private unsafe bool IsCurrentInventoryReady()
-    {
-        return this.inventory.ActiveRetainerId == this.current.Target.RetainerId
-            && RetainerAddonHelper.TryGetReadyRetainerInventoryAddon(this.gameGui, out _);
-    }
-
-    private void TickExecuteStep(DateTime now)
-    {
-        if (!this.IsCurrentInventoryReady() || (now - this.lastActionAtUtc).TotalSeconds < MoveCooldownSeconds
-            || RetainerAddonHelper.HasPendingInventoryOperations())
-        {
-            return;
-        }
-
-        this.current.KnownEmpty = RetainerAddonHelper.CountEmptySlotsInScope(InventoryScope.Retainer, out var allRetainerPagesLoaded);
-        if (!allRetainerPagesLoaded
-            && ((now - this.retainerInventoryReadySinceUtc).TotalSeconds < RetainerLoadGraceSeconds
-                || RetainerAddonHelper.GetAvailableSlotCount(InventoryScope.Retainer) != RetainerSwapPlanner.RetainerTotalSlots
-                || (this.current.InitialItems is null && this.current.Target.ExpectedItemCount > 0
-                    && this.current.KnownEmpty == RetainerSwapPlanner.RetainerTotalSlots)))
-        {
-            return;
-        }
-
-        var bagEmpty = RetainerAddonHelper.CountEmptySlotsInScope(InventoryScope.PlayerBag, out var allBagPagesLoaded);
-        if (!allBagPagesLoaded)
-        {
-            return;
-        }
-
-        if (!this.preflightComplete && !this.ScanBeforeMoving(now, bagEmpty))
-        {
-            return;
-        }
-
-        var other = this.Other;
-        var decision = RetainerSwapPlanner.DecideNextActionAtRetainer(
-            this.current.BagTransit.Keys.ToList(), other.BagTransit.Keys.ToList(), this.current.PendingSource.Keys.ToList(),
-            FindFirstEmptySlot(InventoryScope.Retainer), FindFirstEmptySlot(InventoryScope.PlayerBag),
-            bagEmpty, other.PendingSource.Count, other.KnownEmpty, otherInitialized: true);
-        switch (decision.Kind)
-        {
-            case SwapStepActionKind.DepositFromBag:
-            case SwapStepActionKind.PullToBag:
-                this.BeginMove(decision, now);
-                break;
-            case SwapStepActionKind.Complete:
-                this.EndVisit(now, complete: true);
-                break;
-            case SwapStepActionKind.SwitchToOtherRetainer:
-                if (this.CompletedMoves != this.movesAtVisitStart || this.current.PendingSource.Count != this.pendingAtVisitStart)
-                {
-                    this.noProgressVisits = 0;
-                }
-                else if (++this.noProgressVisits >= 2)
-                {
-                    this.Finish(RetainerSwapStatus.Aborted, "连续访问两名雇员均无法继续中转，已安全中止。");
-                    return;
-                }
-
-                this.EndVisit(now, complete: false);
-                break;
-            case SwapStepActionKind.Stuck:
-                this.Finish(RetainerSwapStatus.Aborted, decision.Reason);
-                break;
-        }
-    }
-
-    private bool ScanBeforeMoving(DateTime now, int bagEmpty)
-    {
-        // 两边都实读后才开始搬运，避免旧缓存漏掉两仓同时持有的唯一物品。
-        this.current.InitialItems = RetainerAddonHelper.ReadAllLiveNonEmptySlots(InventoryScope.Retainer, this.inventory.GetItemMetadata);
-        if (this.current.InitialItems.Count + this.current.KnownEmpty != RetainerSwapPlanner.RetainerTotalSlots)
-        {
-            return false;
-        }
-
-        if (this.Other.InitialItems is null)
-        {
-            this.EndVisit(now, complete: false);
-            return false;
-        }
-
-        // 两次扫描之间没有移动，玩家持有快照不包含本次中转物品。
-        foreach (var (itemId, location) in RetainerAddonHelper.ReadPlayerHeldUniqueItemLocations(this.inventory.GetItemMetadata))
-        {
-            this.initialPlayerHeldUniques.TryAdd(itemId, location);
-        }
-
-        var a = this.sideA;
-        var b = this.sideB;
-        var live = RetainerSwapPlanner.BuildPreview(
-            a.Target.RetainerKey, a.Target.Name, a.OriginalComment, a.InitialItems!,
-            b.Target.RetainerKey, b.Target.Name, b.OriginalComment, b.InitialItems!,
-            this.initialPlayerHeldUniques, bagEmpty, this.swapComments);
-        this.RecordConflicts(live.Conflicts);
-        this.TotalPlannedMoves = live.TotalPlannedMoves;
-
-        if (!live.CanExecute)
-        {
-            this.Finish(RetainerSwapStatus.Aborted, $"实时仓库核对未通过：{live.BlockedReason}");
-            return false;
-        }
-
-        foreach (var side in new[] { a, b })
-        {
-            foreach (var item in side.InitialItems!)
-            {
-                if (!live.SkippedUniqueItemIds.Contains(item.ItemId))
-                {
-                    side.PendingSource.Add(new(item.ContainerKey, item.Page, item.Slot), item);
-                }
-            }
-        }
-
-        this.preflightComplete = true;
-        this.pendingAtVisitStart = this.current.PendingSource.Count;
-        this.AppendLog($"实时仓库核对完成：{a.Target.Name} 可搬运 {live.MovableSlotsA} 格，{b.Target.Name} 可搬运 {live.MovableSlotsB} 格。");
-        if (live.IsCommentOnlySwap)
-        {
-            this.EndVisit(now, complete: true);
-            return false;
-        }
-
-        var firstSide = RetainerSwapPlanner.ChooseInitialSide(live.MovableSlotsA, live.TotalSlotsA, live.MovableSlotsB, live.TotalSlotsB);
-        var first = firstSide == SwapSide.RetainerA ? a : b;
-        if (this.current != first)
-        {
-            this.EndVisit(now, complete: false);
-            return false;
-        }
-
-        return true;
-    }
-
-    private static SwapSlotRef? FindFirstEmptySlot(InventoryScope scope)
-    {
-        return RetainerAddonHelper.TryFindFirstEmptySlot(scope, out var slot)
-            ? new SwapSlotRef((int)slot.InventoryType, slot.Page, slot.Slot)
-            : null;
-    }
-
-    private void BeginMove(SwapStepDecision decision, DateTime now)
-    {
-        var pull = decision.Kind == SwapStepActionKind.PullToBag;
-        var expected = pull ? this.current.PendingSource[decision.Source] : this.current.BagTransit[decision.Source];
-        var srcRead = TryReadSlot(decision.Source, out var src);
-        var dstRead = TryReadSlot(decision.Destination, out var dst);
-        var srcMatches = srcRead && src.Matches(expected);
-        var dstEmpty = dstRead && dst.IsEmpty;
-        var inFinalized = !pull && this.current.FinalizedSlots.Contains(decision.Destination);
-        if (!srcMatches || !dstEmpty || inFinalized)
-        {
-            this.log.Debug($"[StockMate] 整仓对换移动前核验失败：pull={pull}，"
-                + $"源第 {decision.Source.Page} 页第 {decision.Source.Slot + 1} 格，srcRead={srcRead}，srcMatches={srcMatches}，"
-                + $"预期物品={expected.ItemId}×{expected.Quantity}（HQ={expected.IsHq}），实际物品={src.ItemId}×{src.Quantity}（HQ={src.IsHq}）；"
-                + $"目标第 {decision.Destination.Page} 页第 {decision.Destination.Slot + 1} 格，dstRead={dstRead}，dstEmpty={dstEmpty}，"
-                + $"目标物品={dst.ItemId}×{dst.Quantity}，inFinalized={inFinalized}。");
-            this.Finish(RetainerSwapStatus.Aborted, "检测到源槽位或目标槽位发生变化，已安全中止雇员整仓对换。");
-            return;
-        }
-
-        var retainer = this.current.Target.Name;
-        var direction = pull ? $"{retainer} → 玩家背包" : $"玩家背包 → {retainer}";
-        var description = $"{direction}：{expected.ItemName}×{expected.Quantity}（第 {decision.Source.Page} 页 → 第 {decision.Destination.Page} 页）";
-        if (!RetainerAddonHelper.TryMoveLiveSlot(
-                (InventoryType)decision.Source.ContainerKey, decision.Source.Slot,
-                (InventoryType)decision.Destination.ContainerKey, decision.Destination.Slot, out var returnCode))
-        {
-            this.Finish(RetainerSwapStatus.Aborted, $"无法发起移动：{description}。");
-            return;
-        }
-
-        var pendingNow = RetainerAddonHelper.HasPendingInventoryOperations();
-        this.log.Debug($"[StockMate] 整仓对换发起移动：{description}，rc={returnCode}，pending={pendingNow}。");
-        if (returnCode != 0 && !pendingNow)
-        {
-            this.log.Debug($"[StockMate] 整仓对换移动返回非零结果码 {returnCode}，暂未检测到待处理操作，将继续核验槽位。");
-        }
-
-        this.activeMove = new(decision, expected, description, returnCode) { PendingObserved = pendingNow };
-        this.lastActionAtUtc = now;
-        this.EnterState(ExecState.RetainerWaitMoveVerified, now, $"正在核验：{description}");
-    }
-
-    private readonly record struct LiveSlotContents(uint ItemId, bool IsHq, int Quantity)
-    {
-        public bool IsEmpty => this.ItemId == 0 || this.Quantity == 0;
-
-        public bool Matches(SwapItemSnapshot item)
-        {
-            return this.ItemId == item.ItemId && this.IsHq == item.IsHq && this.Quantity == item.Quantity;
-        }
-    }
-
-    private static bool TryReadSlot(SwapSlotRef slot, out LiveSlotContents contents)
-    {
-        var read = RetainerAddonHelper.TryReadLiveSlot((InventoryType)slot.ContainerKey, slot.Slot,
-            out var itemId, out var isHq, out var quantity, out _);
-        contents = new(itemId, isHq, quantity);
-        return read;
-    }
-
-    private void TickVerifyMove(DateTime now)
-    {
-        var move = this.activeMove!;
-        var elapsed = now - this.stateEnteredAtUtc;
-        var hasPending = RetainerAddonHelper.HasPendingInventoryOperations();
-        if (hasPending)
-        {
-            move.PendingObserved = true;
-            if (elapsed.TotalSeconds < MoveVerifyTimeoutSeconds)
-            {
-                return;
-            }
-
-            this.log.Debug($"[StockMate] 整仓对换核验超时，库存操作仍在等待处理：{move.Description}，rc={move.ReturnCode}。");
-        }
-        else if (!move.PendingObserved && elapsed.TotalSeconds < NoPendingSettleSeconds)
-        {
-            return;
-        }
-
-        var src = default(LiveSlotContents);
-        var dst = default(LiveSlotContents);
-        var read = !hasPending && this.IsCurrentInventoryReady() && TryReadSlot(move.Step.Source, out src)
-            && TryReadSlot(move.Step.Destination, out dst);
-        if (read && src.IsEmpty && dst.Matches(move.Item))
-        {
-            if (move.IsPull)
-            {
-                this.current.PendingSource.Remove(move.Step.Source);
-                this.Other.BagTransit.Add(move.Step.Destination, move.Item);
-            }
-            else
-            {
-                this.current.BagTransit.Remove(move.Step.Source);
-                this.current.FinalizedSlots.Add(move.Step.Destination);
-            }
-
-            this.CompletedMoves++;
-            this.current.EverMutated = true;
-            this.current.KnownEmpty = RetainerAddonHelper.CountEmptySlotsInScope(InventoryScope.Retainer, out _);
-            this.log.Debug($"[StockMate] 整仓对换核验完成：{move.Description}（{elapsed.TotalMilliseconds:F0}ms，rc={move.ReturnCode}，pendingSeen={move.PendingObserved}）。");
-            this.AppendLog($"已搬运：{move.Description}");
-        }
-        else if (elapsed.TotalSeconds < MoveVerifyTimeoutSeconds)
-        {
-            return;
-        }
-        else if (move.IsPull && read && src.Matches(move.Item) && dst.IsEmpty)
-        {
-            this.current.PendingSource.Remove(move.Step.Source);
-            this.RecordSkipped($"{move.Description}，取出超时，物品仍在原雇员仓库。");
-        }
-        else
-        {
-            var unchanged = read && src.Matches(move.Item) && dst.IsEmpty;
-            this.RecordSkipped($"{move.Description}，{(unchanged ? "存入超时，物品仍在玩家背包。" : "移动结果无法核实。")}");
-            if (unchanged)
-            {
-                this.activeMove = null;
-            }
-
-            this.Finish(this.stopRequested ? RetainerSwapStatus.Stopped : RetainerSwapStatus.Aborted,
-                unchanged ? "雇员整仓对换已停止。" : "移动结果无法核实，已停止雇员整仓对换。");
-            return;
-        }
-
-        this.activeMove = null;
-        if (this.stopRequested)
-        {
-            this.Finish(RetainerSwapStatus.Stopped, "已手动停止雇员整仓对换。");
-        }
-        else
-        {
-            this.EnterState(ExecState.RetainerExecuteStep, now, $"正在对换雇员仓库：{this.current.Target.Name}");
-        }
-    }
-
-    private void EndVisit(DateTime now, bool complete)
-    {
-        this.completeAfterClose = complete;
-        var isFinalVisitForCurrent = this.preflightComplete
-            && this.current.PendingSource.Count == 0
-            && this.current.BagTransit.Count == 0
-            && this.Other.PendingSource.Count == 0;
-        if (this.autoSortRetainers && isFinalVisitForCurrent && !this.current.SortedAfterFinalMutation
-            && this.current.EverMutated && this.current.KnownEmpty < RetainerSwapPlanner.RetainerTotalSlots)
-        {
-            this.EnterState(ExecState.RetainerSorting, now, $"正在自动整理雇员仓库：{this.current.Target.Name}");
-            return;
-        }
-
-        this.EnterRefresh(now);
-    }
-
-    private void TickSorting(DateTime now)
-    {
-        if (!this.IsCurrentInventoryReady())
-        {
-            return;
-        }
-
-        if (!this.sortCommandSent)
-        {
-            if ((now - this.stateEnteredAtUtc).TotalSeconds < RetainerMutationSettleSeconds
-                || RetainerAddonHelper.HasPendingInventoryOperations()
-                || RetainerAddonHelper.IsActiveRetainerSorting())
-            {
-                return;
-            }
-
-            var sent = RetainerAddonHelper.TryExecuteNativeRetainerSort(this.gameGui, this.dataManager, out this.sortCommandSummary);
-            this.current.SortedAfterFinalMutation = true;
-            if (!sent)
-            {
-                var message = $"未能触发自动整理：{this.current.Target.Name}，已跳过并继续。";
-                this.log.Debug($"[StockMate] {message} {this.sortCommandSummary}");
-                this.AppendLog(message);
-                this.EnterRefresh(now);
-                return;
-            }
-
-            this.sortCommandSent = true;
-            this.sortSentAtUtc = now;
-            this.lastActionAtUtc = now;
-            this.SortedRetainerCount++;
-            var started = $"已触发游戏自带整理：{this.current.Target.Name}。";
-            RetainerAddonHelper.TryGetActiveRetainerSorterProgress(out var startIdx, out var startPct);
-            this.log.Debug($"[StockMate] {started} {this.sortCommandSummary}，sortIdx={startIdx}，pct={startPct}。");
-            this.AppendLog(started);
-            return;
-        }
-
-        var busy = RetainerAddonHelper.IsActiveRetainerSorting() || RetainerAddonHelper.HasPendingInventoryOperations();
-        this.sortBusyObserved |= busy;
-        var elapsed = now - this.sortSentAtUtc;
-        if ((!busy && elapsed.TotalSeconds >= RetainerSortSettleSeconds)
-            || elapsed.TotalSeconds >= RetainerSortWaitTimeoutSeconds)
-        {
-            RetainerAddonHelper.TryGetActiveRetainerSorterProgress(out var sortIdx, out var sortPct);
-            this.log.Debug($"[StockMate] 对换整理等待结束：{this.current.Target.Name}，{this.sortCommandSummary}，elapsedMs={elapsed.TotalMilliseconds:F0}，busy={busy}，busySeen={this.sortBusyObserved}，sortIdx={sortIdx}，pct={sortPct}。");
-            this.EnterRefresh(now);
-        }
-    }
-
-    private void EnterRefresh(DateTime now)
-    {
-        this.EnterState(ExecState.RetainerSettleAndRefresh, now, $"正在刷新雇员仓库缓存：{this.current.Target.Name}");
-    }
-
-    private void TickRefresh(DateTime now)
-    {
-        if ((now - this.stateEnteredAtUtc).TotalSeconds < RetainerMutationSettleSeconds
-            || !this.IsCurrentInventoryReady()
-            || RetainerAddonHelper.HasPendingInventoryOperations()
-            || !this.inventory.TryRefreshActiveRetainerAfterMutation(this.current.Target.RetainerId))
-        {
-            return;
-        }
-
-        this.current.KnownEmpty = RetainerAddonHelper.CountEmptySlotsInScope(InventoryScope.Retainer, out _);
-        this.EnterState(ExecState.ClosingRetainer, now, $"正在退出雇员仓库：{this.current.Target.Name}");
-    }
-
-    private void TickClosing(DateTime now)
-    {
-        if (!this.DriveCloseRetainerToList(now))
-        {
-            return;
-        }
-
-        if (this.state == ExecState.ClosingUnrelatedRetainer)
-        {
-            this.retainerListReadySinceUtc = now;
-            this.EnterState(ExecState.SelectingRetainer, now, $"正在选择雇员：{this.current.Target.Name}");
-            return;
-        }
-
-        this.CompletedVisits++;
-        if (this.completeAfterClose)
-        {
-            this.Complete();
-        }
-        else
-        {
-            this.current = this.Other;
-            this.retainerListReadySinceUtc = now;
-            this.EnterState(ExecState.SelectingRetainer, now, $"正在选择雇员：{this.current.Target.Name}");
-            this.movesAtVisitStart = this.CompletedMoves;
-            this.pendingAtVisitStart = this.current.PendingSource.Count;
-        }
-    }
-
-    private unsafe bool DriveCloseRetainerToList(DateTime now)
-    {
-        if (RetainerAddonHelper.IsAddonVisible(this.gameGui, RetainerAddonHelper.ContextMenuAddon))
-        {
-            if (this.CanFireAction(now))
-            {
-                RetainerAddonHelper.TryCloseAddon(this.gameGui, RetainerAddonHelper.ContextMenuAddon);
-                this.lastActionAtUtc = now;
-            }
-
-            return false;
-        }
-
-        if (RetainerAddonHelper.IsAnyRetainerInventoryOpen(this.gameGui))
-        {
-            if (this.CanFireAction(now))
-            {
-                RetainerAddonHelper.TryCloseRetainerInventory(this.gameGui);
-                this.lastActionAtUtc = now;
-            }
-
-            return false;
-        }
-
-        if (RetainerAddonHelper.TryGetReadyAddon(this.gameGui, RetainerAddonHelper.SelectStringAddon, out var menu))
-        {
-            if (!this.closePrimarySent && this.CanFireAction(now))
-            {
-                var fired = RetainerAddonHelper.TryExitRetainerSelectString(menu, useLastEntryFallback: false);
-                this.closePrimarySent = true;
-                this.lastActionAtUtc = now;
-                this.log.Debug($"[StockMate] 整仓对换退出雇员菜单：返回操作，回调返回 {fired}。");
-            }
-            else if (this.closePrimarySent && !this.closeFallbackSent
-                && (now - this.lastActionAtUtc).TotalSeconds >= CloseFallbackTriggerSeconds)
-            {
-                var fired = RetainerAddonHelper.TryExitRetainerSelectString(menu, useLastEntryFallback: true);
-                this.closeFallbackSent = true;
-                this.lastActionAtUtc = now;
-                this.log.Debug($"[StockMate] 整仓对换退出雇员菜单：末项兜底，回调返回 {fired}。");
-            }
-
-            return false;
-        }
-
-        if (RetainerAddonHelper.TryGetReadyAddon(this.gameGui, RetainerAddonHelper.TalkAddon, out var talk))
-        {
-            if (this.CanFireAction(now))
-            {
-                RetainerAddonHelper.ClickTalk(talk);
-                this.lastActionAtUtc = now;
-            }
-
-            return false;
-        }
-
-        if (!RetainerAddonHelper.TryGetReadyAddon(this.gameGui, RetainerAddonHelper.RetainerListAddon, out _))
-        {
-            this.closingListSinceUtc = default;
-            return false;
-        }
-
-        if (this.closingListSinceUtc == default)
-        {
-            this.closingListSinceUtc = now;
-        }
-
-        return this.inventory.ActiveRetainerId == 0 || (now - this.closingListSinceUtc).TotalSeconds >= 0.6d;
     }
 
     private void Complete()
@@ -1231,7 +535,7 @@ public sealed class RetainerSwapService : IDisposable
         this.CurrentStepDescription = "空闲";
         this.inventory.SuspendPassiveRetainerScan = false;
         if (status != RetainerSwapStatus.Completed && this.clientState.IsLoggedIn && this.playerState.IsLoaded
-            && this.playerState.ContentId == this.startContentId && !this.IsZoningOrInCombat() && this.IsCurrentInventoryReady()
+            && this.playerState.ContentId == this.startContentId && !AutomationGuards.IsZoningOrInCombat(this.condition) && this.IsCurrentInventoryReady()
             && !RetainerAddonHelper.HasPendingInventoryOperations())
         {
             this.inventory.TryRefreshActiveRetainerAfterMutation(this.current.Target.RetainerId);
@@ -1240,7 +544,7 @@ public sealed class RetainerSwapService : IDisposable
         this.inventory.RequestImmediateRefresh();
         this.inventory.FlushSaveNow();
 
-        summary += $"已核验 {this.CompletedMoves} 次移动，访问雇员仓库 {this.CompletedVisits} 次，记录 {this.skippedDetails.Count} 条跳过详情。";
+        summary += $"已核验 {this.CompletedMoves} 次移动，访问雇员仓库 {this.CompletedVisits} 次，记录 {this.taskLog.SkippedDetails.Count} 条跳过详情。";
         if (transitCount > 0 || unverified is not null)
         {
             summary += unverified is null
@@ -1264,37 +568,19 @@ public sealed class RetainerSwapService : IDisposable
         }
     }
 
-    private void RecordSkipped(string detail)
-    {
-        this.skippedDetails.Add(detail);
-        this.AppendLog($"已跳过：{detail}");
-    }
+    private void RecordSkipped(string detail) => this.taskLog.RecordSkipped(detail);
 
-    private void AppendLog(string message)
-    {
-        this.recentLogs.Add(message);
-        if (this.recentLogs.Count > MaxRecentLogs)
-        {
-            this.recentLogs.RemoveAt(0);
-        }
-    }
+    private void AppendLog(string message) => this.taskLog.AppendLog(message);
 
     private void EnterState(ExecState next, DateTime now, string description)
     {
         this.log.Debug($"[StockMate] 整仓对换状态：{this.state} → {next}（{description}）。");
         this.state = next;
         this.stateEnteredAtUtc = now;
-        this.selectRetainerSent = false;
         this.sortCommandSent = false;
         this.sortBusyObserved = false;
         this.sortSentAtUtc = default;
         this.sortCommandSummary = string.Empty;
-        this.openInventorySent = false;
-        this.closePrimarySent = false;
-        this.closeFallbackSent = false;
-        this.closingListSinceUtc = default;
         this.CurrentStepDescription = description;
     }
-
-    private bool CanFireAction(DateTime now) => (now - this.lastActionAtUtc).TotalSeconds >= ActionThrottleSeconds;
 }
