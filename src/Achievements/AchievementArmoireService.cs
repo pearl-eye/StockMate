@@ -560,41 +560,19 @@ public sealed class AchievementArmoireService
         var achievementLoaded = this.inventory.IsLoggedIn && achievement != null && achievement->IsLoaded();
 
         var uiState = CsUIState.Instance();
-        var cabinetLive = this.inventory.IsLoggedIn && uiState != null && uiState->Cabinet.IsCabinetLoaded();
-
-        var mirage = MirageManager.Instance();
-        var dresserLive = this.inventory.IsLoggedIn && mirage != null && mirage->PrismBoxLoaded;
-
-        // 若实时内存里收藏柜或投影台刚加载好，顺带触发一次持久化缓存更新。
-        if (cabinetLive || dresserLive)
-        {
-            this.inventory.TrySyncArmoireAndGlamourDresser(nowUtc);
-        }
+        var (cabinetLive, cabinetSynced, dresserItemIds) = this.inventory.ReadAndSyncWardrobe(nowUtc);
+        var dresserLive = dresserItemIds is not null;
 
         var cabinetCachedAtUtc = snapshot?.ArmoireScannedAtUtc ?? default;
         var hasCabinetData = cabinetLive || cabinetCachedAtUtc != default;
         HashSet<uint>? cachedCabinetRows = null;
-        if (!cabinetLive && snapshot is not null && cabinetCachedAtUtc != default)
+        if ((!cabinetLive || cabinetSynced) && snapshot is not null && cabinetCachedAtUtc != default)
         {
             cachedCabinetRows = [.. snapshot.ArmoireCabinetRowIds];
         }
 
         var dresserCachedAtUtc = snapshot?.GlamourDresserScannedAtUtc ?? default;
-        HashSet<uint>? dresserItemIds = null;
-        if (dresserLive)
-        {
-            dresserItemIds = [];
-            var prismBoxItemIds = mirage->PrismBoxItemIds;
-            for (var i = 0; i < prismBoxItemIds.Length; i++)
-            {
-                var baseId = AchievementArmoireEvaluator.NormalizePrismBoxItemId(prismBoxItemIds[i]);
-                if (baseId != 0)
-                {
-                    dresserItemIds.Add(baseId);
-                }
-            }
-        }
-        else if (snapshot is not null && dresserCachedAtUtc != default)
+        if (!dresserLive && snapshot is not null && dresserCachedAtUtc != default)
         {
             dresserItemIds = [.. snapshot.GlamourDresserItemIds];
         }
@@ -704,9 +682,8 @@ public sealed class AchievementArmoireService
             var inArmoire = false;
             if (entry.CanStoreInArmoire && hasCabinetData)
             {
-                inArmoire = cabinetLive
-                    ? uiState->Cabinet.IsItemInCabinet(entry.CabinetRowId)
-                    : cachedCabinetRows is not null && cachedCabinetRows.Contains(entry.CabinetRowId);
+                inArmoire = cachedCabinetRows?.Contains(entry.CabinetRowId)
+                    ?? (cabinetLive && uiState != null && uiState->Cabinet.IsItemInCabinet(entry.CabinetRowId));
             }
 
             var unlockStatus = ItemUnlockStatus.NotApplicable;
@@ -797,9 +774,8 @@ public sealed class AchievementArmoireService
 
     private static string FormatContainerLocation(ContainerSnapshot container) => container.Scope switch
     {
-        InventoryScope.PlayerBag => $"背包第{container.Page}页",
-        InventoryScope.SaddleBag => $"陆行鸟包第{container.Page}页",
-        InventoryScope.PremiumSaddleBag => $"高级陆行鸟包第{container.Page}页",
+        InventoryScope.PlayerBag or InventoryScope.SaddleBag or InventoryScope.PremiumSaddleBag =>
+            $"{InventoryKeys.GetScopeTitle(container.Scope)}第{container.Page}页",
         InventoryScope.Retainer => string.IsNullOrWhiteSpace(container.RetainerName)
             ? "雇员仓库"
             : $"雇员「{container.RetainerName}」",

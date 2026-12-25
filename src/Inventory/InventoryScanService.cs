@@ -10,8 +10,6 @@ using FFXIVClientStructs.FFXIV.Client.Game;
 using FFXIVClientStructs.FFXIV.Client.UI.Misc;
 using Lumina.Excel;
 using Lumina.Excel.Sheets;
-using CsUIState = FFXIVClientStructs.FFXIV.Client.Game.UI.UIState;
-using ExcelCabinet = Lumina.Excel.Sheets.Cabinet;
 
 namespace StockMate.Inventory;
 
@@ -19,7 +17,7 @@ namespace StockMate.Inventory;
 /// 读取玩家背包、陆行鸟包与雇员仓库，按角色缓存并异步落盘。
 /// 所有游戏状态读取都在 Framework 线程（主线程）执行。
 /// </summary>
-public sealed class InventoryScanService : IDisposable
+public sealed partial class InventoryScanService : IDisposable
 {
     private const double InventoryDebounceSeconds = 0.3d;
     private const double InventoryRetrySeconds = 0.5d;
@@ -256,28 +254,9 @@ public sealed class InventoryScanService : IDisposable
     public unsafe IReadOnlyList<RetainerScanInfo> GetRetainers()
     {
         var result = new List<RetainerScanInfo>();
-        var retainerManager = RetainerManager.Instance();
-        if (retainerManager is null || !retainerManager->IsReady)
+        foreach (var retainer in EnumerateRetainers())
         {
-            return result;
-        }
-
-        var count = retainerManager->GetRetainerCount();
-        for (uint i = 0; i < count; i++)
-        {
-            var retainer = retainerManager->GetRetainerBySortedIndex(i);
-            if (retainer is null || retainer->RetainerId == 0)
-            {
-                continue;
-            }
-
-            var key = InventoryKeys.AnonymizeId(retainer->RetainerId);
-            var name = retainer->NameString;
-            if (string.IsNullOrWhiteSpace(name))
-            {
-                name = $"雇员 {key[..4]}";
-            }
-
+            var key = retainer.RetainerKey;
             var containers = this.currentSnapshot?.Containers
                 .Where(container => container.Scope == InventoryScope.Retainer
                     && string.Equals(container.RetainerKey, key, StringComparison.Ordinal))
@@ -289,15 +268,15 @@ public sealed class InventoryScanService : IDisposable
             var scannedThisSession = lastScanned.HasValue && lastScanned.Value >= this.SessionStartedAtUtc;
 
             result.Add(new RetainerScanInfo(
-                (int)i,
+                retainer.SortOrder,
                 key,
-                name,
-                retainer->Available,
+                retainer.Name,
+                retainer.IsAvailable,
                 string.Equals(this.ActiveRetainerKey, key, StringComparison.Ordinal),
                 scannedThisSession,
                 lastScanned,
                 cachedItemCount,
-                ReadRetainerComment(retainer->RetainerId)));
+                ReadRetainerComment(retainer.RetainerId)));
         }
 
         return result;
@@ -319,7 +298,11 @@ public sealed class InventoryScanService : IDisposable
     /// <summary>
     /// 返回按游戏内排序的可用雇员列表，供自动扫描状态机在内存中使用（原始 RetainerId 不落盘、不写日志）。
     /// </summary>
-    internal unsafe IReadOnlyList<AutoScanRetainerTarget> GetRetainerTargetsForAutoScan()
+    internal unsafe IReadOnlyList<AutoScanRetainerTarget> GetRetainerTargetsForAutoScan() => EnumerateRetainers();
+
+    private static string UnnamedRetainer(string key) => $"雇员 {key[..Math.Min(4, key.Length)]}";
+
+    internal static unsafe IReadOnlyList<AutoScanRetainerTarget> EnumerateRetainers()
     {
         var result = new List<AutoScanRetainerTarget>();
         var retainerManager = RetainerManager.Instance();
@@ -341,7 +324,7 @@ public sealed class InventoryScanService : IDisposable
             var name = retainer->NameString;
             if (string.IsNullOrWhiteSpace(name))
             {
-                name = $"雇员 {key[..4]}";
+                name = UnnamedRetainer(key);
             }
 
             result.Add(new AutoScanRetainerTarget(
@@ -354,128 +337,6 @@ public sealed class InventoryScanService : IDisposable
         }
 
         return result;
-    }
-
-    /// <summary>
-    /// 供自动扫描状态机在目标雇员界面稳定后，定点采集该雇员的 7 页仓库快照。
-    /// </summary>
-    internal bool TryCaptureActiveRetainerForAutoScan(
-        ulong expectedRetainerId,
-        int expectedItemCount,
-        bool allowFallbackWithoutLoadedFlag,
-        out int capturedStacks,
-        out bool usedFallback)
-    {
-        return this.TryCaptureActiveRetainerCore(
-            expectedRetainerId,
-            expectedItemCount,
-            allowFallbackWithoutLoadedFlag,
-            allowEmptyOverwrite: false,
-            out capturedStacks,
-            out usedFallback);
-    }
-
-    /// <summary>
-    /// 在完成卖店或丢弃等变更后刷新当前雇员的 7 页仓库缓存（允许合法变为空仓库）。
-    /// </summary>
-    internal bool TryRefreshActiveRetainerAfterMutation(ulong expectedRetainerId)
-    {
-        return this.TryCaptureActiveRetainerCore(
-            expectedRetainerId,
-            expectedItemCount: 0,
-            allowFallbackWithoutLoadedFlag: true,
-            allowEmptyOverwrite: true,
-            out _,
-            out _);
-    }
-
-    private bool TryCaptureActiveRetainerCore(
-        ulong expectedRetainerId,
-        int expectedItemCount,
-        bool allowFallbackWithoutLoadedFlag,
-        bool allowEmptyOverwrite,
-        out int capturedStacks,
-        out bool usedFallback)
-    {
-        capturedStacks = 0;
-        usedFallback = false;
-
-        if (this.currentSnapshot is null || expectedRetainerId == 0)
-        {
-            return false;
-        }
-
-        var currentRetainerId = GetActiveRetainerId();
-        if (currentRetainerId != expectedRetainerId)
-        {
-            return false;
-        }
-
-        var allPagesLoaded = AreRetainerPagesLoaded();
-        if (!allPagesLoaded && (!allowFallbackWithoutLoadedFlag || !AreRetainerPagesAvailable()))
-        {
-            return false;
-        }
-
-        var now = DateTime.UtcNow;
-        var retainerKey = InventoryKeys.AnonymizeId(currentRetainerId);
-        var (retainerName, retainerOrder) = ResolveRetainerDetails(currentRetainerId, retainerKey);
-
-        this.activeRetainerId = currentRetainerId;
-        this.ActiveRetainerName = retainerName;
-
-        var pageItems = new List<ItemStackSnapshot>?[RetainerPageTypes.Length];
-        var totalStacks = 0;
-        for (var page = 0; page < RetainerPageTypes.Length; page++)
-        {
-            if (!this.TryReadContainer(RetainerPageTypes[page], out var items, requireLoadedFlag: allPagesLoaded))
-            {
-                return false;
-            }
-
-            pageItems[page] = items;
-            totalStacks += items.Count;
-        }
-
-        // 游戏元数据表明该雇员仓库非空但本次读出 0 格，继续等待数据完全同步，防止误覆盖为空快照。
-        if (!allowEmptyOverwrite && expectedItemCount > 0 && totalStacks == 0)
-        {
-            return false;
-        }
-
-        if (!allowEmptyOverwrite && !allPagesLoaded)
-        {
-            var hadItems = this.currentSnapshot.Containers.Any(
-                container => container.Scope == InventoryScope.Retainer
-                    && string.Equals(container.RetainerKey, retainerKey, StringComparison.Ordinal)
-                    && container.Items.Count > 0);
-            if (hadItems && totalStacks == 0)
-            {
-                return false;
-            }
-        }
-
-        for (var page = 0; page < RetainerPageTypes.Length; page++)
-        {
-            this.UpsertContainer(
-                InventoryKeys.RetainerPage(retainerKey, page + 1),
-                InventoryScope.Retainer,
-                page + 1,
-                retainerKey,
-                retainerName,
-                retainerOrder,
-                pageItems[page]!,
-                now);
-        }
-
-        this.CaptureActiveRetainerEquipped(retainerKey, retainerName, now, requireLoadedFlag: allPagesLoaded);
-
-        this.lastScannedRetainerId = currentRetainerId;
-        this.retainerRefreshRequested = false;
-        this.MarkDirty(now);
-        capturedStacks = totalStacks;
-        usedFallback = !allPagesLoaded;
-        return true;
     }
 
     public void FlushSaveNow()
@@ -503,94 +364,12 @@ public sealed class InventoryScanService : IDisposable
         this.TrySyncArmoireAndGlamourDresser(DateTime.UtcNow, forceTimestampUpdate: true);
     }
 
-    /// <summary>
-    /// 若当前内存中收藏柜（爱藏品柜）或投影台已加载，将其内容同步并持久化到当前角色快照中。
-    /// </summary>
-    public unsafe void TrySyncArmoireAndGlamourDresser(DateTime nowUtc, bool forceTimestampUpdate = false)
-    {
-        var snapshot = this.currentSnapshot;
-        if (snapshot is null || !this.IsLoggedIn)
-        {
-            return;
-        }
-
-        var uiState = CsUIState.Instance();
-        if (uiState is not null && uiState->Cabinet.IsCabinetLoaded())
-        {
-            var cabinetRowIds = this.EnsureCabinetRowIds();
-            if (cabinetRowIds.Length > 0)
-            {
-                var unlocked = new List<uint>();
-                for (var i = 0; i < cabinetRowIds.Length; i++)
-                {
-                    var rowId = cabinetRowIds[i];
-                    if (uiState->Cabinet.IsItemInCabinet(rowId))
-                    {
-                        unlocked.Add(rowId);
-                    }
-                }
-
-                var changed = snapshot.ArmoireScannedAtUtc == default
-                    || !snapshot.ArmoireCabinetRowIds.SequenceEqual(unlocked);
-                var timestampStale = forceTimestampUpdate
-                    || (nowUtc - snapshot.ArmoireScannedAtUtc).TotalSeconds >= WardrobeTimestampRefreshSeconds;
-                if (changed || timestampStale)
-                {
-                    snapshot.ArmoireCabinetRowIds = unlocked;
-                    snapshot.ArmoireScannedAtUtc = nowUtc;
-                    snapshot.UpdatedAtUtc = nowUtc;
-                    this.MarkDirty(nowUtc);
-                }
-            }
-        }
-
-        var mirage = MirageManager.Instance();
-        if (mirage is not null && mirage->PrismBoxLoaded)
-        {
-            var uniqueItems = new HashSet<uint>();
-            var prismBoxItemIds = mirage->PrismBoxItemIds;
-            for (var i = 0; i < prismBoxItemIds.Length; i++)
-            {
-                var rawId = prismBoxItemIds[i];
-                if (rawId == 0)
-                {
-                    continue;
-                }
-
-                var baseId = rawId >= 1_000_000u ? rawId % 1_000_000u : rawId;
-                if (baseId != 0)
-                {
-                    uniqueItems.Add(baseId);
-                }
-            }
-
-            var sortedItems = uniqueItems.ToList();
-            sortedItems.Sort();
-
-            var changed = snapshot.GlamourDresserScannedAtUtc == default
-                || !snapshot.GlamourDresserItemIds.SequenceEqual(sortedItems);
-            var timestampStale = forceTimestampUpdate
-                || (nowUtc - snapshot.GlamourDresserScannedAtUtc).TotalSeconds >= WardrobeTimestampRefreshSeconds;
-            if (changed || timestampStale)
-            {
-                snapshot.GlamourDresserItemIds = sortedItems;
-                snapshot.GlamourDresserScannedAtUtc = nowUtc;
-                snapshot.UpdatedAtUtc = nowUtc;
-                this.MarkDirty(nowUtc);
-            }
-        }
-    }
-
     public void Dispose()
     {
         this.framework.Update -= this.OnFrameworkUpdate;
         this.gameInventory.InventoryChanged -= this.OnInventoryChanged;
 
-        if (this.dirty)
-        {
-            this.dirty = false;
-            this.store.SaveNow(this.cache);
-        }
+        this.FlushSaveNow();
     }
 
     private void OnInventoryChanged(IReadOnlyCollection<InventoryEventArgs> events)
@@ -681,10 +460,9 @@ public sealed class InventoryScanService : IDisposable
 
     private void SwitchCharacter(string characterKey, string characterName, DateTime now)
     {
-        if (this.activeCharacterKey is not null && this.dirty)
+        if (this.activeCharacterKey is not null)
         {
-            this.dirty = false;
-            this.store.SaveNow(this.cache);
+            this.FlushSaveNow();
         }
 
         this.activeCharacterKey = characterKey;
@@ -717,11 +495,7 @@ public sealed class InventoryScanService : IDisposable
 
     private void LeaveCharacter()
     {
-        if (this.dirty)
-        {
-            this.dirty = false;
-            this.store.SaveNow(this.cache);
-        }
+        this.FlushSaveNow();
 
         this.activeCharacterKey = null;
         this.currentSnapshot = null;
@@ -733,333 +507,6 @@ public sealed class InventoryScanService : IDisposable
         this.forceInventoryRefresh = false;
         this.inventoryRefreshRequested = false;
         this.retainerRefreshRequested = false;
-    }
-
-    private bool RefreshPlayerContainers(DateTime now)
-    {
-        if (this.currentSnapshot is null)
-        {
-            return false;
-        }
-
-        var playerBagsComplete = true;
-        for (var page = 1; page <= PlayerBagTypes.Length; page++)
-        {
-            var read = this.TryUpdateContainer(
-                PlayerBagTypes[page - 1],
-                InventoryKeys.PlayerBag(page),
-                InventoryScope.PlayerBag,
-                page,
-                null,
-                null,
-                now);
-            playerBagsComplete &= read;
-        }
-
-        for (var page = 1; page <= SaddleBagTypes.Length; page++)
-        {
-            this.TryUpdateContainer(
-                SaddleBagTypes[page - 1],
-                InventoryKeys.SaddleBag(false, page),
-                InventoryScope.SaddleBag,
-                page,
-                null,
-                null,
-                now);
-        }
-
-        for (var page = 1; page <= PremiumSaddleBagTypes.Length; page++)
-        {
-            this.TryUpdateContainer(
-                PremiumSaddleBagTypes[page - 1],
-                InventoryKeys.SaddleBag(true, page),
-                InventoryScope.PremiumSaddleBag,
-                page,
-                null,
-                null,
-                now);
-        }
-
-        return playerBagsComplete;
-    }
-
-    private void CheckRetainer(DateTime now)
-    {
-        var currentRetainerId = GetActiveRetainerId();
-        if (currentRetainerId == 0)
-        {
-            this.activeRetainerId = 0;
-            this.lastScannedRetainerId = 0;
-            this.activeRetainerDetectedAtUtc = default;
-            this.ActiveRetainerName = null;
-            this.retainerRefreshRequested = false;
-            return;
-        }
-
-        if (this.currentSnapshot is null)
-        {
-            return;
-        }
-
-        if (this.activeRetainerId != currentRetainerId)
-        {
-            this.activeRetainerDetectedAtUtc = now;
-        }
-
-        this.activeRetainerId = currentRetainerId;
-        var retainerKey = InventoryKeys.AnonymizeId(currentRetainerId);
-        var (retainerName, retainerOrder) = ResolveRetainerDetails(currentRetainerId, retainerKey);
-        this.ActiveRetainerName = retainerName;
-
-        var needsScan = this.lastScannedRetainerId != currentRetainerId || this.retainerRefreshRequested;
-        if (!needsScan)
-        {
-            return;
-        }
-
-        var allPagesLoaded = AreRetainerPagesLoaded();
-        var retainerSettled = (now - this.activeRetainerDetectedAtUtc).TotalSeconds >= RetainerFallbackGraceSeconds;
-        var fallbackReady = !allPagesLoaded && retainerSettled && AreRetainerPagesAvailable();
-        if (!allPagesLoaded && !fallbackReady)
-        {
-            return;
-        }
-
-        if (this.RefreshRetainerContainers(retainerKey, retainerName, retainerOrder, now, requireLoadedFlag: allPagesLoaded))
-        {
-            this.lastScannedRetainerId = currentRetainerId;
-            this.retainerRefreshRequested = false;
-            this.log.Debug($"[StockMate] 已刷新雇员仓库：{retainerName}");
-        }
-    }
-
-    private bool RefreshRetainerContainers(
-        string retainerKey,
-        string retainerName,
-        int? retainerOrder,
-        DateTime now,
-        bool requireLoadedFlag)
-    {
-        if (this.currentSnapshot is null)
-        {
-            return false;
-        }
-
-        // 先整批读取，任意一页未就绪都不写入，避免出现半套快照。
-        var pageItems = new List<ItemStackSnapshot>?[RetainerPageTypes.Length];
-        for (var page = 0; page < RetainerPageTypes.Length; page++)
-        {
-            if (!this.TryReadContainer(RetainerPageTypes[page], out var items, requireLoadedFlag))
-            {
-                return false;
-            }
-
-            pageItems[page] = items;
-        }
-
-        if (!requireLoadedFlag)
-        {
-            // IsLoaded 尚未置位时使用兜底读取；若旧快照有物品但兜底读到全空，先保留旧快照，避免把未初始化数据写进缓存。
-            var hadItems = this.currentSnapshot.Containers.Any(
-                container => container.Scope == InventoryScope.Retainer
-                    && string.Equals(container.RetainerKey, retainerKey, StringComparison.Ordinal)
-                    && container.Items.Count > 0);
-            if (hadItems && pageItems.All(static items => items is null || items.Count == 0))
-            {
-                return false;
-            }
-        }
-
-        for (var page = 0; page < RetainerPageTypes.Length; page++)
-        {
-            this.UpsertContainer(
-                InventoryKeys.RetainerPage(retainerKey, page + 1),
-                InventoryScope.Retainer,
-                page + 1,
-                retainerKey,
-                retainerName,
-                retainerOrder,
-                pageItems[page]!,
-                now);
-        }
-
-        this.CaptureActiveRetainerEquipped(retainerKey, retainerName, now, requireLoadedFlag);
-
-        this.MarkDirty(now);
-        return true;
-    }
-
-    private void CaptureActiveRetainerEquipped(
-        string retainerKey,
-        string retainerName,
-        DateTime now,
-        bool requireLoadedFlag)
-    {
-        if (this.currentSnapshot is null)
-        {
-            return;
-        }
-
-        var readable = requireLoadedFlag
-            ? IsContainerLoaded(GameInventoryType.RetainerEquippedItems)
-            : IsContainerAvailable(GameInventoryType.RetainerEquippedItems);
-        if (!readable)
-        {
-            return;
-        }
-
-        var uniqueIds = new HashSet<uint>();
-        var items = this.gameInventory.GetInventoryItems(GameInventoryType.RetainerEquippedItems);
-        foreach (var item in items)
-        {
-            if (item.IsEmpty || item.Quantity <= 0)
-            {
-                continue;
-            }
-
-            var baseItemId = item.BaseItemId;
-            if (baseItemId != 0)
-            {
-                uniqueIds.Add(baseItemId);
-            }
-        }
-
-        var sortedIds = uniqueIds.ToList();
-        sortedIds.Sort();
-
-        this.currentSnapshot.RetainerEquippedByKey[retainerKey] = new RetainerEquippedSnapshot
-        {
-            RetainerName = retainerName,
-            ScannedAtUtc = now,
-            ItemIds = sortedIds,
-        };
-    }
-
-    private bool TryUpdateContainer(
-        GameInventoryType type,
-        string containerKey,
-        InventoryScope scope,
-        int page,
-        string? retainerKey,
-        string? retainerName,
-        DateTime now)
-    {
-        if (this.currentSnapshot is null || !this.TryReadContainer(type, out var items))
-        {
-            return false;
-        }
-
-        this.UpsertContainer(containerKey, scope, page, retainerKey, retainerName, null, items, now);
-        this.MarkDirty(now);
-        return true;
-    }
-
-    private void UpsertContainer(
-        string containerKey,
-        InventoryScope scope,
-        int page,
-        string? retainerKey,
-        string? retainerName,
-        int? retainerOrder,
-        List<ItemStackSnapshot> items,
-        DateTime now)
-    {
-        if (this.currentSnapshot is null)
-        {
-            return;
-        }
-
-        var container = this.currentSnapshot.Containers.FirstOrDefault(
-            existing => string.Equals(existing.ContainerKey, containerKey, StringComparison.Ordinal));
-        if (container is null)
-        {
-            container = new ContainerSnapshot { ContainerKey = containerKey };
-            this.currentSnapshot.Containers.Add(container);
-        }
-
-        container.Scope = scope;
-        container.Page = page;
-        container.RetainerKey = retainerKey;
-        container.RetainerName = retainerName;
-        if (retainerOrder.HasValue)
-        {
-            container.RetainerOrder = retainerOrder.Value;
-        }
-
-        container.LastScannedAtUtc = now;
-        container.Items = items;
-        this.currentSnapshot.UpdatedAtUtc = now;
-    }
-
-    private bool TryReadContainer(GameInventoryType type, out List<ItemStackSnapshot> items, bool requireLoadedFlag = true)
-    {
-        items = [];
-        var readable = requireLoadedFlag ? IsContainerLoaded(type) : IsContainerAvailable(type);
-        if (!readable)
-        {
-            return false;
-        }
-
-        var inventoryItems = this.gameInventory.GetInventoryItems(type);
-        foreach (var item in inventoryItems)
-        {
-            if (item.IsEmpty || item.Quantity <= 0)
-            {
-                continue;
-            }
-
-            var baseItemId = item.BaseItemId;
-            if (baseItemId == 0)
-            {
-                continue;
-            }
-
-            items.Add(new ItemStackSnapshot
-            {
-                ItemId = baseItemId,
-                ItemName = this.ResolveItemName(baseItemId),
-                Quantity = item.Quantity,
-                IsHq = item.IsHq,
-                Slot = unchecked((int)item.InventorySlot),
-            });
-        }
-
-        return true;
-    }
-
-    private uint[] EnsureCabinetRowIds()
-    {
-        if (this.allCabinetRowIds is not null)
-        {
-            return this.allCabinetRowIds;
-        }
-
-        try
-        {
-            var sheet = this.dataManager.GetExcelSheet<ExcelCabinet>();
-            if (sheet is null)
-            {
-                return [];
-            }
-
-            var list = new List<uint>();
-            foreach (var row in sheet)
-            {
-                if (row.RowId != 0 && row.Item.RowId != 0)
-                {
-                    list.Add(row.RowId);
-                }
-            }
-
-            list.Sort();
-            this.allCabinetRowIds = list.ToArray();
-            return this.allCabinetRowIds;
-        }
-        catch (Exception ex)
-        {
-            this.log.Debug(ex, "[StockMate] 读取 Cabinet 表行号失败。");
-            return [];
-        }
     }
 
     private string ResolveItemName(uint itemId) => this.GetItemMetadata(itemId).Name;
@@ -1092,84 +539,5 @@ public sealed class InventoryScanService : IDisposable
         {
             this.log.Error(ex, "[StockMate] 异步保存库存缓存失败。");
         }
-    }
-
-    private static unsafe bool IsContainerLoaded(GameInventoryType type)
-    {
-        var inventoryManager = InventoryManager.Instance();
-        if (inventoryManager is null)
-        {
-            return false;
-        }
-
-        var container = inventoryManager->GetInventoryContainer((InventoryType)type);
-        return container is not null && container->IsLoaded;
-    }
-
-    private static unsafe bool AreRetainerPagesLoaded()
-    {
-        for (var i = 0; i < RetainerPageTypes.Length; i++)
-        {
-            if (!IsContainerLoaded(RetainerPageTypes[i]))
-            {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
-    private static unsafe bool IsContainerAvailable(GameInventoryType type)
-    {
-        var inventoryManager = InventoryManager.Instance();
-        if (inventoryManager is null)
-        {
-            return false;
-        }
-
-        var container = inventoryManager->GetInventoryContainer((InventoryType)type);
-        return container is not null && container->Items is not null && container->Size > 0;
-    }
-
-    private static unsafe bool AreRetainerPagesAvailable()
-    {
-        for (var i = 0; i < RetainerPageTypes.Length; i++)
-        {
-            if (!IsContainerAvailable(RetainerPageTypes[i]))
-            {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
-    private static unsafe ulong GetActiveRetainerId()
-    {
-        var itemOrderModule = ItemOrderModule.Instance();
-        return itemOrderModule is not null ? itemOrderModule->ActiveRetainerId : 0UL;
-    }
-
-    private static unsafe (string Name, int? SortOrder) ResolveRetainerDetails(ulong retainerId, string retainerKey)
-    {
-        var retainerManager = RetainerManager.Instance();
-        if (retainerManager is not null && retainerManager->IsReady)
-        {
-            var count = retainerManager->GetRetainerCount();
-            for (uint i = 0; i < count; i++)
-            {
-                var retainer = retainerManager->GetRetainerBySortedIndex(i);
-                if (retainer is not null && retainer->RetainerId == retainerId)
-                {
-                    var name = retainer->NameString;
-                    var resolvedName = string.IsNullOrWhiteSpace(name)
-                        ? $"未命名({retainerKey[..Math.Min(4, retainerKey.Length)]})"
-                        : name;
-                    return (resolvedName, (int)i);
-                }
-            }
-        }
-
-        return ($"未命名({retainerKey[..Math.Min(4, retainerKey.Length)]})", null);
     }
 }
