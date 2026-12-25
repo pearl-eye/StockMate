@@ -14,15 +14,15 @@ namespace StockMate.Windows;
 
 internal static class UiFormat
 {
-    public static readonly Vector4 ColorAccent = new(0.45f, 0.78f, 1.00f, 1.00f);
-    public static readonly Vector4 ColorGold = new(0.89f, 0.76f, 0.49f, 1.00f);
-    public static readonly Vector4 ColorGoldMuted = new(0.72f, 0.61f, 0.40f, 0.88f);
-    public static readonly Vector4 ColorTextSoft = new(0.88f, 0.86f, 0.82f, 1.00f);
-    public static readonly Vector4 ColorSuccess = new(0.42f, 0.86f, 0.52f, 1.00f);
-    public static readonly Vector4 ColorWarning = new(1.00f, 0.80f, 0.32f, 1.00f);
-    public static readonly Vector4 ColorDanger = new(1.00f, 0.42f, 0.42f, 1.00f);
-    public static readonly Vector4 ColorMuted = new(0.66f, 0.68f, 0.72f, 1.00f);
-    public static readonly Vector4 ColorHq = new(0.98f, 0.84f, 0.42f, 1.00f);
+    public static Vector4 ColorAccent => UiTheme.Rgb(UiTheme.Current.Accent);
+    public static Vector4 ColorGold => UiTheme.Rgb(UiTheme.Current.Accent);
+    public static Vector4 ColorGoldMuted => UiTheme.Rgb(UiTheme.Current.Accent, 0.82f);
+    public static Vector4 ColorTextSoft => UiTheme.Rgb(UiTheme.Current.Ink, 0.94f);
+    public static Vector4 ColorSuccess => UiTheme.Rgb(UiTheme.Current.Gain);
+    public static Vector4 ColorWarning => UiTheme.Rgb(UiTheme.Current.Loss);
+    public static Vector4 ColorDanger => UiTheme.Rgb(UiTheme.Current.Danger);
+    public static Vector4 ColorMuted => UiTheme.Rgb(UiTheme.Current.Muted);
+    public static Vector4 ColorHq => UiTheme.Rgb(UiTheme.Current.Accent);
 
     public static string FormatQualityTag(bool isHq) => isHq ? "[HQ]" : "[NQ]";
 
@@ -42,6 +42,9 @@ internal static class UiFormat
 
     public static Vector4 GetTaskStatusColor(StackMergeStatus status)
         => GetTaskStatusColor(status == StackMergeStatus.Completed, status == StackMergeStatus.Stopped, status == StackMergeStatus.Aborted);
+
+    public static Vector4 GetTaskStatusColor(RecipeRestockStatus status)
+        => GetTaskStatusColor(status == RecipeRestockStatus.Completed, status == RecipeRestockStatus.Stopped, status == RecipeRestockStatus.Aborted);
 
     public static Vector4 GetTaskStatusColor(RetainerSwapStatus status)
         => GetTaskStatusColor(status == RetainerSwapStatus.Completed, status == RetainerSwapStatus.Stopped, status == RetainerSwapStatus.Aborted);
@@ -63,7 +66,7 @@ internal static class UiFormat
         ImGui.Spacing();
         ImGui.Separator();
         DrawColoredText(titleColor, $"{title}（{details.Count} 项）");
-        var height = MathF.Min(maxHeight, (details.Count * 20f) + 14f);
+        var height = MathF.Min(UiTheme.Scaled(maxHeight), details.Count * ImGui.GetTextLineHeightWithSpacing() + UiTheme.Scaled(24f));
         if (ImGui.BeginChild(childId, new Vector2(0f, height), true, ImGuiWindowFlags.None))
         {
             for (var i = 0; i < details.Count; i++)
@@ -129,28 +132,103 @@ internal static class UiFormat
         ImGui.PopStyleColor();
     }
 
-    public static void PushGoldButtonStyle()
+    public static void PushGoldButtonStyle() => PushButtonStyle(ColorGold);
+
+    public static void PushAmberButtonStyle() => PushButtonStyle(ColorWarning);
+
+    public static void PushDangerButtonStyle() => PushButtonStyle(ColorDanger);
+
+    private static void PushButtonStyle(Vector4 tint)
     {
-        ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.42f, 0.34f, 0.16f, 0.88f));
-        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, new Vector4(0.54f, 0.44f, 0.21f, 0.95f));
-        ImGui.PushStyleColor(ImGuiCol.ButtonActive, new Vector4(0.62f, 0.50f, 0.24f, 1.00f));
-        ImGui.PushStyleColor(ImGuiCol.Text, new Vector4(0.99f, 0.95f, 0.84f, 1.00f));
+        var surface = UiTheme.Rgb(UiTheme.Current.Base);
+        ImGui.PushStyleColor(ImGuiCol.Button, Vector4.Lerp(tint, surface, 0.04f));
+        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, tint);
+        ImGui.PushStyleColor(ImGuiCol.ButtonActive, Vector4.Lerp(tint, surface, 0.12f));
+        ImGui.PushStyleColor(ImGuiCol.Text, UiTheme.Rgb(UiTheme.Current.IsLight ? 0xFFFFFFu : 0x101010u));
     }
 
-    public static void PushAmberButtonStyle()
+    public static bool BeginCardPanel(string id, Vector2 size, bool border = true)
+        => ImGui.BeginChild(id, size, border, ImGuiWindowFlags.None);
+
+    public static void EndCardPanel() => ImGui.EndChild();
+
+    public static bool BeginToolbarPanel(string id, float height = 0f)
     {
-        ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.46f, 0.28f, 0.12f, 0.88f));
-        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, new Vector4(0.58f, 0.36f, 0.15f, 0.95f));
-        ImGui.PushStyleColor(ImGuiCol.ButtonActive, new Vector4(0.66f, 0.41f, 0.17f, 1.00f));
-        ImGui.PushStyleColor(ImGuiCol.Text, new Vector4(1.00f, 0.94f, 0.86f, 1.00f));
+        ImGui.PushStyleColor(ImGuiCol.ChildBg, UiTheme.Rgb(UiTheme.Current.Field, 0.64f));
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(9, 6) * UiTheme.Scale);
+        var visible = BeginCardPanel(id, new Vector2(0, height > 0 ? height : ImGui.GetFrameHeight() + UiTheme.Scaled(14)));
+        ImGui.PopStyleVar();
+        ImGui.PopStyleColor();
+        return visible;
     }
 
-    public static void PushDangerButtonStyle()
+    public static void EndToolbarPanel() => EndCardPanel();
+
+    public static void DrawCapacityBar(int current, int max, int projected = -1, float height = 5f)
     {
-        ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.46f, 0.16f, 0.16f, 0.88f));
-        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, new Vector4(0.60f, 0.21f, 0.21f, 0.95f));
-        ImGui.PushStyleColor(ImGuiCol.ButtonActive, new Vector4(0.70f, 0.24f, 0.24f, 1.00f));
-        ImGui.PushStyleColor(ImGuiCol.Text, new Vector4(1.00f, 0.92f, 0.92f, 1.00f));
+        var pos = ImGui.GetCursorScreenPos();
+        var size = new Vector2(MathF.Max(1, ImGui.GetContentRegionAvail().X), UiTheme.Scaled(height));
+        ImGui.Dummy(size);
+        var draw = ImGui.GetWindowDrawList();
+        var p = UiTheme.Current;
+        draw.AddRectFilled(pos, pos + size, UiTheme.RgbU32(p.Field), size.Y / 2);
+        if (max <= 0)
+        {
+            return;
+        }
+
+        float Width(int count) => size.X * Math.Clamp((float)count / max, 0f, 1f);
+        var used = Width(current);
+        draw.AddRectFilled(pos, pos + new Vector2(used, size.Y), UiTheme.RgbU32(current > max ? p.Danger : p.Accent), size.Y / 2);
+        if (projected < 0 || projected == current)
+        {
+            return;
+        }
+
+        var target = Width(projected);
+        var start = MathF.Min(used, target);
+        if (projected > max)
+        {
+            start = MathF.Min(start, MathF.Max(0, size.X - UiTheme.Scaled(5)));
+        }
+
+        var delta = projected > max ? p.Danger : projected < current ? p.Gain : p.Loss;
+        draw.AddRectFilled(pos + new Vector2(start, 0), pos + new Vector2(MathF.Max(used, target), size.Y), UiTheme.RgbU32(delta));
+    }
+
+    public static void DrawSectionHeader(string title, string? subtitle = null)
+    {
+        DrawColoredText(ColorGold, title);
+        if (!string.IsNullOrEmpty(subtitle))
+        {
+            DrawColoredTextWrapped(ColorMuted, subtitle);
+        }
+
+        ImGui.Separator();
+    }
+
+    public static void DrawStatusPill(string label, Vector4 accentColor)
+    {
+        var pos = ImGui.GetCursorScreenPos();
+        var pad = new Vector2(8, 3) * UiTheme.Scale;
+        var size = ImGui.CalcTextSize(label) + 2 * pad;
+        ImGui.Dummy(size);
+        var draw = ImGui.GetWindowDrawList();
+        var tint = accentColor;
+        tint.W *= 0.12f;
+        draw.AddRectFilled(pos, pos + size, ImGui.ColorConvertFloat4ToU32(tint), size.Y / 2);
+        draw.AddText(pos + pad, ImGui.ColorConvertFloat4ToU32(accentColor), label);
+    }
+
+    public static void DrawStripeCardFrame(Vector2 min, Vector2 max, Vector4 stripeColor, Vector4? borderOverride = null)
+    {
+        var draw = ImGui.GetWindowDrawList();
+        var radius = UiTheme.Scaled(7);
+        var border = borderOverride ?? UiTheme.Rgb(UiTheme.Current.Edge, 0.65f);
+        draw.AddRectFilled(min, max, UiTheme.RgbU32(UiTheme.Current.Panel), radius);
+        draw.AddRect(min, max, ImGui.ColorConvertFloat4ToU32(border), radius);
+        draw.AddRectFilled(min + new Vector2(0, radius), new Vector2(min.X + UiTheme.Scaled(3), max.Y - radius),
+            ImGui.ColorConvertFloat4ToU32(stripeColor), UiTheme.Scaled(1.5f));
     }
 
     public static void PopButtonStyle()
@@ -167,14 +245,14 @@ internal static class UiFormat
         ImGui.GetWindowDrawList().AddLine(
             new Vector2(pos.X, pos.Y + 3f),
             new Vector2(pos.X, pos.Y + height - 3f),
-            ImGui.ColorConvertFloat4ToU32(new Vector4(0.52f, 0.50f, 0.48f, 0.55f)),
+            UiTheme.RgbU32(UiTheme.Current.Edge),
             1.0f);
         ImGui.SameLine(0f, spacing);
     }
 
     public static void DrawGameIcon(ITextureProvider textureProvider, uint iconId, bool isHq, float size = 22f)
     {
-        var drawSize = new Vector2(size, size);
+        var drawSize = new Vector2(UiTheme.Scaled(size));
         if (iconId > 0)
         {
             var lookup = new GameIconLookup(iconId, isHq);
@@ -189,7 +267,7 @@ internal static class UiFormat
         var pos = ImGui.GetCursorScreenPos();
         ImGui.Dummy(drawSize);
         var drawList = ImGui.GetWindowDrawList();
-        drawList.AddRectFilled(pos, pos + drawSize, ImGui.ColorConvertFloat4ToU32(new Vector4(0.20f, 0.22f, 0.26f, 0.8f)), 3f);
-        drawList.AddRect(pos, pos + drawSize, ImGui.ColorConvertFloat4ToU32(new Vector4(0.38f, 0.42f, 0.48f, 0.8f)), 3f);
+        drawList.AddRectFilled(pos, pos + drawSize, UiTheme.RgbU32(UiTheme.Current.Field), UiTheme.Scaled(3f));
+        drawList.AddRect(pos, pos + drawSize, UiTheme.RgbU32(UiTheme.Current.Edge), UiTheme.Scaled(3f));
     }
 }

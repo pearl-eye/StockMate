@@ -11,7 +11,7 @@ namespace StockMate.Windows;
 internal sealed class ManualOverrideNoteModal
 {
     private const string PopupId = "个人白名单与人工覆盖###StockMateManualOverrideModal";
-    private static readonly Vector2 ButtonSize = new(116f, 0f);
+    private static Vector2 ButtonSize => new(UiTheme.Scaled(116f), 0f);
 
     private readonly Plugin plugin;
     private bool requestOpen;
@@ -54,8 +54,8 @@ internal sealed class ManualOverrideNoteModal
             return;
         }
 
-        UiFormat.DrawGameIcon(this.plugin.TextureProvider, this.iconId, false, 24f);
-        ImGui.SameLine(0f, 8f);
+        UiFormat.DrawGameIcon(this.plugin.TextureProvider, this.iconId, false, UiTheme.Scaled(24f));
+        ImGui.SameLine(0f, UiTheme.Scaled(8f));
         ImGui.AlignTextToFramePadding();
         UiFormat.DrawColoredText(UiFormat.ColorGold, $"{this.itemName}（ID：{this.itemId}）");
         ImGui.Separator();
@@ -73,7 +73,7 @@ internal sealed class ManualOverrideNoteModal
         ImGui.AlignTextToFramePadding();
         ImGui.TextUnformatted("人工结论覆盖：");
         ImGui.SameLine();
-        ImGui.SetNextItemWidth(200f);
+        ImGui.SetNextItemWidth(UiTheme.Scaled(200f));
         if (ImGui.BeginCombo("##modalVerdict"u8, ManualOverrideEvaluator.GetOverrideDisplayName(this.editVerdict)))
         {
             if (ImGui.Selectable("沿用自动规则"u8, this.editVerdict == ManualVerdictOverride.None))
@@ -104,7 +104,7 @@ internal sealed class ManualOverrideNoteModal
 
         ImGui.Spacing();
         ImGui.TextUnformatted("个人备注（可选，最多 120 字）：");
-        ImGui.SetNextItemWidth(380f);
+        ImGui.SetNextItemWidth(UiTheme.Scaled(380f));
         ImGui.InputTextWithHint("##modalNote"u8, "例如：零式爆发药固定原料、潜水艇修船材..."u8, ref this.editNote, 120);
 
         ImGui.Spacing();

@@ -75,36 +75,36 @@ internal sealed class WhitelistItemSearchModal
         // 第 1 行：唯一搜索框 + 分类快捷切换 + 可选统一备注
         ImGui.AlignTextToFramePadding();
         ImGui.TextUnformatted("全库搜索：");
-        ImGui.SameLine(0f, 6f);
-        ImGui.SetNextItemWidth(260f);
+        ImGui.SameLine(0f, UiTheme.Scaled(6f));
+        ImGui.SetNextItemWidth(UiTheme.Scaled(260f));
         ImGui.InputTextWithHint("##catSearchInput"u8, "名称、空格分词或物品 ID（如 玉米片 / 5395）"u8, ref this.searchQuery, 128);
 
-        ImGui.SameLine(0f, 12f);
+        ImGui.SameLine(0f, UiTheme.Scaled(12f));
         ImGui.AlignTextToFramePadding();
         ImGui.TextUnformatted("分类：");
-        ImGui.SameLine(0f, 4f);
+        ImGui.SameLine(0f, UiTheme.Scaled(4f));
         this.DrawCategoryPill("全部", CatalogSearchCategory.All);
-        ImGui.SameLine(0f, 4f);
+        ImGui.SameLine(0f, UiTheme.Scaled(4f));
         this.DrawCategoryPill("制作材料", CatalogSearchCategory.CraftingMaterials);
-        ImGui.SameLine(0f, 4f);
+        ImGui.SameLine(0f, UiTheme.Scaled(4f));
         this.DrawCategoryPill("食品", CatalogSearchCategory.Meals);
-        ImGui.SameLine(0f, 4f);
+        ImGui.SameLine(0f, UiTheme.Scaled(4f));
         this.DrawCategoryPill("药品", CatalogSearchCategory.Medicines);
-        ImGui.SameLine(0f, 4f);
+        ImGui.SameLine(0f, UiTheme.Scaled(4f));
         this.DrawCategoryPill("装备", CatalogSearchCategory.CraftableGear);
-        ImGui.SameLine(0f, 4f);
+        ImGui.SameLine(0f, UiTheme.Scaled(4f));
         this.DrawCategoryPill("可制作成品", CatalogSearchCategory.CraftableOutputs);
 
         // 第 2 行：可选备注 + 快捷勾选与命中统计
         ImGui.AlignTextToFramePadding();
         ImGui.TextUnformatted("附带备注：");
-        ImGui.SameLine(0f, 6f);
-        ImGui.SetNextItemWidth(190f);
+        ImGui.SameLine(0f, UiTheme.Scaled(6f));
+        ImGui.SetNextItemWidth(UiTheme.Scaled(190f));
         ImGui.InputTextWithHint("##catCustomNote"u8, "可选，如：零式常用食物"u8, ref this.customNoteText, 64);
 
         this.EnsureSearchResultsUpdated();
 
-        ImGui.SameLine(0f, 12f);
+        ImGui.SameLine(0f, UiTheme.Scaled(12f));
         if (ImGui.SmallButton("全选当前结果##catSelAll"u8))
         {
             foreach (var item in this.searchResults)
@@ -113,13 +113,13 @@ internal sealed class WhitelistItemSearchModal
             }
         }
 
-        ImGui.SameLine(0f, 6f);
+        ImGui.SameLine(0f, UiTheme.Scaled(6f));
         if (ImGui.SmallButton("清空勾选##catSelClr"u8))
         {
             this.checkedItemIds.Clear();
         }
 
-        ImGui.SameLine(0f, 12f);
+        ImGui.SameLine(0f, UiTheme.Scaled(12f));
         UiFormat.DrawColoredText(
             UiFormat.ColorMuted,
             $"显示 {this.searchResults.Count} 条{(this.searchResults.Count >= MaxSearchResults ? "（已达单次展示上限，可输入关键词缩小范围）" : string.Empty)}");
@@ -128,7 +128,7 @@ internal sealed class WhitelistItemSearchModal
 
         var store = this.plugin.ManualOverrides;
         var ownedMap = this.plugin.Inventory.GetOwnedQuantityByItem();
-        var tableHeight = MathF.Max(200f, ImGui.GetContentRegionAvail().Y - 38f);
+        var tableHeight = MathF.Max(UiTheme.Scaled(200f), ImGui.GetContentRegionAvail().Y - UiTheme.Scaled(38f));
 
         if (ImGui.BeginTable(
                 "StockMateCatalogSearchTableV2"u8,
@@ -144,12 +144,12 @@ internal sealed class WhitelistItemSearchModal
                 new Vector2(0f, tableHeight)))
         {
             ImGui.TableSetupScrollFreeze(0, 1);
-            ImGui.TableSetupColumn("勾选"u8, ImGuiTableColumnFlags.WidthFixed, 46f);
-            ImGui.TableSetupColumn("物品"u8, ImGuiTableColumnFlags.WidthFixed, 232f);
-            ImGui.TableSetupColumn("分类 / 装等"u8, ImGuiTableColumnFlags.WidthFixed, 134f);
-            ImGui.TableSetupColumn("当前库存"u8, ImGuiTableColumnFlags.WidthFixed, 86f);
-            ImGui.TableSetupColumn("白名单"u8, ImGuiTableColumnFlags.WidthFixed, 66f);
-            ImGui.TableSetupColumn("快捷操作"u8, ImGuiTableColumnFlags.WidthFixed, 180f);
+            ImGui.TableSetupColumn("勾选"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(46f));
+            ImGui.TableSetupColumn("物品"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(232f));
+            ImGui.TableSetupColumn("分类 / 装等"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(134f));
+            ImGui.TableSetupColumn("当前库存"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(86f));
+            ImGui.TableSetupColumn("白名单"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(66f));
+            ImGui.TableSetupColumn("快捷操作"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(180f));
             ImGui.TableHeadersRow();
 
             foreach (var item in this.searchResults)
@@ -174,8 +174,8 @@ internal sealed class WhitelistItemSearchModal
 
                 // 2. 物品图标与名称
                 ImGui.TableNextColumn();
-                UiFormat.DrawGameIcon(this.plugin.TextureProvider, item.IconId, false, 18f);
-                ImGui.SameLine(0f, 6f);
+                UiFormat.DrawGameIcon(this.plugin.TextureProvider, item.IconId, false, UiTheme.Scaled(18f));
+                ImGui.SameLine(0f, UiTheme.Scaled(6f));
                 ImGui.AlignTextToFramePadding();
                 var isProtected = store.IsProtected(item.ItemId);
                 if (isProtected)
@@ -240,7 +240,7 @@ internal sealed class WhitelistItemSearchModal
 
                 if (item.IsCraftable)
                 {
-                    ImGui.SameLine(0f, 6f);
+                    ImGui.SameLine(0f, UiTheme.Scaled(6f));
                     UiFormat.PushGoldButtonStyle();
                     if (ImGui.SmallButton("加配方材料…##catExp"u8))
                     {
@@ -336,9 +336,9 @@ internal sealed class WhitelistItemSearchModal
             return;
         }
 
-        ImGui.SameLine(0f, 12f);
-        UiFormat.DrawGameIcon(this.plugin.TextureProvider, target.IconId, false, 20f);
-        ImGui.SameLine(0f, 6f);
+        ImGui.SameLine(0f, UiTheme.Scaled(12f));
+        UiFormat.DrawGameIcon(this.plugin.TextureProvider, target.IconId, false, UiTheme.Scaled(20f));
+        ImGui.SameLine(0f, UiTheme.Scaled(6f));
         ImGui.AlignTextToFramePadding();
         UiFormat.DrawColoredText(UiFormat.ColorGold, $"配方材料递归展开：{target.Name}（{target.UiCategoryName} · i{target.ItemLevel}）");
         ImGui.Separator();
@@ -354,7 +354,7 @@ internal sealed class WhitelistItemSearchModal
             optChanged = true;
         }
 
-        ImGui.SameLine(0f, 12f);
+        ImGui.SameLine(0f, UiTheme.Scaled(12f));
         ImGui.BeginDisabled(!this.expandIncludeSubRecipes);
         if (ImGui.Checkbox("仅底层原料（跳过半成品）##expLeaf"u8, ref this.expandLeafOnly))
         {
@@ -363,10 +363,10 @@ internal sealed class WhitelistItemSearchModal
 
         ImGui.EndDisabled();
 
-        ImGui.SameLine(0f, 12f);
+        ImGui.SameLine(0f, UiTheme.Scaled(12f));
         ImGui.Checkbox($"同时保护【{target.Name}】本身##expSelf", ref this.expandAlsoProtectSelf);
 
-        ImGui.SameLine(0f, 12f);
+        ImGui.SameLine(0f, UiTheme.Scaled(12f));
         ImGui.Checkbox("附加配方备注##expNote"u8, ref this.expandAppendNote);
 
         if (optChanged)
@@ -385,7 +385,7 @@ internal sealed class WhitelistItemSearchModal
             }
         }
 
-        ImGui.SameLine(0f, 6f);
+        ImGui.SameLine(0f, UiTheme.Scaled(6f));
         if (ImGui.SmallButton("仅选未保护##expSelUnprot"u8))
         {
             this.checkedExpandedIds.Clear();
@@ -398,17 +398,17 @@ internal sealed class WhitelistItemSearchModal
             }
         }
 
-        ImGui.SameLine(0f, 6f);
+        ImGui.SameLine(0f, UiTheme.Scaled(6f));
         if (ImGui.SmallButton("清空##expSelClr"u8))
         {
             this.checkedExpandedIds.Clear();
         }
 
-        ImGui.SameLine(0f, 12f);
+        ImGui.SameLine(0f, UiTheme.Scaled(12f));
         UiFormat.DrawColoredText(UiFormat.ColorMuted, $"共展开 {this.expandedMaterials.Count} 种制作材料（已选 {this.checkedExpandedIds.Count} 种）");
         ImGui.Separator();
 
-        var tableHeight = MathF.Max(200f, ImGui.GetContentRegionAvail().Y - 38f);
+        var tableHeight = MathF.Max(UiTheme.Scaled(200f), ImGui.GetContentRegionAvail().Y - UiTheme.Scaled(38f));
         if (ImGui.BeginTable(
                 "StockMateSingleRecipeExpandTableV2"u8,
                 5,
@@ -423,11 +423,11 @@ internal sealed class WhitelistItemSearchModal
                 new Vector2(0f, tableHeight)))
         {
             ImGui.TableSetupScrollFreeze(0, 1);
-            ImGui.TableSetupColumn("勾选"u8, ImGuiTableColumnFlags.WidthFixed, 48f);
-            ImGui.TableSetupColumn("材料"u8, ImGuiTableColumnFlags.WidthFixed, 250f);
-            ImGui.TableSetupColumn("层级角色"u8, ImGuiTableColumnFlags.WidthFixed, 120f);
-            ImGui.TableSetupColumn("当前库存"u8, ImGuiTableColumnFlags.WidthFixed, 100f);
-            ImGui.TableSetupColumn("白名单"u8, ImGuiTableColumnFlags.WidthFixed, 86f);
+            ImGui.TableSetupColumn("勾选"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(48f));
+            ImGui.TableSetupColumn("材料"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(250f));
+            ImGui.TableSetupColumn("层级角色"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(120f));
+            ImGui.TableSetupColumn("当前库存"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(100f));
+            ImGui.TableSetupColumn("白名单"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(86f));
             ImGui.TableHeadersRow();
 
             foreach (var mat in this.expandedMaterials)
@@ -450,8 +450,8 @@ internal sealed class WhitelistItemSearchModal
                 }
 
                 ImGui.TableNextColumn();
-                UiFormat.DrawGameIcon(this.plugin.TextureProvider, mat.IconId, false, 18f);
-                ImGui.SameLine(0f, 6f);
+                UiFormat.DrawGameIcon(this.plugin.TextureProvider, mat.IconId, false, UiTheme.Scaled(18f));
+                ImGui.SameLine(0f, UiTheme.Scaled(6f));
                 ImGui.AlignTextToFramePadding();
                 var isProtected = store.IsProtected(mat.ItemId);
                 if (isProtected)
@@ -536,7 +536,7 @@ internal sealed class WhitelistItemSearchModal
         {
             if (Environment.TickCount64 - this.inlineToastTick < 5000)
             {
-                ImGui.SameLine(0f, 12f);
+                ImGui.SameLine(0f, UiTheme.Scaled(12f));
                 UiFormat.DrawColoredText(UiFormat.ColorSuccess, this.inlineToast);
             }
             else

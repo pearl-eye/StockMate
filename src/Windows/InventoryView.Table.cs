@@ -15,7 +15,7 @@ internal sealed partial class InventoryView
 {
     private void DrawInventoryTable(IReadOnlyList<InventoryRowViewModel> rows)
     {
-        var tableHeight = MathF.Max(180f, ImGui.GetContentRegionAvail().Y);
+        var tableHeight = MathF.Max(UiTheme.Scaled(180f), ImGui.GetContentRegionAvail().Y);
         if (!ImGui.BeginTable(
                 "StockMateScopeTableV3"u8,
                 8,
@@ -33,17 +33,17 @@ internal sealed partial class InventoryView
         }
 
         ImGui.TableSetupScrollFreeze(0, 1);
-        ImGui.TableSetupColumn("勾选"u8, ImGuiTableColumnFlags.WidthFixed, 56f);
-        ImGui.TableSetupColumn("物品"u8, ImGuiTableColumnFlags.WidthFixed, 206f);
-        ImGui.TableSetupColumn("品质"u8, ImGuiTableColumnFlags.WidthFixed, 52f);
-        ImGui.TableSetupColumn("数量"u8, ImGuiTableColumnFlags.WidthFixed, 62f);
+        ImGui.TableSetupColumn("勾选"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(56f));
+        ImGui.TableSetupColumn("物品"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(206f));
+        ImGui.TableSetupColumn("品质"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(52f));
+        ImGui.TableSetupColumn("数量"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(62f));
         ImGui.TableSetupColumn(
             this.scope == InventoryScope.Retainer ? "来源（所属雇员 / 页）"u8 : "所在页码"u8,
             ImGuiTableColumnFlags.WidthFixed,
-            196f);
-        ImGui.TableSetupColumn("卖店单价"u8, ImGuiTableColumnFlags.WidthFixed, 82f);
-        ImGui.TableSetupColumn("用途 / 版本"u8, ImGuiTableColumnFlags.WidthFixed, 136f);
-        ImGui.TableSetupColumn("重要度 / 结论"u8, ImGuiTableColumnFlags.WidthFixed, 244f);
+            UiTheme.Scaled(196f));
+        ImGui.TableSetupColumn("卖店单价"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(82f));
+        ImGui.TableSetupColumn("用途 / 版本"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(136f));
+        ImGui.TableSetupColumn("重要度 / 结论"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(244f));
         ImGui.TableHeadersRow();
 
         var clipper = ImGui.ImGuiListClipper();
@@ -95,8 +95,8 @@ internal sealed partial class InventoryView
 
                     // 2. 物品图标 + 名称（支持右键快捷设置白名单/覆盖）
                     ImGui.TableNextColumn();
-                    UiFormat.DrawGameIcon(this.plugin.TextureProvider, row.IconId, row.IsHq, 20f);
-                    ImGui.SameLine(0f, 6f);
+                    UiFormat.DrawGameIcon(this.plugin.TextureProvider, row.IconId, row.IsHq, UiTheme.Scaled(20f));
+                    ImGui.SameLine(0f, UiTheme.Scaled(6f));
                     ImGui.AlignTextToFramePadding();
                     if (row.IsProtected)
                     {
@@ -145,7 +145,7 @@ internal sealed partial class InventoryView
                     var locationHovered = ImGui.IsItemHovered();
                     if (row.MergeGroup is { SaveableSlots: > 0 } mg)
                     {
-                        ImGui.SameLine(0f, 6f);
+                        ImGui.SameLine(0f, UiTheme.Scaled(6f));
                         var badgeText = mg.IssueKind == StackAuditIssueKind.CrossLocationFragmented
                             ? $"[跨{mg.DistinctLocationCount}处·省{mg.SaveableSlots}格]"
                             : $"[碎格·省{mg.SaveableSlots}格]";
@@ -157,7 +157,7 @@ internal sealed partial class InventoryView
                     }
                     else if (row.MixedQualityGroup is not null)
                     {
-                        ImGui.SameLine(0f, 6f);
+                        ImGui.SameLine(0f, UiTheme.Scaled(6f));
                         UiFormat.DrawColoredText(UiFormat.ColorGoldMuted, "[NQ+HQ]");
                         locationHovered |= ImGui.IsItemHovered();
                     }

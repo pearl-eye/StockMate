@@ -2,15 +2,47 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Dalamud.Configuration;
+using StockMate.Automation;
 using StockMate.Rules;
 
 namespace StockMate;
+
+public enum UiThemeMode
+{
+    AutoGameTheme = 0,
+    DarkClassic = 1,
+    LightParchment = 2,
+    ClassicBlue = 3,
+    ClearBlue = 4,
+}
 
 /// <summary>
 /// StockMate 的持久化配置（规则策略 + 个人白名单与人工覆盖）。
 /// </summary>
 public sealed class Configuration : IPluginConfiguration
 {
+    public UiThemeMode ThemeMode { get; set; } = UiThemeMode.AutoGameTheme;
+
+    public bool EnableBagContextMenu { get; set; } = true;
+
+    public bool EnableRetainerListQuickBar { get; set; } = true;
+
+    public bool EnableAutoBellInteract { get; set; } = true;
+
+    public bool MergeIncludePlayerBagPartials { get; set; } = true;
+
+    public bool MergeOpenTargetAfterRetrieve { get; set; } = true;
+
+    public bool EnableRecipeNotePanel { get; set; } = true;
+
+    public RecipeNoteDockMode RecipeNoteDockMode { get; set; } = RecipeNoteDockMode.Auto;
+
+    public float RecipeNoteX { get; set; } = -1f;
+
+    public float RecipeNoteY { get; set; } = -1f;
+
+    public bool AutoSwitchSaddleBagWindow { get; set; } = true;
+
     public int Version { get; set; } = RulePolicy.CurrentVersion;
 
     public int RulePolicyVersion { get; set; } = RulePolicy.CurrentVersion;
@@ -27,6 +59,16 @@ public sealed class Configuration : IPluginConfiguration
     /// </summary>
     public void Normalize()
     {
+        if (!Enum.IsDefined(this.ThemeMode))
+        {
+            this.ThemeMode = UiThemeMode.AutoGameTheme;
+        }
+
+        if (!Enum.IsDefined(this.RecipeNoteDockMode))
+        {
+            this.RecipeNoteDockMode = RecipeNoteDockMode.Auto;
+        }
+
         this.Rules = RulePolicy.NormalizeRules(this.Rules, this.RulePolicyVersion);
         this.RulePolicyVersion = RulePolicy.CurrentVersion;
         this.ManualOverrides = ManualOverrideStore.NormalizeEntries(this.ManualOverrides);
