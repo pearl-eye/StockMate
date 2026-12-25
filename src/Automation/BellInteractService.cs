@@ -64,7 +64,7 @@ public sealed class BellInteractService : IDisposable
 
     public bool TryStartAutoOpen(out string reason, bool allowWhenAutomationRunning = false)
     {
-        reason = this.disposed ? "服务已关闭。" : this.IsPending ? "正在找铃或等待开铃。"
+        reason = this.disposed ? "自动打开传唤铃的功能已关闭。" : this.IsPending ? "正在寻找或打开传唤铃。"
             : this.IsBellEngaged ? "传唤铃已打开。" : this.GetBlockingReason(allowWhenAutomationRunning);
         if (reason.Length != 0)
         {
@@ -105,12 +105,12 @@ public sealed class BellInteractService : IDisposable
 
     private string GetBlockingReason(bool ignoreAutomationLock = false)
     {
-        if (!this.isEnabled()) return "自动找铃已关闭。";
+        if (!this.isEnabled()) return "自动打开传唤铃的功能已关闭。";
         if (!ignoreAutomationLock && !this.allowDuringAutomation && this.isAnyAutomationRunning()) return "请先停止其他自动任务。";
         if (!this.clientState.IsLoggedIn || !this.playerState.IsLoaded || this.objects.LocalPlayer == null)
-            return "等待角色就绪。";
+            return "请等待角色加载完成。";
         if (this.condition.Any(ConditionFlag.BetweenAreas, ConditionFlag.BetweenAreas51, ConditionFlag.LoggingOut))
-            return "正在切换场景";
+            return "正在切换场景，请稍后重试。";
         if (this.clientState.IsGPosing || this.gameGui.GameUiHidden || this.clientState.IsPvP ||
            this.condition.Any(ConditionFlag.InCombat, ConditionFlag.Unconscious, ConditionFlag.WatchingCutscene,
                ConditionFlag.WatchingCutscene78, ConditionFlag.OccupiedInCutSceneEvent,
@@ -120,9 +120,9 @@ public sealed class BellInteractService : IDisposable
                ConditionFlag.Crafting, ConditionFlag.Gathering, ConditionFlag.Fishing, ConditionFlag.Jumping,
                ConditionFlag.UsingHousingFunctions, ConditionFlag.Mounted, ConditionFlag.InFlight,
                ConditionFlag.MountOrOrnamentTransition, ConditionFlag.Performing, ConditionFlag.MeldingMateria))
-            return "角色忙碌，请先结束当前操作";
+            return this.condition[ConditionFlag.InCombat] ? "请在战斗结束后打开传唤铃。" : "角色正忙，请结束当前操作后重试。";
         if (this.Visible("SelectYesno") || this.Visible("SelectString") || this.Visible("Talk") || this.Visible("SelectIconString"))
-            return "请先关闭当前对话";
+            return "请先关闭当前对话窗口。";
 
         return string.Empty;
     }
@@ -142,7 +142,7 @@ public sealed class BellInteractService : IDisposable
         }
         catch (Exception ex)
         {
-            this.Stop("传唤铃交互失败，请查看 /xllog。");
+            this.Stop("打开传唤铃失败，请靠近传唤铃后重试。");
             this.log.Error(ex, "[StockMate] 传唤铃交互失败");
         }
     }
@@ -168,7 +168,7 @@ public sealed class BellInteractService : IDisposable
         var events = EventFramework.Instance();
         if (events == null || self == null || self.Address == 0)
         {
-            this.Stop("场景交互尚未就绪。");
+            this.Stop("场景尚未加载完成，请稍后重试。");
             return;
         }
 
@@ -203,7 +203,7 @@ public sealed class BellInteractService : IDisposable
             || this.playerState.ContentId != owner || this.clientState.TerritoryType != zone
             || bell.Address == 0 || !bell.IsTargetable)
         {
-            this.Stop("交互状态已改变，本次未开铃。");
+            this.Stop("当前无法打开传唤铃，请稍后重试。");
             return;
         }
 

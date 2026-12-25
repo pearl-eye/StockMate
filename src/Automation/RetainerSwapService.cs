@@ -130,7 +130,7 @@ public sealed partial class RetainerSwapService : IDisposable
         ? 1f
         : this.TotalPlannedMoves == 0 ? 0f : Math.Min(1f, (float)this.CompletedMoves / this.TotalPlannedMoves);
     public string CurrentStepDescription { get; private set; } = "空闲";
-    public string LastSummaryMessage { get; private set; } = "尚未执行过雇员整仓对换任务。";
+    public string LastSummaryMessage { get; private set; } = "暂无雇员仓库对换记录。";
     public bool CommentsSwappedInLastRun { get; private set; }
     public bool RulesSwappedInLastRun { get; private set; }
     public IReadOnlyList<string> RecentLogs => this.taskLog.RecentLogs;
@@ -151,7 +151,7 @@ public sealed partial class RetainerSwapService : IDisposable
         }
         else if (a?.LastScannedAtUtc is null || b?.LastScannedAtUtc is null || snapshot is null)
         {
-            blocked = "请先扫描两名雇员的仓库快照（可在【功能 → 雇员自动扫描】一键扫描）后再预览与执行。";
+            blocked = "请在【功能 → 雇员自动扫描】中扫描两名雇员的仓库，再预览对换结果。";
         }
 
         if (blocked.Length > 0)
@@ -248,7 +248,7 @@ public sealed partial class RetainerSwapService : IDisposable
 
         this.Status = RetainerSwapStatus.Running;
         this.inventory.SuspendPassiveRetainerScan = true;
-        message = $"开始雇员整仓对换：{a.Name} ↔ {b.Name}。";
+        message = $"开始对换雇员仓库：{a.Name} ↔ {b.Name}。";
         this.AppendLog(message);
         if (preview.IsCommentOnlySwap)
         {
@@ -275,7 +275,7 @@ public sealed partial class RetainerSwapService : IDisposable
         this.stopRequested = true;
         if (this.activeMove is null)
         {
-            this.Finish(RetainerSwapStatus.Stopped, "已手动停止雇员整仓对换。");
+            this.Finish(RetainerSwapStatus.Stopped, "已手动停止对换雇员仓库。");
         }
     }
 
@@ -331,13 +331,13 @@ public sealed partial class RetainerSwapService : IDisposable
 
         if (string.IsNullOrWhiteSpace(this.inventory.ActiveCharacterKey))
         {
-            reason = "请在角色已登录、未切图且未进入战斗时执行整仓对换。";
+            reason = "请在角色登录、地图加载完成且脱离战斗后对换仓库。";
             return false;
         }
 
         if (!this.navigation.IsBellInterfaceAvailable())
         {
-            reason = "请先打开传唤铃雇员列表或雇员仓库。";
+            reason = "请打开传唤铃，进入雇员列表或雇员仓库。";
             return false;
         }
 
@@ -346,7 +346,7 @@ public sealed partial class RetainerSwapService : IDisposable
         var targetB = targets.FirstOrDefault(target => target.RetainerKey == keyB && target.IsAvailable);
         if (targetA is null || targetB is null)
         {
-            reason = "所选雇员当前不可用，请确认两名雇员均可从传唤铃访问。";
+            reason = "请确认可以在雇员列表中选择这两名雇员。";
             return false;
         }
 
@@ -406,7 +406,7 @@ public sealed partial class RetainerSwapService : IDisposable
             this.log.Error(ex, "[StockMate] 雇员整仓对换发生异常。");
             if (this.IsRunning)
             {
-                this.Finish(RetainerSwapStatus.Aborted, "雇员整仓对换发生异常，已安全中止。");
+                this.Finish(RetainerSwapStatus.Aborted, "对换仓库时出错，任务已停止。请核对背包和雇员库存。");
             }
         }
     }
@@ -452,10 +452,10 @@ public sealed partial class RetainerSwapService : IDisposable
 
     private void Complete()
     {
-        var summary = "雇员整仓对换完成。";
+        var summary = "雇员仓库对换完成。";
         if (this.autoSortRetainers && this.SortedRetainerCount > 0)
         {
-            summary += $"已自动整理 {this.SortedRetainerCount} 名雇员仓库。";
+            summary += $"已自动整理 {this.SortedRetainerCount} 名雇员的仓库。";
         }
         if (this.swapComments)
         {
@@ -473,7 +473,7 @@ public sealed partial class RetainerSwapService : IDisposable
         {
             this.RulesSwappedInLastRun = this.organizationRules.SwapRetainerAssignments(
                 this.characterKey, this.sideA.Target.RetainerKey, this.sideB.Target.RetainerKey);
-            summary += this.RulesSwappedInLastRun ? "分仓规则归属已对换。" : "两名雇员均无分仓规则归属。";
+            summary += this.RulesSwappedInLastRun ? "两名雇员的分仓规则已对换。" : "两名雇员都没有分仓规则。";
             try
             {
                 this.saveConfiguration();
@@ -481,7 +481,7 @@ public sealed partial class RetainerSwapService : IDisposable
             catch (Exception ex)
             {
                 this.log.Error(ex, "[StockMate] 保存对换后的分仓规则失败。");
-                summary += "分仓规则配置保存失败。";
+                summary += "保存分仓规则失败。";
             }
         }
 
@@ -514,7 +514,7 @@ public sealed partial class RetainerSwapService : IDisposable
             var restoredB = RetainerAddonHelper.TrySetRetainerComment(idB, b.OriginalComment);
             if (!restoredA || !restoredB)
             {
-                this.AppendLog("无法确认两名雇员的备注均已恢复。");
+                this.AppendLog("请检查两名雇员的备注是否已恢复。");
             }
         }
         catch (Exception ex)
@@ -544,12 +544,12 @@ public sealed partial class RetainerSwapService : IDisposable
         this.inventory.RequestImmediateRefresh();
         this.inventory.FlushSaveNow();
 
-        summary += $"已核验 {this.CompletedMoves} 次移动，访问雇员仓库 {this.CompletedVisits} 次，记录 {this.taskLog.SkippedDetails.Count} 条跳过详情。";
+        summary += $"已移动 {this.CompletedMoves} 次，打开雇员仓库 {this.CompletedVisits} 次，跳过 {this.taskLog.SkippedDetails.Count} 项。";
         if (transitCount > 0 || unverified is not null)
         {
             summary += unverified is null
-                ? $"仍有 {transitCount} 格中转物品留在玩家背包。"
-                : $"已记录 {transitCount} 格背包中转物品，另有一次移动结果待核对，请检查背包和当前雇员仓库。";
+                ? $"背包中还有 {transitCount} 格待存入仓库的物品。"
+                : $"有一次移动结果待确认。上次核对时，背包中有 {transitCount} 格待存入的物品。请检查背包和当前雇员的仓库。";
         }
 
         this.LastSummaryMessage = summary;

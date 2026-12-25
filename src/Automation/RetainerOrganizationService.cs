@@ -172,15 +172,15 @@ public sealed partial class RetainerOrganizationService : IDisposable
 
     public string CurrentStepDescription { get; private set; } = "空闲";
 
-    public string LastSummaryMessage { get; private set; } = "尚未执行过分仓归位或跨雇员重整任务。";
+    public string LastSummaryMessage { get; private set; } = "暂无分仓整理记录。";
 
     public IReadOnlyList<string> RecentLogs => this.taskLog.RecentLogs;
 
     public IReadOnlyList<string> SkippedDetails => this.taskLog.SkippedDetails;
 
     public string ModeDisplayName => this.activeMode == OrganizationPlanMode.BagToRetainers
-        ? "背包一键归位"
-        : "跨雇员自动重整";
+        ? "一键将背包物品存入雇员仓库"
+        : "在雇员仓库之间整理物品";
 
     public unsafe int GetLivePlayerBagEmptySlots()
     {
@@ -198,13 +198,13 @@ public sealed partial class RetainerOrganizationService : IDisposable
 
         if (!selectedEntries.Any(static e => e.CanExecute))
         {
-            reason = "当前没有勾选可执行的待归位/待搬运条目。";
+            reason = "请勾选需要移动的物品。";
             return false;
         }
 
         if (!this.navigation.IsBellInterfaceAvailable())
         {
-            reason = "请先与传唤铃交互打开雇员列表（RetainerList）或停留在雇员界面后再执行。";
+            reason = "请打开传唤铃，停留在雇员列表或雇员界面。";
             return false;
         }
 
@@ -260,7 +260,7 @@ public sealed partial class RetainerOrganizationService : IDisposable
                 || !this.liveRetainerMap.TryGetValue(entry.TargetRetainerKey, out var liveTarget)
                 || !liveTarget.IsAvailable)
             {
-                this.RecordSkipped($"{entry.DisplayName}[{(entry.IsHq ? "HQ" : "NQ")}]", $"目标雇员“{entry.TargetRetainerName}”当前不可用，已跳过");
+                this.RecordSkipped($"{entry.DisplayName}[{(entry.IsHq ? "HQ" : "NQ")}]", $"当前无法将物品存入雇员“{entry.TargetRetainerName}”的仓库");
                 continue;
             }
 
@@ -270,7 +270,7 @@ public sealed partial class RetainerOrganizationService : IDisposable
                     || !this.liveRetainerMap.TryGetValue(entry.SourceRetainerKey, out var liveSource)
                     || !liveSource.IsAvailable)
                 {
-                    this.RecordSkipped($"{entry.DisplayName}[{(entry.IsHq ? "HQ" : "NQ")}]", $"源雇员“{entry.SourceName}”当前不可用，已跳过");
+                    this.RecordSkipped($"{entry.DisplayName}[{(entry.IsHq ? "HQ" : "NQ")}]", $"当前无法从雇员“{entry.SourceName}”的仓库取出物品");
                     continue;
                 }
             }
@@ -338,7 +338,7 @@ public sealed partial class RetainerOrganizationService : IDisposable
 
         if (validTasks.Count == 0)
         {
-            message = "所选条目在当前背包或雇员中已无需搬运（可能已被移动或目标不可用）。";
+            message = "当前没有可移动的物品，请核对物品位置和雇员状态。";
             return false;
         }
 
@@ -360,7 +360,7 @@ public sealed partial class RetainerOrganizationService : IDisposable
         this.Status = OrganizationExecStatus.Running;
         this.inventory.SuspendPassiveRetainerScan = true;
 
-        this.AppendLog($"开始分仓整理（{this.ModeDisplayName}）：共 {this.TotalPlannedEntries} 项计划搬运，涉及约 {this.TotalPlannedVisits} 次雇员访问。");
+        this.AppendLog($"开始分仓整理（{this.ModeDisplayName}），共 {this.TotalPlannedEntries} 项，预计需要打开雇员仓库 {this.TotalPlannedVisits} 次。");
         this.BeginNextRound(now);
         message = string.Empty;
         return true;
@@ -375,7 +375,7 @@ public sealed partial class RetainerOrganizationService : IDisposable
 
         this.Finish(
             OrganizationExecStatus.Stopped,
-            $"已手动停止分仓整理（已完成 {this.CompletedMoves} 次移动，其中直接叠加省格 {this.StackedSaves} 次）。",
+            $"已手动停止分仓整理，已移动 {this.CompletedMoves} 次，节省 {this.StackedSaves} 格。",
             printChat: true);
     }
 
@@ -506,14 +506,14 @@ public sealed partial class RetainerOrganizationService : IDisposable
         {
             this.Finish(
                 OrganizationExecStatus.Completed,
-                $"已完成 {this.CompletedMoves} 次安全搬运（直接叠加省格 {this.StackedSaves} 次）；背包空位已达安全余量且暂无可继续释放的暂存项，请清理部分背包空位后再次继续。",
+                $"已移动 {this.CompletedMoves} 次，节省 {this.StackedSaves} 格。背包空位不足，请腾出空间后继续整理。",
                 printChat: true);
             return;
         }
 
         var summary = this.CompletedMoves > 0
-            ? $"分仓整理完成（{this.ModeDisplayName}）：共完成 {this.CompletedMoves} 次安全移动（其中直接叠加省格 {this.StackedSaves} 次）。"
-            : $"分仓整理检查完成：所选条目当前均已在目标位置或无需移动。";
+            ? $"分仓整理完成（{this.ModeDisplayName}），已移动 {this.CompletedMoves} 次，节省 {this.StackedSaves} 格。"
+            : "检查完成，所选物品无需移动。";
         this.Finish(OrganizationExecStatus.Completed, summary, printChat: true);
     }
 
@@ -590,7 +590,7 @@ public sealed partial class RetainerOrganizationService : IDisposable
     {
         if (finalStatus == OrganizationExecStatus.Completed && this.SortedRetainerCount > 0)
         {
-            summary += $"已自动整理 {this.SortedRetainerCount} 名雇员仓库。";
+            summary += $"已自动整理 {this.SortedRetainerCount} 名雇员的仓库。";
         }
 
         this.Status = finalStatus;

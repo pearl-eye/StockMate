@@ -27,7 +27,7 @@ public static class InventoryKeys
     public static string ResolveItemDisplayName(uint itemId, string? metadataName, string? fallbackName = null) =>
         !string.IsNullOrWhiteSpace(metadataName) ? metadataName
         : !string.IsNullOrWhiteSpace(fallbackName) ? fallbackName
-        : $"物品 #{itemId}";
+        : $"未知物品（编号 {itemId}）";
 
     public static string GetScopeTitle(InventoryScope scope) => scope switch
     {
@@ -41,8 +41,8 @@ public static class InventoryKeys
     public static string GetDisplayName(ContainerSnapshot container) => container.Scope switch
     {
         InventoryScope.PlayerBag or InventoryScope.SaddleBag or InventoryScope.PremiumSaddleBag =>
-            $"{GetScopeTitle(container.Scope)} {container.Page}",
-        InventoryScope.Retainer => $"雇员 {container.RetainerName ?? container.RetainerKey ?? "未知"} · 仓库页 {container.Page}",
-        _ => container.ContainerKey,
+            $"{GetScopeTitle(container.Scope)} 第 {container.Page} 页",
+        InventoryScope.Retainer => $"雇员「{container.RetainerName ?? "姓名未知"}」· 仓库第 {container.Page} 页",
+        _ => "其他库存",
     };
 }

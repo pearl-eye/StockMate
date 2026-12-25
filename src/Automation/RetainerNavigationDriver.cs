@@ -110,7 +110,7 @@ internal sealed unsafe class RetainerNavigationDriver(
         switch (this.phase)
         {
             case NavOpenPhase.ClosingUnrelated:
-                stepDescription = "正在退出当前雇员并返回传唤铃列表……";
+                stepDescription = "正在返回雇员列表……";
                 if (this.DriveCloseRetainerToList(now, this.HandlePopup))
                 {
                     this.listReadySinceUtc = now;
@@ -124,7 +124,7 @@ internal sealed unsafe class RetainerNavigationDriver(
                 var selection = this.SelectRetainer(now, this.targetId, this.targetName, this.sortOrder, this.available);
                 if (selection == SelectionResult.Unavailable)
                 {
-                    failureReason = $"无法在传唤铃列表中选择雇员“{this.targetName}”，已中止任务。";
+                    failureReason = $"无法在列表中选择雇员“{this.targetName}”，任务已停止。";
                     return NavOpenOutcome.Unavailable;
                 }
 
@@ -161,7 +161,7 @@ internal sealed unsafe class RetainerNavigationDriver(
                 break;
 
             case NavOpenPhase.Ready:
-                stepDescription = $"雇员已就绪：{this.targetName}";
+                stepDescription = $"已选中雇员：{this.targetName}";
                 if (this.openWarehouse ? !this.IsWarehouseReady(this.targetId) : !this.MenuReady(now, this.targetId))
                 {
                     return NavOpenOutcome.Running;
@@ -170,7 +170,7 @@ internal sealed unsafe class RetainerNavigationDriver(
                 break;
 
             default:
-                stepDescription = failureReason = "尚未开始雇员导航。";
+                stepDescription = failureReason = "尚未开始选择雇员。";
                 return NavOpenOutcome.Failed;
         }
 
@@ -185,7 +185,7 @@ internal sealed unsafe class RetainerNavigationDriver(
 
     internal bool TickClose(DateTime now, out string stepDescription, Func<DateTime, bool>? handlePopup = null)
     {
-        stepDescription = $"正在关闭雇员并返回传唤铃：{this.targetName}";
+        stepDescription = $"正在让雇员 {this.targetName} 返回……";
         if (!this.DriveCloseRetainerToList(now, handlePopup))
         {
             return false;
@@ -325,7 +325,7 @@ internal sealed unsafe class RetainerNavigationDriver(
         var index = RetainerAddonHelper.FindManageItemsEntryIndex(menu, out var text);
         if (index < 0 || text.Contains("出售", StringComparison.Ordinal) || text.Contains("市场", StringComparison.Ordinal))
         {
-            error = $"雇员“{name}”的 SelectString 中未找到安全的道具管理项，未点击菜单，已中止任务。";
+            error = $"无法在雇员“{name}”的菜单中选择“道具管理”，任务已停止。";
             log.Warning($"[StockMate] {error} 索引 {index}，文本「{text}」。");
             return WarehouseResult.UnsafeMenu;
         }

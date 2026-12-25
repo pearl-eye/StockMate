@@ -86,30 +86,30 @@ public sealed class RulePolicy
 
     public static string GetDisplayName(AcquisitionSourceType type) => type switch
     {
-        AcquisitionSourceType.NpcGilPurchase => "金币 NPC 直购",
+        AcquisitionSourceType.NpcGilPurchase => "商店金币购买",
         AcquisitionSourceType.AnyTimeGathering => "随时采集",
         AcquisitionSourceType.TimedGathering => "限时采集",
         AcquisitionSourceType.SpecialCurrencyExchange => "特殊货币兑换",
         AcquisitionSourceType.MonsterDrop => "怪物掉落",
-        AcquisitionSourceType.SubmarineAirship => "潜水艇 / 飞空艇探索",
+        AcquisitionSourceType.SubmarineAirship => "潜水艇或飞空艇探索",
         AcquisitionSourceType.RetainerVenture => "雇员探索委托",
-        AcquisitionSourceType.DungeonDrop => "副本掉落 / 宝箱",
-        AcquisitionSourceType.DesynthOrReduction => "分解 / 精选",
-        AcquisitionSourceType.Gardening => "园艺栽培 / 杂交",
+        AcquisitionSourceType.DungeonDrop => "副本奖励",
+        AcquisitionSourceType.DesynthOrReduction => "分解或精选",
+        AcquisitionSourceType.Gardening => "园艺栽培或杂交",
         _ => throw new ArgumentOutOfRangeException(nameof(type), type, "未知的来源类型。"),
     };
 
     public static string GetShortName(AcquisitionSourceType type) => type switch
     {
-        AcquisitionSourceType.NpcGilPurchase => "金币直购",
+        AcquisitionSourceType.NpcGilPurchase => "金币购买",
         AcquisitionSourceType.AnyTimeGathering => "随时采集",
         AcquisitionSourceType.TimedGathering => "限时采集",
-        AcquisitionSourceType.SpecialCurrencyExchange => "特殊货币",
+        AcquisitionSourceType.SpecialCurrencyExchange => "特殊货币兑换",
         AcquisitionSourceType.MonsterDrop => "怪物掉落",
-        AcquisitionSourceType.SubmarineAirship => "潜水艇/飞空艇",
+        AcquisitionSourceType.SubmarineAirship => "潜水艇或飞空艇探索",
         AcquisitionSourceType.RetainerVenture => "雇员探索",
         AcquisitionSourceType.DungeonDrop => "副本掉落",
-        AcquisitionSourceType.DesynthOrReduction => "分解/精选",
+        AcquisitionSourceType.DesynthOrReduction => "分解或精选",
         AcquisitionSourceType.Gardening => "园艺栽培",
         _ => string.Empty,
     };
@@ -317,23 +317,23 @@ public sealed class RulePolicy
     public string Describe()
     {
         var low = this.LowShortcutRules.Count == 0
-            ? "（无）"
+            ? "暂无来源"
             : string.Join("、", this.LowShortcutRules.Select(static rule => GetDisplayName(rule.Type)));
 
         var high = this.HighWeightedRules.Count == 0
-            ? "（无）"
+            ? "暂无来源"
             : string.Join(
                 "、",
                 this.HighWeightedRules.Select(static rule => rule.Weight > DisabledWeight
-                    ? $"{GetDisplayName(rule.Type)}（权重 {rule.Weight.ToString("0.##", CultureInfo.InvariantCulture)}）"
-                    : $"{GetDisplayName(rule.Type)}（不参与）"));
+                    ? $"{GetDisplayName(rule.Type)}（难度 {rule.Weight.ToString("0.##", CultureInfo.InvariantCulture)}）"
+                    : $"{GetDisplayName(rule.Type)}（已停用）"));
 
         var unconfigured = this.UnconfiguredRules;
         var extra = unconfigured.Count > 0
-            ? $"；待配置：{string.Join("、", unconfigured.Select(static rule => GetDisplayName(rule.Type)))}"
+            ? $"；待设置：{string.Join("、", unconfigured.Select(static rule => GetDisplayName(rule.Type)))}"
             : string.Empty;
 
-        return $"低难度捷径：{low}；高难度加权：{high}{extra}";
+        return $"可精简：{low}；建议保留（取最低难度）：{high}{extra}";
     }
 
     private static bool IsExactV1DefaultPolicy(IReadOnlyList<SourceRule> rawValid)

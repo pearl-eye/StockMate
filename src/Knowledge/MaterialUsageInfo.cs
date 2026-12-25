@@ -40,7 +40,7 @@ public sealed record RecipeUsageEntry(
         var starsText = this.Stars > 0 ? $"★{this.Stars}" : string.Empty;
         return this.RecipeLevel > 0
             ? $"Lv.{this.RecipeLevel.ToString(CultureInfo.InvariantCulture)}{starsText}"
-            : "Lv.?";
+            : "等级未知";
     }
 
     public string FormatLine()
@@ -58,7 +58,7 @@ public sealed record RecipeUsageEntry(
 
         if (this.IsExpert)
         {
-            tags.Add("高难");
+            tags.Add("高难度");
         }
 
         if (this.IsQuestExclusive)
@@ -66,7 +66,7 @@ public sealed record RecipeUsageEntry(
             tags.Add("任务");
         }
 
-        return $"[{string.Join(" · ", tags)}] {this.ResultItemName}（每次消耗 ×{this.AmountRequired}）";
+        return $"[{string.Join(" · ", tags)}] {this.ResultItemName}（每次消耗 {this.AmountRequired} 个）";
     }
 }
 
@@ -138,31 +138,31 @@ public sealed class MaterialUsageSummary
     {
         if (!this.HasUsage)
         {
-            return "无配方用途";
+            return "暂无制作用途";
         }
 
         if (this.IsQuestOnlyUsage)
         {
-            return $"任务配方 ({this.DirectRecipeCount})";
+            return $"任务配方（{this.DirectRecipeCount} 种）";
         }
 
         var levelPart = this.DirectMaxLevel > 0
             ? $"Lv.{this.DirectMaxLevel.ToString(CultureInfo.InvariantCulture)}"
-            : "Lv.?";
+            : "等级未知";
         var specialMark = this.ExpertUsageCount > 0
-            ? "高"
+            ? " · 高难度"
             : this.MasterBookUsageCount > 0
-                ? "秘"
+                ? " · 秘籍"
                 : string.Empty;
         var expPart = GetExpansionShortLabel(this.MaxExpansionBand);
-        return $"{levelPart}{specialMark} · {expPart} ({this.DirectRecipeCount})";
+        return $"{levelPart}{specialMark} · {expPart}（{this.DirectRecipeCount} 种）";
     }
 
     public string FormatUsageTooltip(int maxListed = 10, bool includeClickHint = true)
     {
         if (!this.HasUsage)
         {
-            return "制作用途：未作为任何制作配方的原料。";
+            return "暂无制作配方使用该物品。";
         }
 
         var sb = new StringBuilder();
@@ -172,9 +172,9 @@ public sealed class MaterialUsageSummary
                 ? $"Lv.{this.DirectMaxLevel}"
                 : "未知等级";
         var starsText = this.DirectMaxStars > 0 ? $"（最高★{this.DirectMaxStars}）" : string.Empty;
-        var expText = this.DirectMaxLevel > 0 ? $"，最高属 {GetExpansionFullLabel(this.MaxExpansionBand)}" : string.Empty;
+        var expText = this.DirectMaxLevel > 0 ? $"，最高等级配方所属版本：{GetExpansionFullLabel(this.MaxExpansionBand)}" : string.Empty;
 
-        sb.Append("制作用途：共用于 ")
+        sb.Append("可制作 ")
             .Append(this.DirectRecipeCount)
             .Append(" 种成品（")
             .Append(levelRange)
@@ -185,31 +185,31 @@ public sealed class MaterialUsageSummary
         var extraTags = new List<string>();
         if (this.IsQuestOnlyUsage)
         {
-            extraTags.Add("仅用于任务专属配方");
+            extraTags.Add("仅用于任务配方");
         }
 
         if (this.MasterBookUsageCount > 0)
         {
-            extraTags.Add($"含 {this.MasterBookUsageCount} 种秘籍配方");
+            extraTags.Add($"秘籍配方 {this.MasterBookUsageCount} 种");
         }
 
         if (this.ExpertUsageCount > 0)
         {
-            extraTags.Add($"含 {this.ExpertUsageCount} 种高难配方");
+            extraTags.Add($"高难度配方 {this.ExpertUsageCount} 种");
         }
 
         if (this.TransitiveMaxLevel > this.DirectMaxLevel)
         {
             var transBand = GetExpansionShortLabel(GetExpansionBand(this.TransitiveMaxLevel));
-            extraTags.Add($"经半成品最高延伸至 Lv.{this.TransitiveMaxLevel}（{transBand}）");
+            extraTags.Add($"制成半成品后，可用于最高 Lv.{this.TransitiveMaxLevel} 的配方（{transBand}）");
         }
 
         if (extraTags.Count > 0)
         {
-            sb.Append("用途特征：").AppendLine(string.Join("；", extraTags));
+            sb.Append("配方说明：").AppendLine(string.Join("；", extraTags));
         }
 
-        sb.AppendLine("代表成品（按配方等级从高到低）：");
+        sb.AppendLine("成品示例（按配方等级从高到低排列）：");
         var limit = Math.Min(maxListed, this.Usages.Count);
         for (var i = 0; i < limit; i++)
         {
@@ -218,12 +218,12 @@ public sealed class MaterialUsageSummary
 
         if (this.Usages.Count > limit)
         {
-            sb.Append("• ……另有 ").Append(this.Usages.Count - limit).AppendLine(" 种成品");
+            sb.Append("• 另有 ").Append(this.Usages.Count - limit).AppendLine(" 种成品");
         }
 
         if (includeClickHint)
         {
-            sb.Append("提示：点击“用途 / 版本”列可打开完整反查清单。");
+            sb.Append("点击“用途 / 版本”列查看全部配方。");
         }
 
         return sb.ToString().TrimEnd();
@@ -489,11 +489,11 @@ public static class MaterialUsageIndexBuilder
         public RecipeUsageEntry ToEntry()
         {
             var displayName = string.IsNullOrEmpty(this.resultItemName)
-                ? $"物品 #{this.resultItemId}"
+                ? $"未知物品（编号 {this.resultItemId}）"
                 : this.resultItemName;
             var jobSummary = this.craftJobs.Count <= 2
-                ? string.Join("/", this.craftJobs)
-                : $"{this.craftJobs[0]}/{this.craftJobs[1]}等{this.craftJobs.Count}职";
+                ? string.Join("、", this.craftJobs)
+                : $"{this.craftJobs[0]}、{this.craftJobs[1]}等 {this.craftJobs.Count} 个职业";
 
             return new RecipeUsageEntry(
                 this.resultItemId,

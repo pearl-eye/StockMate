@@ -24,8 +24,8 @@ public sealed class SaddleBagWindowGate(
     public uint ZoneTerritoryId { get; } = zoneTerritoryId;
     public bool IsOpenTarget => this.Target == SaddleBagTarget.OpenSaddleBag;
     public string StatusDescription => this.IsOpenTarget
-        ? "正在打开陆行鸟鞍囊窗口并核对库存……"
-        : "正在关闭陆行鸟鞍囊窗口……";
+        ? "正在打开陆行鸟鞍囊并核对库存"
+        : "正在关闭陆行鸟鞍囊";
 
     public SaddleBagGateAction Step(
         long nowMs, ulong currentContentId, uint currentZone, bool bellOpen,
@@ -34,15 +34,15 @@ public sealed class SaddleBagWindowGate(
         error = string.Empty;
         if (currentContentId != this.OwnerContentId || currentZone != this.ZoneTerritoryId)
         {
-            error = "切换陆行鸟鞍囊时角色或场景改变。";
+            error = "角色或场景已切换，请稍后重试。";
         }
         else if (nowMs - startedMs >= timeoutMs)
         {
-            error = $"{this.StatusDescription}超时。";
+            error = this.IsOpenTarget ? "打开陆行鸟鞍囊或核对库存超时，请稍后重试。" : "关闭陆行鸟鞍囊超时，请手动关闭后重试。";
         }
         else if (bellOpen)
         {
-            error = "雇员界面仍在使用中，无法切换陆行鸟鞍囊。";
+            error = "请关闭雇员界面后再操作陆行鸟鞍囊。";
         }
 
         if (error.Length != 0 || blocked)

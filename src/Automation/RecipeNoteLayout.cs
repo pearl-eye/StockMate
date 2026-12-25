@@ -23,8 +23,8 @@ public static class RecipeNoteLayout
         RecipeNoteDockMode.Below => "下方",
         RecipeNoteDockMode.Above => "上方",
         RecipeNoteDockMode.Free => "自由拖动",
-        RecipeNoteDockMode.SummaryOnly => "仅摘要条",
-        _ => "自动贴边",
+        RecipeNoteDockMode.SummaryOnly => "仅显示摘要",
+        _ => "自动贴靠窗口边缘",
     };
 
     public static RecipeDockPlacement ComputePlacement(

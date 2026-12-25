@@ -560,7 +560,7 @@ public static class RetainerOrganizationPlanner
                     MatchedRuleId = rule.RuleId,
                     MatchedRuleName = rule.GetEffectiveTitle(),
                     TargetRetainerKey = null,
-                    TargetRetainerName = $"{rule.GetEffectiveTitle()}（满仓）",
+                    TargetRetainerName = $"{rule.GetEffectiveTitle()}（仓库已满）",
                     RuleCandidateRetainerKeys = candidateKeys,
                     Effect = OrganizationMoveEffect.TargetPoolFull,
                     EstimatedNewTargetSlots = neededSlots,

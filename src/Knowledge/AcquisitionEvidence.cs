@@ -25,17 +25,24 @@ public sealed record AcquisitionEvidence(
 {
     public static string GetOriginLabel(EvidenceOrigin origin) => origin switch
     {
-        EvidenceOrigin.GameTable => "游戏表",
-        EvidenceOrigin.BuiltInRulePack => "内置规则包",
-        EvidenceOrigin.DropIndex => "掉落索引",
-        EvidenceOrigin.ManualOverride => "人工覆盖",
-        EvidenceOrigin.ImportedPack => "导入规则包",
-        _ => "未知来源",
+        EvidenceOrigin.GameTable => "常规获取",
+        EvidenceOrigin.BuiltInRulePack => "玩法奖励",
+        EvidenceOrigin.DropIndex => "已知掉落",
+        EvidenceOrigin.ManualOverride => "个人设置",
+        EvidenceOrigin.ImportedPack => "自定义来源",
+        _ => "其他来源",
     };
 
     public string FormatLine()
     {
         var gate = string.IsNullOrWhiteSpace(this.GateNote) ? string.Empty : $"（{this.GateNote}）";
-        return $"[{GetOriginLabel(this.Origin)}] {RulePolicy.GetDisplayName(this.SourceType)}：{this.Detail}{gate}";
+        var source = RulePolicy.GetDisplayName(this.SourceType);
+        var label = this.Origin switch
+        {
+            EvidenceOrigin.GameTable or EvidenceOrigin.BuiltInRulePack => source,
+            EvidenceOrigin.DropIndex => GetOriginLabel(this.Origin),
+            _ => $"[{GetOriginLabel(this.Origin)}] {source}",
+        };
+        return $"{label}：{this.Detail}{gate}";
     }
 }

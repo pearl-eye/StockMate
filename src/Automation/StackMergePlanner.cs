@@ -256,13 +256,13 @@ public static class StackMergePlanner
     {
         if (isProtected)
         {
-            blockedReason = "已加入永久保护白名单，禁止降质。";
+            blockedReason = "物品已开启永久保护，无法降低品质。";
             return false;
         }
 
         if (!knowledgeReady && scope != LowerQualityExpansionScope.AllExpansions)
         {
-            blockedReason = "材料知识索引正在后台加载，暂不开放版本过滤降质。";
+            blockedReason = "正在加载材料的版本信息，请稍后再按版本选择要降低品质的材料。";
             return false;
         }
 
@@ -271,13 +271,13 @@ public static class StackMergePlanner
             case LowerQualityExpansionScope.LegacyUpTo6x:
                 if (maxExpansionBand == UsageExpansionBand.Dt7x)
                 {
-                    blockedReason = "当前 7.x 材料，默认保留 HQ。";
+                    blockedReason = "7.x 版本的材料默认保留高品质。";
                     return false;
                 }
 
                 if (maxExpansionBand == UsageExpansionBand.None)
                 {
-                    blockedReason = "无制作配方版本信息，按保守策略排除（仅“全部版本”可选）。";
+                    blockedReason = "无法确定材料所属的版本。选择“全部版本”后可降低品质。";
                     return false;
                 }
 
@@ -287,13 +287,13 @@ public static class StackMergePlanner
             case LowerQualityExpansionScope.EarlyUpTo5x:
                 if (maxExpansionBand is UsageExpansionBand.Ew6x or UsageExpansionBand.Dt7x)
                 {
-                    blockedReason = "6.x / 7.x 材料，超出早期版本降质范围。";
+                    blockedReason = "当前只对 2.x 至 5.x 版本的材料降低品质，已跳过 6.x 和 7.x 版本的材料。";
                     return false;
                 }
 
                 if (maxExpansionBand == UsageExpansionBand.None)
                 {
-                    blockedReason = "无制作配方版本信息，按保守策略排除（仅“全部版本”可选）。";
+                    blockedReason = "无法确定材料所属的版本。选择“全部版本”后可降低品质。";
                     return false;
                 }
 
@@ -305,17 +305,17 @@ public static class StackMergePlanner
                 return true;
 
             default:
-                blockedReason = "未知的降质范围配置。";
+                blockedReason = "请选择要降低品质的材料版本。";
                 return false;
         }
     }
 
     public static string GetLowerQualityScopeLabel(LowerQualityExpansionScope scope) => scope switch
     {
-        LowerQualityExpansionScope.LegacyUpTo6x => "老版本 2.x~6.x（排除 7.x）",
-        LowerQualityExpansionScope.EarlyUpTo5x => "早期 2.x~5.x（排除 6.x/7.x）",
-        LowerQualityExpansionScope.AllExpansions => "全部版本（含 7.x，慎用）",
-        _ => "老版本 2.x~6.x（排除 7.x）",
+        LowerQualityExpansionScope.LegacyUpTo6x => "2.x 至 6.x 版本",
+        LowerQualityExpansionScope.EarlyUpTo5x => "2.x 至 5.x 版本",
+        LowerQualityExpansionScope.AllExpansions => "全部版本（包括 7.x，请谨慎选择）",
+        _ => "2.x 至 6.x 版本",
     };
 
     /// <summary>

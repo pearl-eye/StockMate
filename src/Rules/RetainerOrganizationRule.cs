@@ -97,19 +97,19 @@ public sealed class RetainerOrganizationRule
         if (this.ExpansionBands.Count > 0)
         {
             var bands = string.Join(
-                "|",
+                "、",
                 this.ExpansionBands
                     .Distinct()
                     .OrderByDescending(static b => (int)b)
                     .Select(MaterialUsageSummary.GetExpansionShortLabel));
-            var suffix = this.ExpansionMode == ExpansionMatchMode.IntroducedInBand ? "新材" : "含复用";
-            blocks.Add($"{bands}{suffix}");
+            var suffix = this.ExpansionMode == ExpansionMatchMode.IntroducedInBand ? "新增材料" : "使用的材料（含旧版本材料）";
+            blocks.Add($"{bands} {suffix}");
         }
 
         if (this.Sources.Count > 0)
         {
             var srcText = string.Join(
-                "|",
+                "、",
                 this.Sources
                     .Distinct()
                     .Select(RulePolicy.GetDisplayName));
@@ -119,7 +119,7 @@ public sealed class RetainerOrganizationRule
         if (this.MaterialCategories.Count > 0)
         {
             var catText = string.Join(
-                "|",
+                "、",
                 this.MaterialCategories
                     .Distinct()
                     .Select(GetMaterialCategoryDisplayName));
@@ -133,7 +133,7 @@ public sealed class RetainerOrganizationRule
 
         if (this.RequireMasterOrExpert)
         {
-            blocks.Add("秘籍/高难");
+            blocks.Add("秘籍或高难度配方");
         }
 
         if (this.VerdictFilter == OrganizationVerdictFilter.LowDifficultyOnly)
@@ -147,10 +147,10 @@ public sealed class RetainerOrganizationRule
 
         if (!string.IsNullOrWhiteSpace(this.WhitelistNoteKeyword))
         {
-            blocks.Add($"备注含“{this.WhitelistNoteKeyword.Trim()}”");
+            blocks.Add($"备注包含“{this.WhitelistNoteKeyword.Trim()}”");
         }
 
-        return blocks.Count > 0 ? string.Join(" + ", blocks) : "全部剩余制作材料（兜底）";
+        return blocks.Count > 0 ? string.Join("，", blocks) : "其余所有制作材料";
     }
 
     public RetainerOrganizationRule Clone() => new()
@@ -181,12 +181,12 @@ public sealed class RetainerOrganizationRule
 
     public static string GetMaterialCategoryDisplayName(MaterialCategoryGroup group) => group switch
     {
-        MaterialCategoryGroup.MetalStone => "金属/石材",
+        MaterialCategoryGroup.MetalStone => "金属与石材",
         MaterialCategoryGroup.Lumber => "木材",
-        MaterialCategoryGroup.ClothLeather => "布料/皮革",
-        MaterialCategoryGroup.BoneAlchemy => "骨材/炼金",
-        MaterialCategoryGroup.IngredientSeafood => "食材/水产",
-        MaterialCategoryGroup.PartsOther => "部件/杂项",
+        MaterialCategoryGroup.ClothLeather => "布料与皮革",
+        MaterialCategoryGroup.BoneAlchemy => "骨材与炼金材料",
+        MaterialCategoryGroup.IngredientSeafood => "食材与水产",
+        MaterialCategoryGroup.PartsOther => "部件与杂项",
         _ => "其他",
     };
 

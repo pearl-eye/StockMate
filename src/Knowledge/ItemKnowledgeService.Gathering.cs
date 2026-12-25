@@ -103,7 +103,7 @@ public sealed partial class ItemKnowledgeService
                     continue;
                 }
 
-                var hiddenSuffix = info.IsHidden ? "·隐藏" : string.Empty;
+                var hiddenSuffix = info.IsHidden ? "、隐藏物品" : string.Empty;
                 var collector = GetCollector(collectors, info.ItemId);
                 if (isTimed)
                 {
@@ -111,7 +111,7 @@ public sealed partial class ItemKnowledgeService
                 }
                 else
                 {
-                    collector.AddAnyTimeGathering($"{gatherTypeName}（随时{hiddenSuffix}）：{placeName}");
+                    collector.AddAnyTimeGathering($"{gatherTypeName}{hiddenSuffix}：{placeName}");
                 }
             }
         }
@@ -130,27 +130,27 @@ public sealed partial class ItemKnowledgeService
                 && transient.EphemeralStartTime != transient.EphemeralEndTime;
             if (isEphemeral)
             {
-                timedTag = "限时精选";
+                timedTag = "限时采集点（精选）";
                 return true;
             }
 
             var rareTable = transient.GatheringRarePopTimeTable.ValueNullable;
             if (rareTable.HasValue && rareTable.Value.RowId != 0)
             {
-                timedTag = gp.GatheringSubCategory.RowId != 0 ? "传说/限时" : "限时/未知";
+                timedTag = gp.GatheringSubCategory.RowId != 0 ? "传说采集点" : "未知采集点";
                 return true;
             }
         }
 
         if (gp.Type == 4)
         {
-            timedTag = gp.GatheringSubCategory.RowId != 0 ? "传说/限时" : "限时/未知";
+            timedTag = gp.GatheringSubCategory.RowId != 0 ? "传说采集点" : "未知采集点";
             return true;
         }
 
         if (gp.GatheringSubCategory.RowId != 0)
         {
-            timedTag = "传说/限时";
+            timedTag = "传说采集点";
             return true;
         }
 
@@ -212,11 +212,11 @@ public sealed partial class ItemKnowledgeService
                 var collector = GetCollector(collectors, itemId);
                 if (note.IsShadowNode)
                 {
-                    collector.AddTimedGathering($"刺鱼（鱼影/限时）：{placeName}");
+                    collector.AddTimedGathering($"刺鱼（限时鱼影）：{placeName}");
                 }
                 else
                 {
-                    collector.AddAnyTimeGathering($"刺鱼（随时）：{placeName}");
+                    collector.AddAnyTimeGathering($"刺鱼：{placeName}");
                 }
             }
         }
@@ -293,7 +293,7 @@ public sealed partial class ItemKnowledgeService
 
             if (fp.OceanStars > 0)
             {
-                collector.AddTimedGathering("海钓（限时航班）");
+                collector.AddTimedGathering("出海垂钓（定时开船）");
                 continue;
             }
 
@@ -311,7 +311,7 @@ public sealed partial class ItemKnowledgeService
 
             if (fp.IsHidden || fp.GatheringSubCategory.RowId != 0 || directSpotRare || allSpotsRare)
             {
-                collector.AddTimedGathering($"捕鱼（特殊/传承录条件）：{spotPlace}");
+                collector.AddTimedGathering($"捕鱼（特殊条件或需要传承录）：{spotPlace}");
             }
             else if (hasMappedSpots || hasDirectSpot)
             {
@@ -344,7 +344,7 @@ public sealed partial class ItemKnowledgeService
                 {
                     var reason = parts.Length > 1 && !string.IsNullOrWhiteSpace(parts[1])
                         ? parts[1].Trim()
-                        : "限时/特定天气";
+                        : "限定时间或天气";
                     result[itemId] = reason;
                 }
             }
@@ -454,7 +454,7 @@ public sealed partial class ItemKnowledgeService
             var detail = ordered.Count > 3
                 ? $"{string.Join("；", preview)} 等（共 {ordered.Count} 处）"
                 : string.Join("；", preview);
-            var gateNote = allGated ? "需前置任务/成就/军衔解锁" : null;
+            var gateNote = allGated ? "需要完成任务、达成成就或达到指定军衔" : null;
             output.Add(new AcquisitionEvidence(type, EvidenceOrigin.GameTable, detail, gateNote));
         }
 

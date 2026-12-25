@@ -113,15 +113,15 @@ public sealed class ExpandedRecipeMaterial
     {
         if (this.IsDirectIngredient && this.IsIntermediateCraftable)
         {
-            return "直接半成品";
+            return "成品所需半成品";
         }
 
         if (this.IsDirectIngredient)
         {
-            return "直接原料";
+            return "成品所需原料";
         }
 
-        return this.IsIntermediateCraftable ? $"子配方半成品(L{this.MinDepth})" : $"递归底料(L{this.MinDepth})";
+        return this.IsIntermediateCraftable ? $"半成品（第 {this.MinDepth} 层配方）" : $"基础原料（第 {this.MinDepth} 层配方）";
     }
 }
 
@@ -167,8 +167,8 @@ public static class WhitelistPresetCatalogBuilder
     public static string GetCategoryDisplayName(WhitelistPresetCategory category) => category switch
     {
         WhitelistPresetCategory.CurrentExpansionGear => "当前版本装备",
-        WhitelistPresetCategory.BurstTinctures => "副本爆发药与药茶",
-        WhitelistPresetCategory.LegacyCapGear => "历代满级最高制作装",
+        WhitelistPresetCategory.BurstTinctures => "战斗药水与生产采集药茶",
+        WhitelistPresetCategory.LegacyCapGear => "历代满级制作装备",
         _ => "其他预设",
     };
 
@@ -231,7 +231,7 @@ public static class WhitelistPresetCatalogBuilder
             var iLvl = (int)tier.Key.ItemLevel;
             var rarity = tier.Key.Rarity;
 
-            var roleText = role == CraftedGearRole.Combat ? "战职" : "生产采集";
+            var roleText = role == CraftedGearRole.Combat ? "战斗职业" : "生产与采集职业";
             var rarityText = rarity == 2 ? "绿装" : "白装";
             var series = ExtractSeriesSummary(items.Select(static i => i.Name).ToList(), role);
             var isLatestCombat = role == CraftedGearRole.Combat && tier.Key.ItemLevel == highestCombatIlvl;
@@ -240,10 +240,10 @@ public static class WhitelistPresetCatalogBuilder
 
             var prefix = isLatest ? "最新" : expLabel;
             var seriesBracket = string.IsNullOrEmpty(series) ? string.Empty : $"（{series}）";
-            var title = $"{prefix} {roleText}{rarityText} · i{iLvl}{seriesBracket}";
+            var title = $"{prefix} {roleText}{rarityText} · 物品等级 {iLvl}{seriesBracket}";
             var shortSeries = string.IsNullOrEmpty(series) ? $"{roleText}{rarityText}" : series;
-            var shortTag = $"预设：i{iLvl} {shortSeries}";
-            var subtitle = $"Lv.{capLevel} {roleText}{rarityText} · 装等 {iLvl} · 共 {items.Count} 件成品";
+            var shortTag = $"预设：物品等级 {iLvl} {shortSeries}";
+            var subtitle = $"Lv.{capLevel} {roleText}{rarityText} · 物品等级 {iLvl} · 共 {items.Count} 件装备";
 
             output.Add(new WhitelistPresetDefinition
             {
@@ -302,10 +302,10 @@ public static class WhitelistPresetCatalogBuilder
                 var iLvl = (int)tier.Key;
                 var seriesName = ExtractTinctureDisplayName(items.Select(static i => i.Name).ToList());
                 var isLatest = tier.Key == highestIlvl;
-                var prefix = isLatest ? "最新爆发药" : "爆发药";
-                var title = $"{prefix} · i{iLvl}（{seriesName}）";
-                var shortTag = $"预设：{seriesName}(i{iLvl})";
-                var subtitle = $"战斗 30 秒爆发药 · 装等 {iLvl} · 共 {items.Count} 种（{string.Join(" / ", items.Select(static i => i.Name))}）";
+                var prefix = isLatest ? "最新战斗药水" : "战斗药水";
+                var title = $"{prefix} · 物品等级 {iLvl}（{seriesName}）";
+                var shortTag = $"预设：{seriesName}（物品等级 {iLvl}）";
+                var subtitle = $"持续 30 秒 · 物品等级 {iLvl} · 共 {items.Count} 种（{string.Join("、", items.Select(static i => i.Name))}）";
 
                 output.Add(new WhitelistPresetDefinition
                 {
@@ -338,9 +338,9 @@ public static class WhitelistPresetCatalogBuilder
             {
                 PresetId = $"dohl_draught_{iLvl}",
                 Category = WhitelistPresetCategory.BurstTinctures,
-                Title = $"最新生产采集药茶 · i{iLvl}（{items[0].Name}等）",
-                ShortTag = $"预设：生产药茶(i{iLvl})",
-                Subtitle = $"生产/采集 15 分钟药水 · 装等 {iLvl} · 共 {items.Count} 种（{names}）",
+                Title = $"最新生产与采集药茶 · 物品等级 {iLvl}（{items[0].Name}等）",
+                ShortTag = $"预设：生产与采集药茶（物品等级 {iLvl}）",
+                Subtitle = $"持续 15 分钟 · 物品等级 {iLvl} · 共 {items.Count} 种（{names}）",
                 IsLatestHighlight = false,
                 EquipLevel = maxCapLevel,
                 MinItemLevel = iLvl,
@@ -377,9 +377,9 @@ public static class WhitelistPresetCatalogBuilder
                 {
                     PresetId = $"legacy_{capLevel}_combat_{iLvl}",
                     Category = WhitelistPresetCategory.LegacyCapGear,
-                    Title = $"{capLevel}级 战职最高绿装 · i{iLvl}{seriesBracket}",
-                    ShortTag = $"预设：{capLevel}级{(string.IsNullOrEmpty(series) ? "战职绿装" : series)}(i{iLvl})",
-                    Subtitle = $"{expLabel} 满级新手推荐 · Lv.{capLevel} 战职绿装 · 装等 {iLvl} · 共 {items.Count} 件成品",
+                    Title = $"{capLevel}级 战斗职业绿装 · 物品等级 {iLvl}{seriesBracket}",
+                    ShortTag = $"预设：{capLevel}级{(string.IsNullOrEmpty(series) ? "战斗职业绿装" : series)}（物品等级 {iLvl}）",
+                    Subtitle = $"{expLabel} · Lv.{capLevel} 战斗职业绿装 · 物品等级 {iLvl} · 共 {items.Count} 件装备",
                     IsLatestHighlight = false,
                     EquipLevel = capLevel,
                     MinItemLevel = iLvl,
@@ -429,7 +429,7 @@ public static class WhitelistPresetCatalogBuilder
                     {
                         var minIlvl = (int)items.Min(static i => i.ItemLevel);
                         var maxIlvl = (int)items.Max(static i => i.ItemLevel);
-                        var ilvlText = minIlvl == maxIlvl ? $"i{maxIlvl}" : $"i{minIlvl}~{maxIlvl}";
+                        var ilvlText = minIlvl == maxIlvl ? $"{maxIlvl}" : $"{minIlvl}～{maxIlvl}";
                         var rarityText = chosenRarity == 3 ? "蓝装" : "绿装";
                         var series = ExtractSeriesSummary(items.Select(static i => i.Name).ToList(), CraftedGearRole.CrafterGatherer);
                         var seriesBracket = string.IsNullOrEmpty(series) ? string.Empty : $"（{series}）";
@@ -438,9 +438,9 @@ public static class WhitelistPresetCatalogBuilder
                         {
                             PresetId = $"legacy_{capLevel}_dohl_{maxIlvl}",
                             Category = WhitelistPresetCategory.LegacyCapGear,
-                            Title = $"{capLevel}级 生产采集最高{rarityText} · {ilvlText}{seriesBracket}",
-                            ShortTag = $"预设：{capLevel}级{(string.IsNullOrEmpty(series) ? "生产采集装" : series)}({ilvlText})",
-                            Subtitle = $"{expLabel} 满级生产采集套 · Lv.{capLevel} · 装等 {ilvlText} · 共 {items.Count} 件成品",
+                            Title = $"{capLevel}级 生产与采集职业{rarityText} · 物品等级 {ilvlText}{seriesBracket}",
+                            ShortTag = $"预设：{capLevel}级{(string.IsNullOrEmpty(series) ? "生产与采集装备" : series)}（物品等级 {ilvlText}）",
+                            Subtitle = $"{expLabel} · Lv.{capLevel} 生产与采集职业满级套装 · 物品等级 {ilvlText} · 共 {items.Count} 件装备",
                             IsLatestHighlight = false,
                             EquipLevel = capLevel,
                             MinItemLevel = minIlvl,
@@ -598,7 +598,7 @@ public static class WhitelistPresetCatalogBuilder
     {
         if (names.Count == 0)
         {
-            return "爆发药";
+            return "战斗药水";
         }
 
         var sample = names[0];
@@ -617,7 +617,7 @@ public static class WhitelistPresetCatalogBuilder
     {
         if (names.Count == 0)
         {
-            return "爆发药";
+            return "战斗药水";
         }
 
         var sample = names[0];
@@ -680,7 +680,7 @@ public static class WhitelistPresetExpander
             list.Add(new ExpandedRecipeMaterial
             {
                 ItemId = acc.ItemId,
-                DisplayName = string.IsNullOrEmpty(acc.Name) ? $"物品 #{acc.ItemId}" : acc.Name,
+                DisplayName = string.IsNullOrEmpty(acc.Name) ? $"未知物品（编号 {acc.ItemId}）" : acc.Name,
                 IconId = acc.IconId,
                 IsDirectIngredient = acc.IsDirectIngredient,
                 IsIntermediateCraftable = acc.IsIntermediateCraftable,

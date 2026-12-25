@@ -45,7 +45,7 @@ public sealed class BellSession
 
         if (this.IsCoolingDown(nowMs) || player == 0 || territory == 0)
         {
-            this.Stop(this.IsCoolingDown(nowMs) ? "刚刚已请求开铃，请稍后再试。" : "请先登录角色并等待场景加载。");
+            this.Stop(this.IsCoolingDown(nowMs) ? "刚刚尝试过打开传唤铃，请稍后再试。" : "请先登录角色并等待场景加载。");
             this.clearAt = nowMs + 5000;
             return;
         }
@@ -69,7 +69,7 @@ public sealed class BellSession
     {
         if (this.IsPending && (player != this.owner || territory != this.zone))
         {
-            return Abort("角色或地图已切换，已停止找铃。");
+            return Abort("角色或地图已切换，已停止寻找传唤铃。");
         }
 
         if (engaged)
@@ -101,7 +101,7 @@ public sealed class BellSession
 
         if (nowMs >= this.deadline)
         {
-            return Abort(this.IsSearching ? "45 秒内未找到可交互的传唤铃，已停止。" : "雇员列表未打开，请靠近传唤铃并确认没有遮挡后重试。");
+            return Abort(this.IsSearching ? "45 秒内未找到可用的传唤铃，已停止寻找。" : "雇员列表未打开，请靠近传唤铃并确认没有遮挡后重试。");
         }
 
         if (!this.IsSearching)
@@ -133,14 +133,14 @@ public sealed class BellSession
         {
             this.Phase = BellPhase.Opening;
             this.deadline = this.cooldown = nowMs + 5000;
-            this.Message = $"正在与 {hit.Distance:F1} 米外的传唤铃交互，等待雇员列表…";
+            this.Message = $"正在打开 {hit.Distance:F1} 米外的传唤铃，等待雇员列表显示……";
             return hit.Index;
         }
 
         var hint = nearest is { } near
-            ? $"最近的传唤铃距你 {near.Distance:F1} 米，{(near.Targetable ? "请再靠近一些" : "暂时不可交互")}"
+            ? $"最近的传唤铃距你 {near.Distance:F1} 米，{(near.Targetable ? "请再靠近一些" : "暂时无法使用")}"
             : "附近未发现传唤铃";
-        this.Message = $"{hint} · 走近后自动打开（{(this.deadline - nowMs + 999) / 1000} 秒）";
+        this.Message = $"{hint}。靠近后自动打开传唤铃，剩余 {(this.deadline - nowMs + 999) / 1000} 秒。";
         return -1;
 
         int Abort(string reason)
