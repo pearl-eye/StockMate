@@ -249,6 +249,49 @@ public sealed class SpecialWeaponCatalog
         }
 
         var itemAchievements = ConvertUintArrayMap(raw.ItemAchievements);
+        var itemsByAchievement = byItemId.Values
+            .SelectMany(item => itemAchievements.GetValueOrDefault(item.ItemId, Array.Empty<uint>()),
+                (item, id) => (Item: item, AchievementId: id))
+            .ToLookup(entry => entry.AchievementId, entry => entry.Item);
+        var shared = itemsByAchievement
+            .Where(group => group.Select(item => (item.SeriesCode, item.JobId)).Distinct().Count() > 1)
+            .Select(group => group.Key)
+            .ToHashSet();
+
+        var proofs = new Dictionary<uint, IReadOnlyList<uint>>();
+        foreach (var (itemId, ids) in itemAchievements)
+        {
+            if (!byItemId.TryGetValue(itemId, out var item))
+            {
+                continue;
+            }
+
+            var valid = ids.Where(id => !shared.Contains(id)
+                && !IsRepeatedBozjaAchievement(item, itemsByAchievement[id])).ToArray();
+            if (valid.Length > 0)
+            {
+                proofs[itemId] = valid;
+            }
+        }
+
+        foreach (var series in seriesList.Where(series => series.Group == SpecialWeaponSeriesGroup.Ultimate))
+        {
+            foreach (var stage in series.Stages)
+            {
+                var weapons = stage.ItemIds.Where(id => id != 0).ToArray();
+                if (weapons.Length == 0)
+                {
+                    continue;
+                }
+
+                var common = shared.Where(id => weapons.All(weapon =>
+                    itemAchievements.TryGetValue(weapon, out var ids) && ids.Contains(id))).ToArray();
+                if (common.Length == 1)
+                {
+                    stage.ClearAchievementId = common[0];
+                }
+            }
+        }
 
         return new SpecialWeaponCatalog(new SpecialWeaponCatalogData
         {
@@ -257,8 +300,20 @@ public sealed class SpecialWeaponCatalog
             ReplicaGroups = replicaGroups,
             AdditionalItemGroups = additionalGroups,
             ItemAchievements = itemAchievements,
+            AmbiguousAchievementIds = shared,
+            ItemProofAchievements = proofs,
             AllKnownItemIds = allIds,
         });
+    }
+
+    private static bool IsRepeatedBozjaAchievement(
+        SpecialWeaponClassification item,
+        IEnumerable<SpecialWeaponClassification> relatedItems)
+    {
+        // 阶段索引从 0 开始。改良型裁决沿用的裁决成就只能证明同职业的裁决阶段。
+        return item.SeriesCode == "Bozja" && item.StageIndex == 4
+            && relatedItems.Any(other => other.SeriesCode == item.SeriesCode
+                && other.JobId == item.JobId && other.StageIndex == 3);
     }
 
     public bool IsSpecialWeapon(uint itemId)

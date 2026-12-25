@@ -118,6 +118,8 @@ public sealed class SpecialWeaponStageDefinition
 
     public required uint TotemItemId { get; init; }
 
+    public uint ClearAchievementId { get; internal set; }
+
     public required uint ShieldItemId { get; init; }
 
     /// <summary>与所属系列 JobIds 等长；0 表示该职业在此阶段没有对应武器。</summary>
@@ -157,7 +159,13 @@ public sealed class SpecialWeaponCatalogData
 
     public required IReadOnlyDictionary<uint, IReadOnlyList<uint>> AdditionalItemGroups { get; init; }
 
+    /// <summary>目录中的原始关联，包含多个职业共用的成就。</summary>
     public required IReadOnlyDictionary<uint, IReadOnlyList<uint>> ItemAchievements { get; init; }
+
+    public IReadOnlySet<uint> AmbiguousAchievementIds { get; init; } = new HashSet<uint>();
+
+    public IReadOnlyDictionary<uint, IReadOnlyList<uint>> ItemProofAchievements { get; init; }
+        = new Dictionary<uint, IReadOnlyList<uint>>();
 
     public required IReadOnlySet<uint> AllKnownItemIds { get; init; }
 }
@@ -200,6 +208,10 @@ public sealed class SpecialWeaponSlotStatus
 public sealed class SpecialWeaponStageProgress
 {
     public required SpecialWeaponStageDefinition Stage { get; init; }
+
+    public uint ClearAchievementId => this.Stage.ClearAchievementId;
+
+    public bool IsStageClearedByAchievement { get; init; }
 
     public required int CollectedCount { get; init; }
 

@@ -239,6 +239,9 @@ public static class SpecialWeaponEvaluator
             stageProgress.Add(new SpecialWeaponStageProgress
             {
                 Stage = stage,
+                IsStageClearedByAchievement = achievementDataLoaded
+                    && stage.ClearAchievementId != 0
+                    && isAchievementCompleted(stage.ClearAchievementId),
                 CollectedCount = collectedByStage[s],
                 TotalAvailableCount = availableByStage[s],
                 TotemQuantity = totemQty,
@@ -310,7 +313,7 @@ public static class SpecialWeaponEvaluator
         SpecialWeaponCatalogData catalog)
     {
         var result = new List<uint>();
-        if (catalog.ItemAchievements.TryGetValue(itemId, out var list))
+        if (catalog.ItemProofAchievements.TryGetValue(itemId, out var list))
         {
             for (var i = 0; i < list.Count; i++)
             {
@@ -321,7 +324,7 @@ public static class SpecialWeaponEvaluator
             }
         }
 
-        if (shieldId != 0 && catalog.ItemAchievements.TryGetValue(shieldId, out var shieldList))
+        if (shieldId != 0 && catalog.ItemProofAchievements.TryGetValue(shieldId, out var shieldList))
         {
             for (var i = 0; i < shieldList.Count; i++)
             {

@@ -97,6 +97,11 @@ internal sealed partial class SpecialWeaponsView
             if (ImGui.IsItemHovered())
             {
                 var tip = $"{sp.Stage.FullName}\n本阶段已收录：{sp.CollectedCount} / {sp.TotalAvailableCount}";
+                if (sp.ClearAchievementId != 0 && service.IsAchievementDataLoaded)
+                {
+                    tip += $"\n副本通关成就：{(sp.IsStageClearedByAchievement ? "已达成" : "未达成")}";
+                }
+
                 if (sp.Stage.TotemItemId != 0)
                 {
                     var totemName = UiFormat.ResolveItemDisplayName(
