@@ -14,6 +14,7 @@ internal sealed partial class OrganizationView
 {
     private void DrawRetainerSwapTab(string charKey, IReadOnlyList<RetainerScanInfo> retainers)
     {
+        this.autoBell.Draw(this.plugin);
         var swapService = this.plugin.RetainerSwap;
         if (!swapService.IsRunning && this.swapCharKey != charKey)
         {
@@ -91,7 +92,7 @@ internal sealed partial class OrganizationView
             ImGui.SetTooltip(blockedReason);
         }
 
-        ImGui.SameLine(0f, 8f);
+        ImGui.SameLine(0f, UiTheme.Scaled(8f));
         ImGui.BeginDisabled(!swapService.IsRunning);
         if (ImGui.Button("停止对换###swapStopBtn"u8))
         {
@@ -112,7 +113,7 @@ internal sealed partial class OrganizationView
         if (swapService.IsRunning)
         {
             UiFormat.DrawColoredTextWrapped(UiFormat.ColorAccent, swapService.CurrentStepDescription);
-            ImGui.ProgressBar(swapService.Progress, new Vector2(-1f, 18f),
+            ImGui.ProgressBar(swapService.Progress, new Vector2(-1f, UiTheme.Scaled(18f)),
                 $"已完成 {swapService.CompletedMoves} / {swapService.TotalPlannedMoves} 次移动（已访问 {swapService.CompletedVisits} 次）");
         }
         else
@@ -125,7 +126,7 @@ internal sealed partial class OrganizationView
 
         if (swapService.RecentLogs.Count > 0 && ImGui.CollapsingHeader("最近对换记录###OrgSwapLogs"u8))
         {
-            var height = MathF.Min(140f, (swapService.RecentLogs.Count * 20f) + 14f);
+            var height = MathF.Min(UiTheme.Scaled(140f), (swapService.RecentLogs.Count * UiTheme.Scaled(20f)) + UiTheme.Scaled(14f));
             if (ImGui.BeginChild("StockMateSwapLogs"u8, new Vector2(0f, height), true, ImGuiWindowFlags.None))
             {
                 for (var i = swapService.RecentLogs.Count - 1; i >= 0; i--)
@@ -145,7 +146,7 @@ internal sealed partial class OrganizationView
         var selected = retainers.FirstOrDefault(retainer => retainer.RetainerKey == key);
         ImGui.TextUnformatted(label);
         ImGui.SameLine();
-        ImGui.SetNextItemWidth(MathF.Max(120f, MathF.Min(400f, ImGui.GetContentRegionAvail().X - 110f)));
+        ImGui.SetNextItemWidth(MathF.Max(UiTheme.Scaled(120f), MathF.Min(UiTheme.Scaled(400f), ImGui.GetContentRegionAvail().X - UiTheme.Scaled(110f))));
         if (ImGui.BeginCombo(id, selected is null ? placeholder : FormatSwapRetainer(selected)))
         {
             foreach (var retainer in retainers)
@@ -196,7 +197,7 @@ internal sealed partial class OrganizationView
         {
             UiFormat.DrawColoredTextWrapped(UiFormat.ColorWarning,
                 $"检测到 {preview.Conflicts.Count} 处珍稀（Unique）冲突（将自动跳过并保留在原雇员，继续置换其余物品）：");
-            var height = MathF.Min(120f, (preview.Conflicts.Count * 20f) + 14f);
+            var height = MathF.Min(UiTheme.Scaled(120f), (preview.Conflicts.Count * UiTheme.Scaled(20f)) + UiTheme.Scaled(14f));
             if (ImGui.BeginChild("StockMateSwapConflicts"u8, new Vector2(0f, height), true, ImGuiWindowFlags.None))
             {
                 foreach (var conflict in preview.Conflicts)
@@ -243,7 +244,7 @@ internal sealed partial class OrganizationView
             return;
         }
 
-        ImGui.PushTextWrapPos(ImGui.GetCursorPosX() + 450f);
+        ImGui.PushTextWrapPos(ImGui.GetCursorPosX() + UiTheme.Scaled(450f));
         UiFormat.DrawColoredTextWrapped(UiFormat.ColorGold, $"{preview.RetainerNameA} ↔ {preview.RetainerNameB}（预计核验 {preview.TotalPlannedMoves} 次移动）");
         ImGui.TextWrapped($"{preview.RetainerNameA} 备注：{FormatSwapComment(preview.CommentA)} → {FormatSwapComment(this.swapCommentsOption ? preview.CommentB : preview.CommentA)}");
         ImGui.TextWrapped($"{preview.RetainerNameB} 备注：{FormatSwapComment(preview.CommentB)} → {FormatSwapComment(this.swapCommentsOption ? preview.CommentA : preview.CommentB)}");

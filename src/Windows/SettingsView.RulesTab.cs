@@ -10,8 +10,14 @@ using StockMate.Rules;
 
 namespace StockMate.Windows;
 
-internal sealed partial class FeaturesView
+internal sealed partial class SettingsView
 {
+    private const string ResetPopupId = "恢复默认策略###StockMateResetPolicy";
+    private static Vector2 PopupButtonSize => new Vector2(116f, 0f) * UiTheme.Scale;
+    private static Vector2 CardHandleSize => new Vector2(34f, 28f) * UiTheme.Scale;
+    private bool requestResetPopup;
+    private bool resetPopupOpen;
+
     private void DrawRulesTab()
     {
         PendingMove? pendingMove = null;
@@ -51,43 +57,54 @@ internal sealed partial class FeaturesView
             }
 
             ImGui.Spacing();
-            for (var i = 0; i < unconfigured.Count; i++)
+            var pendingHeight = MathF.Min(UiTheme.Scaled(150), ImGui.GetContentRegionAvail().Y * 0.35f);
+            if (ImGui.BeginChild("##StockMateUnconfigured"u8, new Vector2(0, MathF.Max(UiTheme.Scaled(85), pendingHeight)), false, ImGuiWindowFlags.None))
             {
-                this.DrawRuleCard(RuleTier.Unconfigured, unconfigured, i, ref pendingMove, ref policyChanged);
-                if (i < unconfigured.Count - 1)
+                for (var i = 0; i < unconfigured.Count; i++)
                 {
-                    ImGui.Separator();
+                    this.DrawRuleCard(RuleTier.Unconfigured, unconfigured, i, ref pendingMove, ref policyChanged);
                 }
             }
+
+            ImGui.EndChild();
 
             ImGui.Separator();
         }
 
-        var footerReserve = 42f;
-        var scrollHeight = MathF.Max(180f, ImGui.GetContentRegionAvail().Y - footerReserve);
+        var footerReserve = UiTheme.Scaled(50f);
+        var scrollHeight = MathF.Max(UiTheme.Scaled(180f), ImGui.GetContentRegionAvail().Y - footerReserve);
         if (ImGui.BeginChild("StockMateRulesScroll"u8, new Vector2(0f, scrollHeight), false, ImGuiWindowFlags.None))
         {
-            if (ImGui.BeginTable("StockMateTierTable"u8, 2, ImGuiTableFlags.BordersInnerV | ImGuiTableFlags.Resizable | ImGuiTableFlags.SizingStretchSame))
+            if (ImGui.BeginTable("StockMateTierTable"u8, 2,
+                ImGuiTableFlags.BordersInnerV | ImGuiTableFlags.Resizable | ImGuiTableFlags.SizingStretchSame))
             {
                 ImGui.TableSetupColumn("低难度捷径"u8, ImGuiTableColumnFlags.WidthStretch);
                 ImGui.TableSetupColumn("高难度加权"u8, ImGuiTableColumnFlags.WidthStretch);
-
+                // Keep card draw channels separate from the table's own splitter.
                 ImGui.TableNextColumn();
-                this.DrawTierColumn(
-                    RuleTier.LowShortcut,
-                    "低难度捷径（一票否决）",
-                    "命中任意一个即判低难度，忽略高难度来源与权重。",
-                    ref pendingMove,
-                    ref policyChanged);
+                if (ImGui.BeginChild("##LowRules"u8, Vector2.Zero, false, ImGuiWindowFlags.None))
+                {
+                    this.DrawTierColumn(
+                        RuleTier.LowShortcut,
+                        "低难度捷径（一票否决）",
+                        "命中任意一个即判低难度，忽略高难度来源与权重。",
+                        ref pendingMove,
+                        ref policyChanged);
+                }
 
+                ImGui.EndChild();
                 ImGui.TableNextColumn();
-                this.DrawTierColumn(
-                    RuleTier.HighWeighted,
-                    "高难度加权",
-                    "权重越大越难、越值得优先保留；设为 0 表示该来源不参与判定。",
-                    ref pendingMove,
-                    ref policyChanged);
+                if (ImGui.BeginChild("##HighRules"u8, Vector2.Zero, false, ImGuiWindowFlags.None))
+                {
+                    this.DrawTierColumn(
+                        RuleTier.HighWeighted,
+                        "高难度加权",
+                        "权重越大越难、越值得优先保留；设为 0 表示该来源不参与判定。",
+                        ref pendingMove,
+                        ref policyChanged);
+                }
 
+                ImGui.EndChild();
                 ImGui.EndTable();
             }
         }
@@ -163,7 +180,7 @@ internal sealed partial class FeaturesView
                     tier == RuleTier.LowShortcut
                         ? "把来源拖到这里###StockMateEmptyLow"u8
                         : "把来源拖到这里###StockMateEmptyHigh"u8,
-                    new Vector2(-1f, EmptyDropZoneHeight.Y)))
+                    new Vector2(-1f, UiTheme.Scaled(80f))))
             {
                 // 仅作为拖放目标使用。
             }
@@ -205,7 +222,15 @@ internal sealed partial class FeaturesView
         var displayName = RulePolicy.GetDisplayName(rule.Type);
 
         ImGui.PushID((int)rule.Type);
+        var draw = ImGui.GetWindowDrawList();
+        var min = ImGui.GetCursorScreenPos();
+        var width = ImGui.GetContentRegionAvail().X;
+        draw.ChannelsSplit(2);
+        draw.ChannelsSetCurrent(1);
         ImGui.BeginGroup();
+        ImGui.Dummy(new Vector2(width, UiTheme.Scaled(1)));
+        ImGui.Indent(UiTheme.Scaled(12));
+        ImGui.PushTextWrapPos(ImGui.GetCursorPosX() + width - UiTheme.Scaled(24));
 
         if (ImGui.Button("::##drag"u8, CardHandleSize))
         {
@@ -233,7 +258,7 @@ internal sealed partial class FeaturesView
         if (tier == RuleTier.HighWeighted)
         {
             var weight = rule.Weight;
-            ImGui.SetNextItemWidth(WeightInputWidth.X);
+            ImGui.SetNextItemWidth(UiTheme.Scaled(132f));
             if (ImGui.InputDouble("权重##weight"u8, ref weight, 0.5, 1.0, "%.2f"))
             {
                 if (this.plugin.Policy.TrySetWeight(rule.Type, weight))
@@ -263,7 +288,20 @@ internal sealed partial class FeaturesView
             ImGui.TextDisabled("绝对低难度，权重不生效（切回高难度时保留当前数值）。");
         }
 
+        ImGui.PopTextWrapPos();
+        ImGui.Unindent(UiTheme.Scaled(12));
+        ImGui.Dummy(new Vector2(0, UiTheme.Scaled(1)));
         ImGui.EndGroup();
+
+        var stripe = tier switch
+        {
+            RuleTier.LowShortcut => UiFormat.ColorSuccess,
+            RuleTier.HighWeighted => UiFormat.ColorWarning,
+            _ => UiFormat.ColorMuted,
+        };
+        draw.ChannelsSetCurrent(0);
+        UiFormat.DrawStripeCardFrame(min, new Vector2(min.X + width, ImGui.GetItemRectMax().Y), stripe);
+        draw.ChannelsMerge();
 
         if (pendingMove is not null)
         {

@@ -15,7 +15,7 @@ internal sealed partial class FeaturesView
     private void DrawStackAuditTable(List<StackMergeGroup> visible)
     {
         var stackMerge = this.plugin.StackMerge;
-        var tableHeight = MathF.Max(180f, ImGui.GetContentRegionAvail().Y);
+        var tableHeight = MathF.Max(UiTheme.Scaled(180f), ImGui.GetContentRegionAvail().Y);
         if (!ImGui.BeginTable(
                 "StockMateStackAuditTableV2"u8,
                 8,
@@ -33,14 +33,14 @@ internal sealed partial class FeaturesView
         }
 
         ImGui.TableSetupScrollFreeze(0, 1);
-        ImGui.TableSetupColumn("勾选"u8, ImGuiTableColumnFlags.WidthFixed, 54f);
-        ImGui.TableSetupColumn("物品"u8, ImGuiTableColumnFlags.WidthFixed, 188f);
-        ImGui.TableSetupColumn("品质"u8, ImGuiTableColumnFlags.WidthFixed, 54f);
-        ImGui.TableSetupColumn("体检类型"u8, ImGuiTableColumnFlags.WidthFixed, 108f);
-        ImGui.TableSetupColumn("占格 → 最少"u8, ImGuiTableColumnFlags.WidthFixed, 92f);
-        ImGui.TableSetupColumn("可省格数"u8, ImGuiTableColumnFlags.WidthFixed, 76f);
-        ImGui.TableSetupColumn("汇入目标"u8, ImGuiTableColumnFlags.WidthFixed, 152f);
-        ImGui.TableSetupColumn("全部分布位置"u8, ImGuiTableColumnFlags.WidthFixed, 300f);
+        ImGui.TableSetupColumn("勾选"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(54f));
+        ImGui.TableSetupColumn("物品"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(188f));
+        ImGui.TableSetupColumn("品质"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(54f));
+        ImGui.TableSetupColumn("体检类型"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(108f));
+        ImGui.TableSetupColumn("占格 → 最少"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(92f));
+        ImGui.TableSetupColumn("可省格数"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(76f));
+        ImGui.TableSetupColumn("汇入目标"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(152f));
+        ImGui.TableSetupColumn("全部分布位置"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(300f));
         ImGui.TableHeadersRow();
 
         foreach (var group in visible)
@@ -126,8 +126,8 @@ internal sealed partial class FeaturesView
 
             // 2. 物品
             ImGui.TableNextColumn();
-            UiFormat.DrawGameIcon(this.plugin.TextureProvider, group.IconId, group.IsHq == true, 18f);
-            ImGui.SameLine(0f, 6f);
+            UiFormat.DrawGameIcon(this.plugin.TextureProvider, group.IconId, group.IsHq == true, UiTheme.Scaled(18f));
+            ImGui.SameLine(0f, UiTheme.Scaled(6f));
             ImGui.AlignTextToFramePadding();
             ImGui.TextUnformatted(group.DisplayName);
             if (ImGui.IsItemHovered())
@@ -278,7 +278,7 @@ internal sealed partial class FeaturesView
             this.requestLowerQualityConfirmPopup = false;
         }
 
-        ImGui.SetNextWindowSize(new Vector2(680f, 430f), ImGuiCond.Appearing);
+        ImGui.SetNextWindowSize(new Vector2(UiTheme.Scaled(680f), UiTheme.Scaled(430f)), ImGuiCond.Appearing);
         if (!ImGui.BeginPopupModal(LowerQualityConfirmPopupId, ref this.lowerQualityConfirmPopupOpen, ImGuiWindowFlags.None))
         {
             return;
@@ -301,7 +301,7 @@ internal sealed partial class FeaturesView
             + (normalCount > 0 ? $"  |  同批另含普通无损合并 {normalCount} 项" : string.Empty));
         ImGui.Spacing();
 
-        var tableHeight = MathF.Max(140f, ImGui.GetContentRegionAvail().Y - 76f);
+        var tableHeight = MathF.Max(UiTheme.Scaled(140f), ImGui.GetContentRegionAvail().Y - UiTheme.Scaled(76f));
         if (ImGui.BeginTable(
                 "StockMateLowerQualityConfirmTable"u8,
                 6,
@@ -314,20 +314,20 @@ internal sealed partial class FeaturesView
                 new Vector2(0f, tableHeight)))
         {
             ImGui.TableSetupScrollFreeze(0, 1);
-            ImGui.TableSetupColumn("物品"u8, ImGuiTableColumnFlags.WidthFixed, 190f);
-            ImGui.TableSetupColumn("用途版本"u8, ImGuiTableColumnFlags.WidthFixed, 76f);
-            ImGui.TableSetupColumn("HQ 存量"u8, ImGuiTableColumnFlags.WidthFixed, 92f);
-            ImGui.TableSetupColumn("NQ 存量"u8, ImGuiTableColumnFlags.WidthFixed, 92f);
-            ImGui.TableSetupColumn("预计省格"u8, ImGuiTableColumnFlags.WidthFixed, 72f);
-            ImGui.TableSetupColumn("汇入目标"u8, ImGuiTableColumnFlags.WidthStretch, 110f);
+            ImGui.TableSetupColumn("物品"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(190f));
+            ImGui.TableSetupColumn("用途版本"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(76f));
+            ImGui.TableSetupColumn("HQ 存量"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(92f));
+            ImGui.TableSetupColumn("NQ 存量"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(92f));
+            ImGui.TableSetupColumn("预计省格"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(72f));
+            ImGui.TableSetupColumn("汇入目标"u8, ImGuiTableColumnFlags.WidthStretch, UiTheme.Scaled(110f));
             ImGui.TableHeadersRow();
 
             foreach (var row in this.pendingLowerPreviewRows)
             {
                 ImGui.TableNextRow();
                 ImGui.TableNextColumn();
-                UiFormat.DrawGameIcon(this.plugin.TextureProvider, row.IconId, true, 16f);
-                ImGui.SameLine(0f, 5f);
+                UiFormat.DrawGameIcon(this.plugin.TextureProvider, row.IconId, true, UiTheme.Scaled(16f));
+                ImGui.SameLine(0f, UiTheme.Scaled(5f));
                 ImGui.TextUnformatted(row.DisplayName);
 
                 ImGui.TableNextColumn();
@@ -357,7 +357,7 @@ internal sealed partial class FeaturesView
 
         ImGui.BeginDisabled(!this.lowerQualityConfirmAcknowledged);
         UiFormat.PushAmberButtonStyle();
-        if (ImGui.Button("确认降质并开始合并"u8, new Vector2(180f, 0f)))
+        if (ImGui.Button("确认降质并开始合并"u8, new Vector2(UiTheme.Scaled(180f), 0f)))
         {
             this.lastMergeError = this.plugin.StackMerge.TryStart(
                 this.pendingMergeMode,
@@ -375,8 +375,8 @@ internal sealed partial class FeaturesView
         UiFormat.PopButtonStyle();
         ImGui.EndDisabled();
 
-        ImGui.SameLine(0f, 10f);
-        if (ImGui.Button("取消"u8, PopupButtonSize))
+        ImGui.SameLine(0f, UiTheme.Scaled(10f));
+        if (ImGui.Button("取消"u8, new Vector2(UiTheme.Scaled(120f), 0f)))
         {
             this.lowerQualityConfirmPopupOpen = false;
             this.pendingMergeRequests = [];

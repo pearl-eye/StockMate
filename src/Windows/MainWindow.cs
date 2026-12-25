@@ -19,16 +19,19 @@ internal enum NavPage
     Organization = 7,
     Commands = 8,
     AchievementArmoire = 9,
+    Settings = 10,
 }
 
 /// <summary>
-/// StockMate 主窗口：左侧导航栏（10 个一级页面）+ 右侧内容区。
+/// StockMate 主窗口：左侧导航栏+ 右侧内容区。
 /// </summary>
 public sealed class MainWindow : Window
 {
     private const string WindowId = "StockMate###StockMateMainWindow";
     private const string IconResourceName = "StockMate.icon.png";
-    private const float SidebarWidth = 168f;
+    private static float SidebarWidth => UiTheme.Scaled(174f);
+    private UiThemeScope activeThemeScope;
+    private readonly SettingsView settingsView;
 
     private readonly Plugin plugin;
     private readonly ISharedImmediateTexture pluginIcon;
@@ -64,22 +67,65 @@ public sealed class MainWindow : Window
         this.featuresView = new FeaturesView(plugin);
         this.whitelistView = new WhitelistView(plugin, this.usageModal, this.manualNoteModal);
         this.organizationView = new OrganizationView(plugin);
+        this.settingsView = new SettingsView(plugin);
         this.commandsView = new CommandsView();
         this.achievementArmoireView = new AchievementArmoireView(plugin);
 
         this.Size = new Vector2(1060f, 680f);
         this.SizeCondition = ImGuiCond.FirstUseEver;
+    }
+
+    public override void PreDraw()
+    {
         this.SizeConstraints = new WindowSizeConstraints
         {
-            MinimumSize = new Vector2(820f, 540f),
+            MinimumSize = new Vector2(820f, 540f) * UiTheme.Scale,
             MaximumSize = new Vector2(float.MaxValue, float.MaxValue),
         };
+        this.activeThemeScope = UiTheme.Push(this.plugin.Configuration.ThemeMode);
+    }
+
+    public override void PostDraw()
+    {
+        this.activeThemeScope.Dispose();
+        this.activeThemeScope = default;
+    }
+
+    public void OpenItemUsageModal(uint itemId)
+    {
+        this.IsOpen = true;
+        this.BringToFront();
+        var usage = this.plugin.Knowledge.GetProfile(itemId).Usage;
+        if (usage.DirectRecipeCount == 0)
+        {
+            this.plugin.PrintNotice(this.plugin.Knowledge.IsReady ? "该物品没有已知的直接制作用途。" : "材料知识库正在构建，请稍后重试。");
+        }
+
+        var meta = this.plugin.DataManager.GetExcelSheet<Lumina.Excel.Sheets.Item>().GetRowOrDefault(itemId);
+        this.usageModal.Open(itemId, meta?.Icon ?? 0, false,
+            UiFormat.ResolveItemDisplayName(itemId, meta?.Name.ExtractText()), usage);
+    }
+
+    public void LocateItemInPlayerBag(uint itemId)
+    {
+        this.IsOpen = true;
+        this.BringToFront();
+        this.activePage = NavPage.PlayerBag;
+        this.playerBagView.FocusItem(itemId);
+    }
+
+    public void OpenOrganizationBagReturn()
+    {
+        this.IsOpen = true;
+        this.BringToFront();
+        this.activePage = NavPage.Organization;
+        this.organizationView.SelectBagReturnTab();
     }
 
     public override void Draw()
     {
         this.DrawSidebar();
-        ImGui.SameLine(0f, 10f);
+        ImGui.SameLine(0f, UiTheme.Scaled(10f));
         this.DrawContentPane();
         this.confirmModal.Draw();
         this.usageModal.Draw();
@@ -97,17 +143,17 @@ public sealed class MainWindow : Window
 
             this.DrawNavButton(NavPage.Intro, "介绍", 0);
 
-            ImGui.Dummy(new Vector2(0f, 6f));
+            ImGui.Dummy(new Vector2(0f, UiTheme.Scaled(6f)));
             UiFormat.DrawColoredText(UiFormat.ColorMuted, "库存视图");
-            ImGui.Dummy(new Vector2(0f, 2f));
+            ImGui.Dummy(new Vector2(0f, UiTheme.Scaled(2f)));
             this.DrawNavButton(NavPage.RetainerInventory, "雇员库存", this.retainerView.SelectedCount);
             this.DrawNavButton(NavPage.PlayerBag, "背包", this.playerBagView.SelectedCount);
             this.DrawNavButton(NavPage.SaddleBag, "陆行鸟包", this.saddleBagView.SelectedCount);
             this.DrawNavButton(NavPage.PremiumSaddleBag, "高级陆行鸟包", this.premiumSaddleBagView.SelectedCount);
 
-            ImGui.Dummy(new Vector2(0f, 6f));
+            ImGui.Dummy(new Vector2(0f, UiTheme.Scaled(6f)));
             UiFormat.DrawColoredText(UiFormat.ColorMuted, "工具与策略");
-            ImGui.Dummy(new Vector2(0f, 2f));
+            ImGui.Dummy(new Vector2(0f, UiTheme.Scaled(2f)));
             this.DrawNavButton(NavPage.Features, "功能", 0);
             this.DrawNavButton(NavPage.Whitelist, "白名单", this.plugin.ManualOverrides.Count);
             this.DrawNavButton(NavPage.Organization, "分仓整理", 0);
@@ -115,12 +161,14 @@ public sealed class MainWindow : Window
                 NavPage.AchievementArmoire,
                 "成就收藏柜",
                 this.plugin.AchievementArmoire.GetReport().ActionableCount);
-            this.DrawNavButton(NavPage.Commands, "指令", 0);
+            this.DrawNavButton(NavPage.Settings, "设置", 0);
+        this.DrawNavButton(NavPage.Commands, "指令", 0);
 
             // 底部简要角色与任务状态
             var autoScan = this.plugin.RetainerAutoScan;
             var disposal = this.plugin.BatchDisposal;
             var stackMerge = this.plugin.StackMerge;
+            var restock = this.plugin.RecipeRestock;
             var orgExec = this.plugin.RetainerOrganization;
             var swapExec = this.plugin.RetainerSwap;
             var anyRunning = this.plugin.IsAnyAutomationRunning;
@@ -176,6 +224,14 @@ public sealed class MainWindow : Window
                     stackMerge.Stop();
                 }
             }
+            else if (restock.IsRunning)
+            {
+                UiFormat.DrawColoredText(UiFormat.ColorGold, $"备料取料：{restock.CompletedMoves}/{restock.TotalPlannedMoves}");
+                if (ImGui.Button("停止取料###SidebarStopRestock"u8, new Vector2(-1f, 0f)))
+                {
+                    restock.Stop();
+                }
+            }
             else if (orgExec.IsRunning)
             {
                 UiFormat.DrawColoredText(
@@ -204,6 +260,27 @@ public sealed class MainWindow : Window
                     autoScan.Stop();
                 }
             }
+            else if (this.plugin.BellInteract.IsPending)
+            {
+                UiFormat.DrawColoredTextWrapped(UiFormat.ColorGold, this.plugin.BellInteract.StatusMessage);
+                if (ImGui.Button("停止找铃###SidebarStopBell"u8, new Vector2(-1f, 0f)))
+                {
+                    this.plugin.BellInteract.Stop();
+                }
+            }
+            else if (this.plugin.Configuration.EnableAutoBellInteract && !this.plugin.BellInteract.IsBellEngaged)
+            {
+                if (ImGui.Button("一键找铃 / 开铃###SidebarOpenBell"u8, new Vector2(-1f, 0f))
+                    && !this.plugin.BellInteract.TryStartAutoOpen(out var reason))
+                {
+                    this.plugin.PrintNotice(reason);
+                }
+
+                if (this.plugin.BellInteract.StatusMessage.Length > 0)
+                {
+                    UiFormat.DrawColoredTextWrapped(UiFormat.ColorWarning, this.plugin.BellInteract.StatusMessage);
+                }
+            }
             else
             {
                 UiFormat.DrawColoredText(UiFormat.ColorMuted, "自动任务：空闲");
@@ -215,7 +292,7 @@ public sealed class MainWindow : Window
 
     private void DrawSidebarBrand()
     {
-        const float miniIconSize = 22f;
+        var miniIconSize = UiTheme.Scaled(22f);
         var drawSize = new Vector2(miniIconSize, miniIconSize);
         if (this.pluginIcon.TryGetWrap(out var wrap, out _))
         {
@@ -228,11 +305,11 @@ public sealed class MainWindow : Window
             ImGui.GetWindowDrawList().AddRectFilled(
                 pos,
                 pos + drawSize,
-                ImGui.ColorConvertFloat4ToU32(new Vector4(0.18f, 0.22f, 0.28f, 0.90f)),
-                4f);
+                UiTheme.RgbU32(UiTheme.Current.Field),
+                UiTheme.Scaled(4f));
         }
 
-        ImGui.SameLine(0f, 8f);
+        ImGui.SameLine(0f, UiTheme.Scaled(8f));
         var textOffsetY = MathF.Max(0f, (miniIconSize - ImGui.GetTextLineHeight()) * 0.5f);
         ImGui.SetCursorPosY(ImGui.GetCursorPosY() + textOffsetY);
         UiFormat.DrawColoredText(UiFormat.ColorGold, "StockMate");
@@ -244,12 +321,12 @@ public sealed class MainWindow : Window
         var display = selectedBadgeCount > 0 ? $"{label} ({selectedBadgeCount})" : label;
 
         ImGui.PushStyleVar(ImGuiStyleVar.SelectableTextAlign, new Vector2(0.10f, 0.5f));
-        ImGui.PushStyleColor(ImGuiCol.Header, new Vector4(0.84f, 0.71f, 0.46f, 0.16f));
-        ImGui.PushStyleColor(ImGuiCol.HeaderHovered, new Vector4(0.84f, 0.71f, 0.46f, 0.24f));
-        ImGui.PushStyleColor(ImGuiCol.HeaderActive, new Vector4(0.84f, 0.71f, 0.46f, 0.32f));
+        ImGui.PushStyleColor(ImGuiCol.Header, UiTheme.Rgb(UiTheme.Current.Accent, 0.16f));
+        ImGui.PushStyleColor(ImGuiCol.HeaderHovered, UiTheme.Rgb(UiTheme.Current.Accent, 0.24f));
+        ImGui.PushStyleColor(ImGuiCol.HeaderActive, UiTheme.Rgb(UiTheme.Current.Accent, 0.32f));
         ImGui.PushStyleColor(ImGuiCol.Text, isSelected ? UiFormat.ColorGold : UiFormat.ColorTextSoft);
 
-        if (ImGui.Selectable($"{display}###nav_{(int)page}", isSelected, ImGuiSelectableFlags.None, new Vector2(0f, 30f)))
+        if (ImGui.Selectable($"{display}###nav_{(int)page}", isSelected, ImGuiSelectableFlags.None, new Vector2(0f, UiTheme.Scaled(30f))))
         {
             this.activePage = page;
         }
@@ -259,10 +336,10 @@ public sealed class MainWindow : Window
             var min = ImGui.GetItemRectMin();
             var max = ImGui.GetItemRectMax();
             ImGui.GetWindowDrawList().AddRectFilled(
-                new Vector2(min.X, min.Y + 4f),
-                new Vector2(min.X + 3f, max.Y - 4f),
+                new Vector2(min.X, min.Y + UiTheme.Scaled(4f)),
+                new Vector2(min.X + UiTheme.Scaled(3f), max.Y - UiTheme.Scaled(4f)),
                 ImGui.ColorConvertFloat4ToU32(UiFormat.ColorGold),
-                1.5f);
+                UiTheme.Scaled(1.5f));
         }
 
         ImGui.PopStyleColor(4);
@@ -309,6 +386,10 @@ public sealed class MainWindow : Window
 
                 case NavPage.AchievementArmoire:
                     this.achievementArmoireView.Draw();
+                    break;
+
+                case NavPage.Settings:
+                    this.settingsView.Draw();
                     break;
 
                 case NavPage.Commands:

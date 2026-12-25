@@ -18,6 +18,7 @@ internal sealed partial class OrganizationView
         IReadOnlyList<RetainerScanInfo> retainers,
         IReadOnlyList<RetainerOrganizationRule> rules)
     {
+        this.autoBell.Draw(this.plugin);
         var exec = this.plugin.RetainerOrganization;
 
         // 第 1 行：模式切换（高频日常 vs 定期跨雇员重整）
@@ -39,7 +40,7 @@ internal sealed partial class OrganizationView
             UiFormat.PopButtonStyle();
         }
 
-        ImGui.SameLine(0f, 8f);
+        ImGui.SameLine(0f, UiTheme.Scaled(8f));
         if (!isBagMode)
         {
             UiFormat.PushGoldButtonStyle();
@@ -58,13 +59,13 @@ internal sealed partial class OrganizationView
 
         if (!isBagMode)
         {
-            ImGui.SameLine(0f, 14f);
+            ImGui.SameLine(0f, UiTheme.Scaled(14f));
             ImGui.Checkbox("同时归位背包材料##orgIncBag"u8, ref this.includeBagInCrossRetainer);
         }
 
         ImGui.EndDisabled();
 
-        ImGui.SameLine(0f, 14f);
+        ImGui.SameLine(0f, UiTheme.Scaled(14f));
         UiFormat.DrawColoredText(
             UiFormat.ColorMuted,
             isBagMode
@@ -99,12 +100,12 @@ internal sealed partial class OrganizationView
         // 筛选与勾选行
         ImGui.AlignTextToFramePadding();
         ImGui.TextUnformatted("筛选：");
-        ImGui.SameLine(0f, 4f);
-        ImGui.SetNextItemWidth(164f);
+        ImGui.SameLine(0f, UiTheme.Scaled(4f));
+        ImGui.SetNextItemWidth(UiTheme.Scaled(164f));
         ImGui.InputTextWithHint("##orgMoveSearch"u8, "物品名称或 ID..."u8, ref this.moveSearchText, 64);
 
-        ImGui.SameLine(0f, 8f);
-        ImGui.SetNextItemWidth(150f);
+        ImGui.SameLine(0f, UiTheme.Scaled(8f));
+        ImGui.SetNextItemWidth(UiTheme.Scaled(150f));
         var ruleFilterLabel = "全部命中规则";
         for (var i = 0; this.moveRuleFilterId.Length > 0 && i < rules.Count; i++)
         {
@@ -133,8 +134,8 @@ internal sealed partial class OrganizationView
             ImGui.EndCombo();
         }
 
-        ImGui.SameLine(0f, 8f);
-        ImGui.SetNextItemWidth(130f);
+        ImGui.SameLine(0f, UiTheme.Scaled(8f));
+        ImGui.SetNextItemWidth(UiTheme.Scaled(130f));
         var targetFilterLabel = "全部目标雇员";
         for (var i = 0; this.moveTargetFilterKey.Length > 0 && i < retainers.Count; i++)
         {
@@ -172,7 +173,7 @@ internal sealed partial class OrganizationView
 
         var visibleMoves = this.cachedVisibleMoves;
 
-        ImGui.SameLine(0f, 10f);
+        ImGui.SameLine(0f, UiTheme.Scaled(10f));
         ImGui.BeginDisabled(exec.IsRunning);
         if (ImGui.SmallButton("全选当前##orgSelAll"u8))
         {
@@ -185,7 +186,7 @@ internal sealed partial class OrganizationView
             }
         }
 
-        ImGui.SameLine(0f, 4f);
+        ImGui.SameLine(0f, UiTheme.Scaled(4f));
         if (ImGui.SmallButton("取消当前##orgSelNone"u8))
         {
             foreach (var move in visibleMoves)
@@ -222,11 +223,11 @@ internal sealed partial class OrganizationView
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
         {
             ImGui.SetTooltip(canStart
-                ? "在传唤铃界面自动执行安全移动（优先叠加已有未满组，满仓自动顺延同规则下一雇员；绝不丢弃、卖店或降质）。"
+                ? "在传唤铃界面自动执行安全移动（优先叠加已有未满组，满仓自动顺延同规则下一雇员；绝不丢弃、进行npc商店售卖或降质）。"
                 : blockedReason);
         }
 
-        ImGui.SameLine(0f, 8f);
+        ImGui.SameLine(0f, UiTheme.Scaled(8f));
         ImGui.BeginDisabled(!exec.IsRunning);
         if (ImGui.Button("停止整理##orgStopBtn"u8))
         {
@@ -235,7 +236,7 @@ internal sealed partial class OrganizationView
 
         ImGui.EndDisabled();
 
-        ImGui.SameLine(0f, 12f);
+        ImGui.SameLine(0f, UiTheme.Scaled(12f));
         UiFormat.DrawColoredText(
             UiFormat.ColorMuted,
             $"当前背包空位：{bagEmpty} 格 | {this.cachedPlanSummary}");
@@ -250,7 +251,7 @@ internal sealed partial class OrganizationView
             UiFormat.DrawColoredTextWrapped(UiFormat.ColorAccent, exec.CurrentStepDescription);
             ImGui.ProgressBar(
                 exec.Progress,
-                new Vector2(-1f, 18f),
+                new Vector2(-1f, UiTheme.Scaled(18f)),
                 $"已移动 {exec.CompletedMoves} 次（叠加省格 {exec.StackedSaves} 次）");
         }
         else if (exec.Status != OrganizationExecStatus.Idle)
@@ -285,24 +286,16 @@ internal sealed partial class OrganizationView
             return;
         }
 
-        UiFormat.DrawColoredText(UiFormat.ColorGold, "雇员预期占位：");
-        for (var i = 0; i < active.Count; i++)
+        UiFormat.DrawColoredText(UiFormat.ColorGold, "雇员预期占位");
+        var columns = Math.Clamp((int)(ImGui.GetContentRegionAvail().X / UiTheme.Scaled(240f)), 1, Math.Min(4, active.Count));
+        if (!ImGui.BeginTable("##orgCapacity"u8, columns, ImGuiTableFlags.SizingStretchSame))
         {
-            var (p, text) = active[i];
-            if (i > 0)
-            {
-                if (i % 4 == 0)
-                {
-                    ImGui.Dummy(new Vector2(88f, 0f));
-                }
+            return;
+        }
 
-                ImGui.SameLine(0f, 10f);
-            }
-            else
-            {
-                ImGui.SameLine(0f, 6f);
-            }
-
+        foreach (var (p, text) in active)
+        {
+            ImGui.TableNextColumn();
             var color = p.IsOverCapacity
                 ? UiFormat.ColorDanger
                 : (p.ProjectedUsedSlots >= 160 ? UiFormat.ColorWarning : UiFormat.ColorTextSoft);
@@ -312,12 +305,16 @@ internal sealed partial class OrganizationView
                 ImGui.SetTooltip(
                     $"雇员：{p.RetainerName}\n归属规则：{p.AssignedRuleName ?? "未分配"}\n当前占格：{p.CurrentUsedSlots} / {p.MaxSlots}\n预计迁出：-{p.OutboundSlots} 格\n预计新占：+{p.InboundNewSlots} 格（另有 {p.InboundStackedGroups} 项直接叠加零新占）\n预期最终：{p.ProjectedUsedSlots} / {p.MaxSlots}");
             }
+
+            UiFormat.DrawCapacityBar(p.CurrentUsedSlots, p.MaxSlots, p.ProjectedUsedSlots, 5f);
         }
+
+        ImGui.EndTable();
     }
 
     private void DrawMovePreviewTable(IReadOnlyList<OrganizationMoveEntry> moves, bool orgRunning)
     {
-        var tableHeight = MathF.Max(180f, ImGui.GetContentRegionAvail().Y);
+        var tableHeight = MathF.Max(UiTheme.Scaled(180f), ImGui.GetContentRegionAvail().Y);
         if (!ImGui.BeginTable(
                 "StockMateOrgMovePreviewTableV1"u8,
                 7,
@@ -335,13 +332,13 @@ internal sealed partial class OrganizationView
         }
 
         ImGui.TableSetupScrollFreeze(0, 1);
-        ImGui.TableSetupColumn("勾选"u8, ImGuiTableColumnFlags.WidthFixed, 50f);
-        ImGui.TableSetupColumn("物品"u8, ImGuiTableColumnFlags.WidthFixed, 196f);
-        ImGui.TableSetupColumn("品质"u8, ImGuiTableColumnFlags.WidthFixed, 48f);
-        ImGui.TableSetupColumn("数量"u8, ImGuiTableColumnFlags.WidthFixed, 72f);
-        ImGui.TableSetupColumn("命中规则"u8, ImGuiTableColumnFlags.WidthFixed, 168f);
-        ImGui.TableSetupColumn("搬运路线（当前 → 目标）"u8, ImGuiTableColumnFlags.WidthFixed, 210f);
-        ImGui.TableSetupColumn("预计状态"u8, ImGuiTableColumnFlags.WidthFixed, 128f);
+        ImGui.TableSetupColumn("勾选"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(50f));
+        ImGui.TableSetupColumn("物品"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(196f));
+        ImGui.TableSetupColumn("品质"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(48f));
+        ImGui.TableSetupColumn("数量"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(72f));
+        ImGui.TableSetupColumn("命中规则"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(168f));
+        ImGui.TableSetupColumn("搬运路线（当前 → 目标）"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(210f));
+        ImGui.TableSetupColumn("预计状态"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(128f));
         ImGui.TableHeadersRow();
 
         foreach (var move in moves)
@@ -369,8 +366,8 @@ internal sealed partial class OrganizationView
 
             // 2. 物品
             ImGui.TableNextColumn();
-            UiFormat.DrawGameIcon(this.plugin.TextureProvider, move.IconId, move.IsHq, 18f);
-            ImGui.SameLine(0f, 6f);
+            UiFormat.DrawGameIcon(this.plugin.TextureProvider, move.IconId, move.IsHq, UiTheme.Scaled(18f));
+            ImGui.SameLine(0f, UiTheme.Scaled(6f));
             ImGui.AlignTextToFramePadding();
             ImGui.TextUnformatted(move.DisplayName);
 

@@ -22,8 +22,8 @@ internal sealed partial class OrganizationView
         var orgRunning = this.plugin.RetainerOrganization.IsRunning;
 
         var avail = ImGui.GetContentRegionAvail();
-        var rightPaneWidth = Math.Clamp(avail.X * 0.36f, 290f, 380f);
-        var leftPaneWidth = MathF.Max(360f, avail.X - rightPaneWidth - 10f);
+        var rightPaneWidth = Math.Clamp(avail.X * 0.36f, UiTheme.Scaled(290f), UiTheme.Scaled(380f));
+        var leftPaneWidth = MathF.Max(UiTheme.Scaled(360f), avail.X - rightPaneWidth - UiTheme.Scaled(10f));
 
         // 左侧：可组合规则块列表与雇员接收槽
         if (ImGui.BeginChild("StockMateOrgRulesLeftPane"u8, new Vector2(leftPaneWidth, 0f), false, ImGuiWindowFlags.None))
@@ -39,7 +39,7 @@ internal sealed partial class OrganizationView
             UiFormat.PopButtonStyle();
             ImGui.EndDisabled();
 
-            ImGui.SameLine(0f, 10f);
+            ImGui.SameLine(0f, UiTheme.Scaled(10f));
             UiFormat.DrawColoredTextWrapped(
                 UiFormat.ColorMuted,
                 "从上到下优先匹配（不同维度 AND，同维度多选 OR）；可将右侧雇员拖入任意规则，支持拖入多名雇员自动顺延满仓。");
@@ -61,7 +61,7 @@ internal sealed partial class OrganizationView
 
         ImGui.EndChild();
 
-        ImGui.SameLine(0f, 10f);
+        ImGui.SameLine(0f, UiTheme.Scaled(10f));
 
         // 右侧：未分配雇员池 + 雇员预期占位看板
         if (ImGui.BeginChild("StockMateOrgRightPane"u8, new Vector2(0f, 0f), true, ImGuiWindowFlags.None))
@@ -95,15 +95,22 @@ internal sealed partial class OrganizationView
             ImGui.PushID(rule.RuleId);
 
             var hasOverflow = this.cachedDashPlan.OverflowByRuleId.TryGetValue(rule.RuleId, out var overflowSlots) && overflowSlots > 0;
-            var borderColor = hasOverflow
-                ? UiFormat.ColorDanger
-                : (rule.Enabled ? new Vector4(0.84f, 0.71f, 0.46f, 0.42f) : new Vector4(0.45f, 0.45f, 0.48f, 0.28f));
+            var stripe = hasOverflow ? UiFormat.ColorDanger : !rule.Enabled ? UiFormat.ColorMuted : (i % 4) switch
+            {
+                0 => UiFormat.ColorGold,
+                1 => UiFormat.ColorAccent,
+                2 => UiFormat.ColorSuccess,
+                _ => UiFormat.ColorHq,
+            };
 
+            var cardDrawList = ImGui.GetWindowDrawList();
             var cardMin = ImGui.GetCursorScreenPos();
             var cardWidth = ImGui.GetContentRegionAvail().X;
+            cardDrawList.ChannelsSplit(2);
+            cardDrawList.ChannelsSetCurrent(1);
             ImGui.BeginGroup();
-            ImGui.Dummy(new Vector2(0f, 4f));
-            ImGui.Indent(8f);
+            ImGui.Dummy(new Vector2(0f, UiTheme.Scaled(4f)));
+            ImGui.Indent(UiTheme.Scaled(8f));
 
             // 规则卡标题行：拖拽排序把手 / 启用 / 名称 / 上下移 / 折叠 / 复制 / 删除
             ImGui.BeginDisabled(orgRunning);
@@ -123,7 +130,7 @@ internal sealed partial class OrganizationView
                 ImGui.EndDragDropSource();
             }
 
-            ImGui.SameLine(0f, 4f);
+            ImGui.SameLine(0f, UiTheme.Scaled(4f));
             var enabled = rule.Enabled;
             if (ImGui.Checkbox("##rEn"u8, ref enabled))
             {
@@ -132,12 +139,12 @@ internal sealed partial class OrganizationView
                 configChanged = true;
             }
 
-            ImGui.SameLine(0f, 6f);
+            ImGui.SameLine(0f, UiTheme.Scaled(6f));
             UiFormat.DrawColoredText(UiFormat.ColorGold, $"#{i + 1}");
 
-            ImGui.SameLine(0f, 6f);
+            ImGui.SameLine(0f, UiTheme.Scaled(6f));
             var ruleName = rule.Name;
-            ImGui.SetNextItemWidth(210f);
+            ImGui.SetNextItemWidth(UiTheme.Scaled(210f));
             if (ImGui.InputTextWithHint("##rName"u8, rule.FormatConditionSummary(), ref ruleName, 48))
             {
                 rule.Name = ruleName;
@@ -145,7 +152,7 @@ internal sealed partial class OrganizationView
                 configChanged = true;
             }
 
-            ImGui.SameLine(0f, 6f);
+            ImGui.SameLine(0f, UiTheme.Scaled(6f));
             ImGui.BeginDisabled(i == 0);
             if (ImGui.SmallButton("↑##rUp"u8))
             {
@@ -154,7 +161,7 @@ internal sealed partial class OrganizationView
 
             ImGui.EndDisabled();
 
-            ImGui.SameLine(0f, 2f);
+            ImGui.SameLine(0f, UiTheme.Scaled(2f));
             ImGui.BeginDisabled(i == rules.Count - 1);
             if (ImGui.SmallButton("↓##rDn"u8))
             {
@@ -163,7 +170,7 @@ internal sealed partial class OrganizationView
 
             ImGui.EndDisabled();
 
-            ImGui.SameLine(0f, 6f);
+            ImGui.SameLine(0f, UiTheme.Scaled(6f));
             var isCollapsed = this.collapsedRuleIds.Contains(rule.RuleId);
             if (ImGui.SmallButton(isCollapsed ? "展开条件##rCol"u8 : "收起条件##rCol"u8))
             {
@@ -177,7 +184,7 @@ internal sealed partial class OrganizationView
                 }
             }
 
-            ImGui.SameLine(0f, 4f);
+            ImGui.SameLine(0f, UiTheme.Scaled(4f));
             if (ImGui.SmallButton("复制##rDup"u8))
             {
                 var clone = rule.Clone();
@@ -191,7 +198,7 @@ internal sealed partial class OrganizationView
                 pendingCloneRule = clone;
             }
 
-            ImGui.SameLine(0f, 4f);
+            ImGui.SameLine(0f, UiTheme.Scaled(4f));
             UiFormat.PushDangerButtonStyle();
             if (ImGui.SmallButton("删除##rDel"u8))
             {
@@ -234,19 +241,14 @@ internal sealed partial class OrganizationView
                     $"容量预警：按当前预演，本规则下所有雇员均已满 175 格，仍预计溢出 {overflowSlots} 格。建议再拖入 1 名雇员到本规则槽中。");
             }
 
-            ImGui.Unindent(8f);
-            ImGui.Dummy(new Vector2(MathF.Max(0f, cardWidth - 2f), 6f));
+            ImGui.Unindent(UiTheme.Scaled(8f));
+            ImGui.Dummy(new Vector2(MathF.Max(0f, cardWidth - UiTheme.Scaled(2f)), UiTheme.Scaled(6f)));
             ImGui.EndGroup();
 
             var cardMax = new Vector2(cardMin.X + MathF.Max(cardWidth, ImGui.GetItemRectSize().X), ImGui.GetItemRectMax().Y);
-            var drawList = ImGui.GetWindowDrawList();
-            drawList.AddRect(
-                cardMin,
-                cardMax,
-                ImGui.ColorConvertFloat4ToU32(borderColor),
-                6f,
-                ImDrawFlags.None,
-                hasOverflow ? 1.5f : 1.0f);
+            cardDrawList.ChannelsSetCurrent(0);
+            UiFormat.DrawStripeCardFrame(cardMin, cardMax, stripe, hasOverflow ? UiFormat.ColorDanger : null);
+            cardDrawList.ChannelsMerge();
 
             // 整个规则卡片同时支持接受“规则拖拽排序”与“雇员拖拽归入”
             if (!orgRunning && ImGui.BeginDragDropTarget())
@@ -321,7 +323,7 @@ internal sealed partial class OrganizationView
             .Where(r => !rule.AssignedRetainerKeys.Contains(r.RetainerKey, StringComparer.Ordinal))
             .ToList();
 
-        ImGui.SameLine(0f, 6f);
+        ImGui.SameLine(0f, UiTheme.Scaled(6f));
         ImGui.BeginDisabled(orgRunning || unassigned.Count == 0);
         if (ImGui.SmallButton("+ 添雇员##addRetBtn"u8))
         {
@@ -347,7 +349,7 @@ internal sealed partial class OrganizationView
 
         if (rule.AssignedRetainerKeys.Count == 0)
         {
-            ImGui.SameLine(0f, 8f);
+            ImGui.SameLine(0f, UiTheme.Scaled(8f));
             UiFormat.DrawColoredText(UiFormat.ColorMuted, "（把右侧雇员卡片拖入本规则卡片，或点击“+ 添雇员”）");
             return;
         }
@@ -364,15 +366,21 @@ internal sealed partial class OrganizationView
             ImGui.PushID(retKey);
             if (idx > 0)
             {
-                ImGui.SameLine(0f, 6f);
+                ImGui.SameLine(0f, UiTheme.Scaled(6f));
             }
 
             var isOver = proj is not null && proj.IsOverCapacity;
-            ImGui.PushStyleColor(ImGuiCol.Button, isOver ? new Vector4(0.56f, 0.20f, 0.20f, 0.90f) : new Vector4(0.32f, 0.27f, 0.16f, 0.92f));
-            ImGui.PushStyleColor(ImGuiCol.ButtonHovered, isOver ? new Vector4(0.68f, 0.25f, 0.25f, 0.95f) : new Vector4(0.46f, 0.38f, 0.21f, 0.96f));
-            ImGui.PushStyleColor(ImGuiCol.ButtonActive, new Vector4(0.26f, 0.22f, 0.13f, 1.0f));
+            if (isOver)
+            {
+                UiFormat.PushDangerButtonStyle();
+            }
+            else
+            {
+                UiFormat.PushGoldButtonStyle();
+            }
+
             ImGui.SmallButton($"#{idx + 1} {retName}{capLabel}##retChip");
-            ImGui.PopStyleColor(3);
+            UiFormat.PopButtonStyle();
 
             if (ImGui.IsItemHovered())
             {
@@ -397,7 +405,7 @@ internal sealed partial class OrganizationView
                 ImGui.EndDragDropTarget();
             }
 
-            ImGui.SameLine(0f, 2f);
+            ImGui.SameLine(0f, UiTheme.Scaled(2f));
             ImGui.BeginDisabled(orgRunning);
             if (ImGui.SmallButton("×##rmRet"u8))
             {
@@ -423,7 +431,7 @@ internal sealed partial class OrganizationView
         UiFormat.DrawColoredTextWrapped(UiFormat.ColorMuted, "按住雇员卡片拖到左侧任意分仓规则中；把规则里的雇员拖回此区域可取消分配。");
         ImGui.Spacing();
 
-        var poolHeight = Math.Clamp((Math.Max(1, unassignedRetainers.Count) * 28f) + 18f, 54f, 180f);
+        var poolHeight = Math.Clamp((Math.Max(1, unassignedRetainers.Count) * UiTheme.Scaled(28f)) + UiTheme.Scaled(18f), UiTheme.Scaled(54f), UiTheme.Scaled(180f));
         if (ImGui.BeginChild("StockMateUnassignedRetainerPool"u8, new Vector2(0f, poolHeight), true, ImGuiWindowFlags.None))
         {
             if (unassignedRetainers.Count == 0)
@@ -436,7 +444,7 @@ internal sealed partial class OrganizationView
                 {
                     ImGui.PushID(r.RetainerKey);
                     var label = $":: {r.Name}   （当前 {r.CachedItemCount} / 175 格）##poolCard";
-                    ImGui.Button(label, new Vector2(-1f, 24f));
+                    ImGui.Button(label, new Vector2(-1f, UiTheme.Scaled(24f)));
                     if (!orgRunning && ImGui.BeginDragDropSource())
                     {
                         ImGuiDragDrop.SetRetainerPayload(r.RetainerKey);
@@ -469,7 +477,7 @@ internal sealed partial class OrganizationView
 
         // 下半部：实时预期占位看板
         UiFormat.DrawColoredText(UiFormat.ColorGold, "雇员预期占位总览");
-        ImGui.SameLine(0f, 8f);
+        ImGui.SameLine(0f, UiTheme.Scaled(8f));
         if (ImGui.SmallButton(this.dashboardPreviewMode == OrganizationPlanMode.CrossRetainerReorganize
                 ? "预演口径：跨雇员重整##dashMode"u8
                 : "预演口径：仅背包归位##dashMode"u8))
@@ -484,7 +492,7 @@ internal sealed partial class OrganizationView
             $"待搬运 {this.cachedDashPlan.TotalActionableMoves} 项 | 满仓溢出 {this.cachedDashPlan.TotalOverflowMoves} 项 | 未命中 {this.cachedDashPlan.UnmatchedMaterialCount} 项");
         ImGui.Spacing();
 
-        var dashHeight = MathF.Max(140f, ImGui.GetContentRegionAvail().Y);
+        var dashHeight = MathF.Max(UiTheme.Scaled(140f), ImGui.GetContentRegionAvail().Y);
         if (ImGui.BeginChild("StockMateCapacityDashboardScroll"u8, new Vector2(0f, dashHeight), false, ImGuiWindowFlags.None))
         {
             foreach (var proj in this.cachedDashPlan.RetainerProjections)
@@ -513,19 +521,12 @@ internal sealed partial class OrganizationView
 
         UiFormat.DrawColoredText(headerColor, $"{proj.RetainerName}  [{roleLabel}]");
 
-        var ratio = Math.Clamp((float)proj.ProjectedUsedSlots / Math.Max(1, proj.MaxSlots), 0f, 1f);
-        var barColor = proj.IsOverCapacity
-            ? new Vector4(0.76f, 0.24f, 0.24f, 0.92f)
-            : (proj.ProjectedUsedSlots >= 160
-                ? new Vector4(0.76f, 0.56f, 0.20f, 0.92f)
-                : new Vector4(0.28f, 0.56f, 0.36f, 0.90f));
         var overlay = proj.OverflowSlotCount > 0
             ? $"{proj.CurrentUsedSlots} → {proj.ProjectedUsedSlots}/{proj.MaxSlots}（溢出 +{proj.OverflowSlotCount} 格!）"
             : $"{proj.CurrentUsedSlots} → {proj.ProjectedUsedSlots}/{proj.MaxSlots}（{deltaText}，出-{proj.OutboundSlots} / 新+{proj.InboundNewSlots} / 叠{proj.InboundStackedGroups}）";
 
-        ImGui.PushStyleColor(ImGuiCol.PlotHistogram, barColor);
-        ImGui.ProgressBar(ratio, new Vector2(-1f, 18f), overlay);
-        ImGui.PopStyleColor();
+        UiFormat.DrawCapacityBar(proj.CurrentUsedSlots, proj.MaxSlots, proj.ProjectedUsedSlots, 5f);
+        UiFormat.DrawColoredTextWrapped(proj.IsOverCapacity ? UiFormat.ColorDanger : UiFormat.ColorMuted, overlay);
         ImGui.Spacing();
     }
 }
