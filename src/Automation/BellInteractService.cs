@@ -28,6 +28,7 @@ public sealed class BellInteractService : IDisposable
     private string? localBellName;
     private long nextPoll;
     private bool allowDuringAutomation;
+    private bool overrideEnableActive;
     private bool disposed;
 
     public BellInteractService(
@@ -62,16 +63,17 @@ public sealed class BellInteractService : IDisposable
     public bool IsBellEngaged => this.condition[ConditionFlag.OccupiedSummoningBell]
         || this.Visible("RetainerList") || this.Visible("InventoryRetainer") || this.Visible("InventoryRetainerLarge");
 
-    public bool TryStartAutoOpen(out string reason, bool allowWhenAutomationRunning = false)
+    public bool TryStartAutoOpen(out string reason, bool allowWhenAutomationRunning = false, bool overrideEnabled = false)
     {
         reason = this.disposed ? "自动打开传唤铃的功能已关闭。" : this.IsPending ? "正在寻找或打开传唤铃。"
-            : this.IsBellEngaged ? "传唤铃已打开。" : this.GetBlockingReason(allowWhenAutomationRunning);
+            : this.IsBellEngaged ? "传唤铃已打开。" : this.GetBlockingReason(allowWhenAutomationRunning, overrideEnabled);
         if (reason.Length != 0)
         {
             return false;
         }
 
         this.allowDuringAutomation = allowWhenAutomationRunning;
+        this.overrideEnableActive = overrideEnabled;
         this.session.Start(Environment.TickCount64, this.playerState.ContentId, this.clientState.TerritoryType);
         this.nextPoll = 0;
         if (this.IsSearching)
@@ -80,6 +82,7 @@ public sealed class BellInteractService : IDisposable
         }
 
         this.allowDuringAutomation = false;
+        this.overrideEnableActive = false;
         reason = this.StatusMessage;
         return false;
     }
@@ -87,6 +90,7 @@ public sealed class BellInteractService : IDisposable
     public void Stop(string reason = "")
     {
         this.allowDuringAutomation = false;
+        this.overrideEnableActive = false;
         this.session.Stop(reason);
     }
 
@@ -103,9 +107,9 @@ public sealed class BellInteractService : IDisposable
         return !addon.IsNull && addon.IsVisible;
     }
 
-    private string GetBlockingReason(bool ignoreAutomationLock = false)
+    private string GetBlockingReason(bool ignoreAutomationLock = false, bool ignoreEnableSetting = false)
     {
-        if (!this.isEnabled()) return "自动打开传唤铃的功能已关闭。";
+        if (!ignoreEnableSetting && !this.overrideEnableActive && !this.isEnabled()) return "自动打开传唤铃的功能已关闭。";
         if (!ignoreAutomationLock && !this.allowDuringAutomation && this.isAnyAutomationRunning()) return "请先停止其他自动任务。";
         if (!this.clientState.IsLoggedIn || !this.playerState.IsLoaded || this.objects.LocalPlayer == null)
             return "请等待角色加载完成。";
@@ -159,6 +163,7 @@ public sealed class BellInteractService : IDisposable
             if (!this.IsPending)
             {
                 this.allowDuringAutomation = false;
+                this.overrideEnableActive = false;
             }
 
             return;

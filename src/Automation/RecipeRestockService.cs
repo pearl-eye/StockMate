@@ -27,7 +27,7 @@ public sealed class RecipeRestockService : IDisposable
     private readonly AutomationTaskLog taskLog = new();
     private readonly Queue<AutoScanRetainerTarget> visits = new();
     private readonly Queue<RecipeWithdrawTask> work = new();
-    private readonly Dictionary<uint, int> remaining = new();
+    private readonly Dictionary<(uint ItemId, bool RequireHq), int> remaining = new();
     private RecipeWithdrawTask[] plan = [];
     private ActiveSlotMove<RecipeWithdrawTask, Phase>? pending;
     private Phase phase;
@@ -37,6 +37,7 @@ public sealed class RecipeRestockService : IDisposable
     private ulong owner;
     private int pulled;
     private int processed;
+    private int currentEmptySlotReserve = 1;
     private bool disposed;
     private bool previousSuspension;
     private string recipe = string.Empty;
@@ -80,8 +81,13 @@ public sealed class RecipeRestockService : IDisposable
     public IReadOnlyList<string> RecentLogs => this.taskLog.RecentLogs;
     public IReadOnlyList<string> SkippedDetails => this.taskLog.SkippedDetails;
 
-    public bool CanStart(IReadOnlyList<RecipeWithdrawTask> tasks, out string reason)
+    public bool CanStart(
+        IReadOnlyList<RecipeWithdrawTask> tasks,
+        out string reason,
+        bool forceAutoBell = false,
+        int emptySlotReserve = 1)
     {
+        var reserve = Math.Max(1, emptySlotReserve);
         if (!AutomationGuards.CheckCommonStartPreconditions(this.clientState, this.playerState, this.inventory,
                 this.condition, this.IsRunning || this.IsOpeningBell, this.isOtherTaskRunning, out reason))
             return false;
@@ -93,31 +99,41 @@ public sealed class RecipeRestockService : IDisposable
         else if (tasks.Any(t => t.ItemId <= 19 || t.QuantityNeeded <= 0 || t.StackSize == 0
                      || string.IsNullOrWhiteSpace(t.RetainerKey)))
             reason = "材料清单有误，请刷新库存。";
-        else if (AutomationGuards.GetLivePlayerBagEmptySlots(this.clientState, this.playerState) < 1)
-            reason = "请在背包中至少留出 1 格空位。";
+        else if (AutomationGuards.GetLivePlayerBagEmptySlots(this.clientState, this.playerState) < reserve)
+            reason = $"请在背包中至少留出 {reserve} 格空位。";
         else if (!this.navigation.IsBellInterfaceAvailable()
-                 && (this.bellInteract == null || this.isAutoBellEnabled?.Invoke() != true))
+                 && (this.bellInteract == null || (!forceAutoBell && this.isAutoBellEnabled?.Invoke() != true)))
             reason = "请先打开传唤铃的雇员列表或雇员仓库。";
         return reason.Length == 0;
     }
 
-    public bool TryStart(string recipeName, IReadOnlyList<RecipeWithdrawTask> tasks, out string message)
+    public bool TryStart(
+        string recipeName,
+        IReadOnlyList<RecipeWithdrawTask> tasks,
+        out string message,
+        bool forceAutoBell = false,
+        int emptySlotReserve = 1)
     {
-        if (!this.CanStart(tasks, out message))
+        var reserve = Math.Max(1, emptySlotReserve);
+        if (!this.CanStart(tasks, out message, forceAutoBell, reserve))
             return false;
 
         var openBell = !this.navigation.IsBellInterfaceAvailable();
-        if (openBell && !this.bellInteract!.TryStartAutoOpen(out message))
+        if (openBell && !this.bellInteract!.TryStartAutoOpen(out message, overrideEnabled: forceAutoBell))
             return false;
 
         this.recipe = recipeName;
         this.owner = this.playerState.ContentId;
         this.plan = tasks.ToArray();
+        this.currentEmptySlotReserve = reserve;
         this.visits.Clear();
         this.work.Clear();
         this.remaining.Clear();
         foreach (var task in this.plan)
-            this.remaining[task.ItemId] = this.remaining.GetValueOrDefault(task.ItemId) + task.QuantityNeeded;
+        {
+            var key = (task.ItemId, task.RequireHq);
+            this.remaining[key] = this.remaining.GetValueOrDefault(key) + task.QuantityNeeded;
+        }
         this.taskLog.RecentLogs.Clear();
         this.taskLog.SkippedDetails.Clear();
         this.TotalPlannedMoves = tasks.Count;
@@ -286,7 +302,7 @@ public sealed class RecipeRestockService : IDisposable
             foreach (var task in this.plan.Where(t => t.RetainerKey == target.RetainerKey))
             {
                 // A whole stack from an earlier visit may already cover this allocation.
-                if (this.remaining[task.ItemId] == 0)
+                if (this.remaining[(task.ItemId, task.RequireHq)] == 0)
                     this.processed++;
                 else if (!target.IsAvailable && target.RetainerId != this.inventory.ActiveRetainerId)
                     this.Skip(task, "雇员不可用");
@@ -316,7 +332,8 @@ public sealed class RecipeRestockService : IDisposable
             return;
         }
 
-        if (this.pulled >= task.QuantityNeeded || this.remaining[task.ItemId] == 0)
+        var key = (task.ItemId, task.RequireHq);
+        if (this.pulled >= task.QuantityNeeded || this.remaining[key] == 0)
         {
             this.processed++;
             this.Advance(now);
@@ -330,21 +347,22 @@ public sealed class RecipeRestockService : IDisposable
             this.CurrentStepDescription = "正在等待背包和雇员仓库加载";
             return;
         }
-        if (empty < 1)
+        if (empty < this.currentEmptySlotReserve)
         {
-            this.Abort("背包已满，已停止提取材料。");
+            this.Abort($"背包空位不足（至少需要保留 {this.currentEmptySlotReserve} 格），已停止提取材料。");
             return;
         }
 
         var blocked = false;
-        foreach (var hq in new[] { false, true })
+        var qualities = task.RequireHq ? new[] { true } : new[] { false, true };
+        foreach (var hq in qualities)
         {
             if (RetainerAddonHelper.FindLiveItemSlots(InventoryScope.Retainer, task.ItemId, hq).Count == 0)
                 continue;
             // The executor sorts by smallest stack first and prefers an existing partial destination.
             if (SlotTransferExecutor.TryLaunch(task, Phase.Moving, task.ItemId, hq, task.StackSize,
                     task.ItemName, InventoryScope.Retainer, target.Name, InventoryScope.PlayerBag, "背包",
-                    partialSrcOnly: false, maxTransferQuantity: int.MaxValue, emptySlotReserve: 1,
+                    partialSrcOnly: false, maxTransferQuantity: int.MaxValue, emptySlotReserve: this.currentEmptySlotReserve,
                     excludedDstSlots: null, excludedSrcSlots: null, out this.pending, out var space))
             {
                 this.Enter(Phase.Verifying, now, $"正在确认是否已取出 {task.ItemName}");
@@ -358,7 +376,8 @@ public sealed class RecipeRestockService : IDisposable
             blocked = true;
         }
 
-        this.Skip(task, blocked ? "背包需要保留 1 格空位" : "仓库中的材料不足");
+        var missingReason = task.RequireHq ? "仓库中的高品质物品不足" : "仓库中的材料不足";
+        this.Skip(task, blocked ? $"背包需要保留 {this.currentEmptySlotReserve} 格空位" : missingReason);
         this.Advance(now);
     }
 
@@ -366,6 +385,7 @@ public sealed class RecipeRestockService : IDisposable
     {
         var move = this.pending!;
         var id = move.Item.ItemId;
+        var key = (id, move.Item.RequireHq);
         if (!SlotTransferExecutor.TryVerifyActiveMove(move, id, now - this.entered, waitForPending: true,
                 out var timedOut, out _, out var moved))
         {
@@ -374,9 +394,9 @@ public sealed class RecipeRestockService : IDisposable
             return;
         }
         this.pulled += moved;
-        this.remaining[id] = Math.Max(0, this.remaining[id] - moved);
+        this.remaining[key] = Math.Max(0, this.remaining[key] - moved);
         this.CompletedMoves++;
-        if (this.pulled < move.Item.QuantityNeeded && this.remaining[id] > 0)
+        if (this.pulled < move.Item.QuantityNeeded && this.remaining[key] > 0)
         {
             // Expand the estimate when the live slots require another move for this allocation.
             this.TotalPlannedMoves++;

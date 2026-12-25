@@ -26,7 +26,11 @@ public sealed record RecipeRestockSummary(
     IReadOnlyList<RecipeRestockLine> Materials, IReadOnlyList<RecipeRestockLine> Crystals);
 
 public sealed record RecipeWithdrawTask(
-    string RetainerKey, string RetainerName, uint ItemId, string ItemName, uint StackSize, int QuantityNeeded);
+    string RetainerKey, string RetainerName, uint ItemId, string ItemName, uint StackSize, int QuantityNeeded,
+    bool RequireHq = false);
+
+public sealed record SaddleBagWithdrawTask(
+    InventoryScope Scope, uint ItemId, string ItemName, uint StackSize, int QuantityNeeded, bool RequireHq = false);
 
 public static class RecipeRestockPlanner
 {

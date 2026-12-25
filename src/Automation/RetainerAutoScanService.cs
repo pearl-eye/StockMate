@@ -34,6 +34,7 @@ public sealed class RetainerAutoScanService : IDisposable
     private readonly IChatGui chatGui;
     private readonly IPluginLog log;
     private readonly InventoryScanService inventory;
+    private readonly BellInteractService? bellInteract;
     private readonly AutomationTaskLog taskLog = new();
     private readonly RetainerNavigationDriver navigation;
     private bool captureAfterWarehouseOpen;
@@ -53,7 +54,8 @@ public sealed class RetainerAutoScanService : IDisposable
         IPlayerState playerState,
         IChatGui chatGui,
         IPluginLog log,
-        InventoryScanService inventory)
+        InventoryScanService inventory,
+        BellInteractService? bellInteract = null)
     {
         this.framework = framework;
         this.gameGui = gameGui;
@@ -63,6 +65,7 @@ public sealed class RetainerAutoScanService : IDisposable
         this.chatGui = chatGui;
         this.log = log;
         this.inventory = inventory;
+        this.bellInteract = bellInteract;
         this.navigation = new RetainerNavigationDriver(gameGui, inventory, log, ListSelectionPolicy.ActiveOnly);
 
         this.framework.Update += this.OnFrameworkUpdate;
@@ -75,6 +78,8 @@ public sealed class RetainerAutoScanService : IDisposable
         ScanningRetainer = 3,
         CapturingFallback = 4,
         ClosingRetainer = 5,
+        OpeningBell = 6,
+        ReturningToList = 7,
     }
 
     public AutoScanStatus Status { get; private set; } = AutoScanStatus.Idle;
@@ -82,6 +87,8 @@ public sealed class RetainerAutoScanService : IDisposable
     public Func<bool>? IsOtherTaskRunning { get; set; }
 
     public bool IsRunning => this.Status == AutoScanStatus.Running;
+
+    internal bool IsOpeningBell => this.state == ScanState.OpeningBell;
 
     public int TotalCount => this.queue.Count;
 
@@ -109,17 +116,23 @@ public sealed class RetainerAutoScanService : IDisposable
 
     public IReadOnlyList<string> RecentLogs => this.taskLog.RecentLogs;
 
-    public unsafe bool CanStart(out string reason)
+    public unsafe bool CanStart(out string reason, bool forceAutoBell = false)
     {
         if (!AutomationGuards.CheckCommonStartPreconditions(
                 this.clientState, this.playerState, this.inventory, this.condition,
-                this.IsRunning, this.IsOtherTaskRunning, out reason))
+                this.IsRunning || this.IsOpeningBell, this.IsOtherTaskRunning, out reason))
         {
             return false;
         }
 
         if (!this.navigation.IsListReady())
         {
+            if (forceAutoBell && (this.bellInteract != null || this.navigation.IsBellInterfaceAvailable()))
+            {
+                reason = string.Empty;
+                return true;
+            }
+
             reason = "请打开传唤铃并停留在雇员列表。";
             return false;
         }
@@ -141,23 +154,70 @@ public sealed class RetainerAutoScanService : IDisposable
         return true;
     }
 
-    public bool TryStartFullScan(out string message)
+    public bool TryStartFullScan(out string message) => this.TryStartFullScan(out message, forceAutoBell: false);
+
+    public bool TryStartFullScan(out string message, bool forceAutoBell)
     {
-        if (!this.CanStart(out message))
+        if (!this.CanStart(out message, forceAutoBell))
         {
             return false;
         }
 
-        var allRetainers = this.inventory.GetRetainerTargetsForAutoScan();
-        var available = allRetainers.Where(static t => t.IsAvailable).ToList();
-        var unavailableCount = allRetainers.Count - available.Count;
-
         var now = DateTime.UtcNow;
-        this.queue = available;
+        this.queue = [];
         this.currentIndex = 0;
         this.CompletedCount = 0;
         this.SkippedCount = 0;
         this.startContentId = this.playerState.ContentId;
+        this.bellLostSinceUtc = default;
+
+        if (!this.navigation.IsListReady())
+        {
+            if (this.navigation.IsBellInterfaceAvailable())
+            {
+                this.Status = AutoScanStatus.Running;
+                this.inventory.SuspendPassiveRetainerScan = true;
+                this.navigation.BeginClose(this.inventory.ActiveRetainerName ?? "当前雇员", now);
+                this.EnterState(ScanState.ReturningToList, now);
+                this.CurrentStepDescription = "正在退出当前雇员界面以准备全量扫描";
+                this.AppendLog(this.CurrentStepDescription);
+                message = this.CurrentStepDescription;
+                return true;
+            }
+
+            if (this.bellInteract is null || !this.bellInteract.TryStartAutoOpen(out message, overrideEnabled: true))
+            {
+                return false;
+            }
+
+            this.Status = AutoScanStatus.Idle;
+            this.EnterState(ScanState.OpeningBell, now);
+            this.CurrentStepDescription = "正在寻找并打开传唤铃";
+            this.AppendLog(this.CurrentStepDescription);
+            message = this.CurrentStepDescription;
+            return true;
+        }
+
+        return this.BeginQueueFromReadyList(now, out message);
+    }
+
+    private bool BeginQueueFromReadyList(DateTime now, out string message)
+    {
+        var allRetainers = this.inventory.GetRetainerTargetsForAutoScan();
+        var available = allRetainers.Where(static t => t.IsAvailable).ToList();
+        var unavailableCount = allRetainers.Count - available.Count;
+        if (available.Count == 0)
+        {
+            message = allRetainers.Count == 0
+                ? "雇员列表加载失败，请重新打开传唤铃。"
+                : "当前没有可用的雇员。";
+            return false;
+        }
+
+        this.queue = available;
+        this.currentIndex = 0;
+        this.CompletedCount = 0;
+        this.SkippedCount = 0;
         this.bellLostSinceUtc = default;
         this.Status = AutoScanStatus.Running;
         this.inventory.SuspendPassiveRetainerScan = true;
@@ -175,7 +235,7 @@ public sealed class RetainerAutoScanService : IDisposable
 
     public void Stop(string reason = "已手动停止扫描。")
     {
-        if (!this.IsRunning)
+        if (!this.IsRunning && !this.IsOpeningBell)
         {
             return;
         }
@@ -186,12 +246,17 @@ public sealed class RetainerAutoScanService : IDisposable
     public void Dispose()
     {
         this.framework.Update -= this.OnFrameworkUpdate;
+        if (this.IsOpeningBell && this.bellInteract?.IsPending == true)
+        {
+            this.bellInteract.Stop();
+        }
+
         this.inventory.SuspendPassiveRetainerScan = false;
     }
 
     private void OnFrameworkUpdate(IFramework _)
     {
-        if (!this.IsRunning)
+        if (!this.IsRunning && !this.IsOpeningBell)
         {
             return;
         }
@@ -200,6 +265,12 @@ public sealed class RetainerAutoScanService : IDisposable
 
         try
         {
+            if (this.state == ScanState.OpeningBell)
+            {
+                this.TickOpeningBell(now);
+                return;
+            }
+
             if (this.CheckAbortConditions(now))
             {
                 return;
@@ -207,6 +278,20 @@ public sealed class RetainerAutoScanService : IDisposable
 
             switch (this.state)
             {
+                case ScanState.ReturningToList:
+                    if (this.navigation.TickClose(now, out var closeStep))
+                    {
+                        if (!this.BeginQueueFromReadyList(now, out var err))
+                        {
+                            this.Finish(AutoScanStatus.Aborted, err, printChat: true);
+                        }
+                    }
+                    else
+                    {
+                        this.CurrentStepDescription = closeStep;
+                    }
+                    break;
+
                 case ScanState.NavigatingToRetainer:
                     this.TickNavigatingToRetainer(now);
                     break;
@@ -231,13 +316,68 @@ public sealed class RetainerAutoScanService : IDisposable
         }
     }
 
+    private void TickOpeningBell(DateTime now)
+    {
+        if (!AutomationGuards.CheckCommonRuntimeSafety(
+                this.clientState, this.playerState, this.condition, this.gameGui,
+                this.startContentId, now, this.stateEnteredAtUtc, ref this.bellLostSinceUtc,
+                requireBell: false, checkTimeout: false, this.CurrentStepDescription, out var reason))
+        {
+            this.Finish(AutoScanStatus.Aborted, reason, printChat: true);
+            return;
+        }
+
+        var bell = this.bellInteract!;
+        this.CurrentStepDescription = bell.StatusMessage;
+        if (bell.Phase is BellPhase.Stopped or BellPhase.Idle || (now - this.stateEnteredAtUtc).TotalSeconds > 55)
+        {
+            this.Finish(AutoScanStatus.Aborted, $"未能打开传唤铃。{bell.StatusMessage}", printChat: true);
+            return;
+        }
+
+        if (bell.IsPending)
+        {
+            return;
+        }
+
+        if (this.IsOtherTaskRunning?.Invoke() == true)
+        {
+            this.Finish(AutoScanStatus.Aborted, "其他自动任务已启动，已取消扫描。", printChat: true);
+            return;
+        }
+
+        if (!this.navigation.IsListReady())
+        {
+            if (this.navigation.IsBellInterfaceAvailable())
+            {
+                this.Status = AutoScanStatus.Running;
+                this.inventory.SuspendPassiveRetainerScan = true;
+                this.navigation.BeginClose(this.inventory.ActiveRetainerName ?? "当前雇员", now);
+                this.EnterState(ScanState.ReturningToList, now);
+                return;
+            }
+
+            if ((now - this.stateEnteredAtUtc).TotalSeconds > 10)
+            {
+                this.Finish(AutoScanStatus.Aborted, "雇员列表未加载，扫描已停止。", printChat: true);
+            }
+
+            return;
+        }
+
+        if (!this.BeginQueueFromReadyList(now, out var err))
+        {
+            this.Finish(AutoScanStatus.Aborted, err, printChat: true);
+        }
+    }
+
     private bool CheckAbortConditions(DateTime now)
     {
         var requireBell = true;
         if (!AutomationGuards.CheckCommonRuntimeSafety(
                 this.clientState, this.playerState, this.condition, this.gameGui,
                 this.startContentId, now,
-                this.state is ScanState.NavigatingToRetainer or ScanState.ClosingRetainer
+                this.state is ScanState.NavigatingToRetainer or ScanState.ClosingRetainer or ScanState.ReturningToList
                     ? this.navigation.PhaseEnteredAtUtc : this.stateEnteredAtUtc,
                 ref this.bellLostSinceUtc,
                 requireBell, true,
@@ -392,6 +532,11 @@ public sealed class RetainerAutoScanService : IDisposable
 
     private void Finish(AutoScanStatus status, string summary, bool printChat)
     {
+        if (this.IsOpeningBell && this.bellInteract?.IsPending == true)
+        {
+            this.bellInteract.Stop();
+        }
+
         this.Status = status;
         this.state = ScanState.Idle;
         this.inventory.SuspendPassiveRetainerScan = false;
