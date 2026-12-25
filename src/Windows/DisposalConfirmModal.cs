@@ -18,8 +18,8 @@ internal sealed class DisposalConfirmModal
 {
     private const string PopupId = "确认批量处置清单###StockMateDisposalConfirm";
 
-    private static readonly Vector2 ModalButtonSize = new(168f, 0f);
-    private static readonly Vector2 TableSize = new(820f, 260f);
+    private static Vector2 ModalButtonSize => new(UiTheme.Scaled(168f), 0f);
+    private static Vector2 TableSize => new(UiTheme.Scaled(820f), UiTheme.Scaled(260f));
 
     private readonly Plugin plugin;
     private bool requestOpen;
@@ -182,7 +182,7 @@ internal sealed class DisposalConfirmModal
 
         ImGui.BeginDisabled(!canStart);
         var confirmLabel = isSell ? "确认卖店换金币（开始执行）"u8 : "确认永久丢弃（开始执行）"u8;
-        if (ImGui.Button(confirmLabel, new Vector2(236f, 0f)))
+        if (ImGui.Button(confirmLabel, new Vector2(UiTheme.Scaled(236f), 0f)))
         {
             var slotRequests = BuildSlotRequests(this.rows);
             if (this.plugin.BatchDisposal.TryStart(batchAction, this.scope, slotRequests, out var message))
@@ -253,12 +253,12 @@ internal sealed class DisposalConfirmModal
         }
 
         ImGui.TableSetupScrollFreeze(0, 1);
-        ImGui.TableSetupColumn("物品"u8, ImGuiTableColumnFlags.WidthFixed, 200f);
-        ImGui.TableSetupColumn("品质"u8, ImGuiTableColumnFlags.WidthFixed, 54f);
-        ImGui.TableSetupColumn("数量"u8, ImGuiTableColumnFlags.WidthFixed, 62f);
-        ImGui.TableSetupColumn("所在位置"u8, ImGuiTableColumnFlags.WidthFixed, 180f);
-        ImGui.TableSetupColumn("判定结论"u8, ImGuiTableColumnFlags.WidthFixed, 148f);
-        ImGui.TableSetupColumn("处理状态"u8, ImGuiTableColumnFlags.WidthFixed, 152f);
+        ImGui.TableSetupColumn("物品"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(200f));
+        ImGui.TableSetupColumn("品质"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(54f));
+        ImGui.TableSetupColumn("数量"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(62f));
+        ImGui.TableSetupColumn("所在位置"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(180f));
+        ImGui.TableSetupColumn("判定结论"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(148f));
+        ImGui.TableSetupColumn("处理状态"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(152f));
         ImGui.TableHeadersRow();
 
         foreach (var row in this.rows)
@@ -269,8 +269,8 @@ internal sealed class DisposalConfirmModal
             ImGui.TableNextRow();
 
             ImGui.TableNextColumn();
-            UiFormat.DrawGameIcon(this.plugin.TextureProvider, row.IconId, row.IsHq, 18f);
-            ImGui.SameLine(0f, 6f);
+            UiFormat.DrawGameIcon(this.plugin.TextureProvider, row.IconId, row.IsHq, UiTheme.Scaled(18f));
+            ImGui.SameLine(0f, UiTheme.Scaled(6f));
             if (isRisky)
             {
                 UiFormat.DrawColoredText(UiFormat.ColorDanger, row.DisplayName);

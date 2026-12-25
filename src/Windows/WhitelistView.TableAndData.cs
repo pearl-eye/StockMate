@@ -14,7 +14,7 @@ internal sealed partial class WhitelistView
 {
     private void DrawWhitelistTable(ManualOverrideStore store, IReadOnlyList<WhitelistRow> rows)
     {
-        var tableHeight = MathF.Max(180f, ImGui.GetContentRegionAvail().Y);
+        var tableHeight = MathF.Max(UiTheme.Scaled(180f), ImGui.GetContentRegionAvail().Y);
         if (!ImGui.BeginTable(
                 "StockMateWhitelistTableV1"u8,
                 8,
@@ -32,14 +32,14 @@ internal sealed partial class WhitelistView
         }
 
         ImGui.TableSetupScrollFreeze(0, 1);
-        ImGui.TableSetupColumn("勾选"u8, ImGuiTableColumnFlags.WidthFixed, 54f);
-        ImGui.TableSetupColumn("物品"u8, ImGuiTableColumnFlags.WidthFixed, 200f);
-        ImGui.TableSetupColumn("永久保护"u8, ImGuiTableColumnFlags.WidthFixed, 76f);
-        ImGui.TableSetupColumn("人工结论"u8, ImGuiTableColumnFlags.WidthFixed, 128f);
-        ImGui.TableSetupColumn("用途 / 版本"u8, ImGuiTableColumnFlags.WidthFixed, 134f);
-        ImGui.TableSetupColumn("自动规则对照"u8, ImGuiTableColumnFlags.WidthFixed, 184f);
-        ImGui.TableSetupColumn("个人备注"u8, ImGuiTableColumnFlags.WidthFixed, 154f);
-        ImGui.TableSetupColumn("操作"u8, ImGuiTableColumnFlags.WidthFixed, 104f);
+        ImGui.TableSetupColumn("勾选"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(54f));
+        ImGui.TableSetupColumn("物品"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(200f));
+        ImGui.TableSetupColumn("永久保护"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(76f));
+        ImGui.TableSetupColumn("人工结论"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(128f));
+        ImGui.TableSetupColumn("用途 / 版本"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(134f));
+        ImGui.TableSetupColumn("自动规则对照"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(184f));
+        ImGui.TableSetupColumn("个人备注"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(154f));
+        ImGui.TableSetupColumn("操作"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(104f));
         ImGui.TableHeadersRow();
 
         var configChanged = false;
@@ -76,8 +76,8 @@ internal sealed partial class WhitelistView
 
                     // 2. 物品图标 + 名称
                     ImGui.TableNextColumn();
-                    UiFormat.DrawGameIcon(this.plugin.TextureProvider, row.Meta.IconId, false, 18f);
-                    ImGui.SameLine(0f, 6f);
+                    UiFormat.DrawGameIcon(this.plugin.TextureProvider, row.Meta.IconId, false, UiTheme.Scaled(18f));
+                    ImGui.SameLine(0f, UiTheme.Scaled(6f));
                     ImGui.AlignTextToFramePadding();
                     if (entry.IsProtected)
                     {
@@ -194,7 +194,7 @@ internal sealed partial class WhitelistView
                         this.manualNoteModal.Open(entry.ItemId, row.Meta.IconId, row.DisplayName);
                     }
 
-                    ImGui.SameLine(0f, 6f);
+                    ImGui.SameLine(0f, UiTheme.Scaled(6f));
                     if (ImGui.SmallButton("移除"u8))
                     {
                         if (store.Clear(entry.ItemId))

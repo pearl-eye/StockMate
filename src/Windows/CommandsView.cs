@@ -14,10 +14,17 @@ internal sealed class CommandsView
 
     public void Draw()
     {
-        UiFormat.DrawColoredText(UiFormat.ColorAccent, "指令列表");
-        ImGui.Spacing();
-        ImGui.TextWrapped("在游戏聊天栏输入以下指令可快速控制 StockMate 主窗口与规则策略；可点击右侧“复制”按钮直接复制到剪贴板。");
-        ImGui.Spacing();
+        if (UiFormat.BeginCardPanel("##Commands", Vector2.Zero))
+        {
+            this.DrawCommands();
+        }
+
+        UiFormat.EndCardPanel();
+    }
+
+    private void DrawCommands()
+    {
+        UiFormat.DrawSectionHeader("聊天指令", "点击复制后，在游戏聊天栏粘贴并发送。");
 
         if (!string.IsNullOrEmpty(this.lastCopiedCommand))
         {
@@ -32,7 +39,7 @@ internal sealed class CommandsView
             }
         }
 
-        var tableHeight = MathF.Max(140f, ImGui.GetContentRegionAvail().Y);
+        var tableHeight = MathF.Max(UiTheme.Scaled(140f), ImGui.GetContentRegionAvail().Y);
         if (ImGui.BeginTable(
                 "StockMateCommandsTableV3"u8,
                 3,
@@ -47,9 +54,9 @@ internal sealed class CommandsView
                 new Vector2(0f, tableHeight)))
         {
             ImGui.TableSetupScrollFreeze(0, 1);
-            ImGui.TableSetupColumn("指令"u8, ImGuiTableColumnFlags.WidthFixed, 190f);
-            ImGui.TableSetupColumn("说明"u8, ImGuiTableColumnFlags.WidthFixed, 420f);
-            ImGui.TableSetupColumn("操作"u8, ImGuiTableColumnFlags.WidthFixed, 80f);
+            ImGui.TableSetupColumn("指令"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(190f));
+            ImGui.TableSetupColumn("说明"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(420f));
+            ImGui.TableSetupColumn("操作"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(80f));
             ImGui.TableHeadersRow();
 
             this.DrawCommandRow("/stockmate", "打开或关闭主窗口");

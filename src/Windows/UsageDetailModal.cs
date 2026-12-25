@@ -14,8 +14,8 @@ internal sealed class UsageDetailModal
 {
     private const string PopupId = "材料制作用途反查###StockMateUsageDetailModal";
 
-    private static readonly Vector2 TableSize = new(760f, 340f);
-    private static readonly Vector2 CloseButtonSize = new(120f, 0f);
+    private static Vector2 TableSize => new(UiTheme.Scaled(760f), UiTheme.Scaled(340f));
+    private static Vector2 CloseButtonSize => new(UiTheme.Scaled(120f), 0f);
 
     private readonly Plugin plugin;
     private bool requestOpen;
@@ -60,11 +60,40 @@ internal sealed class UsageDetailModal
         }
 
         // 顶部材料信息概览
-        UiFormat.DrawGameIcon(this.plugin.TextureProvider, this.itemIconId, this.itemIsHq, 28f);
-        ImGui.SameLine(0f, 10f);
+        UiFormat.DrawGameIcon(this.plugin.TextureProvider, this.itemIconId, this.itemIsHq, UiTheme.Scaled(28f));
+        ImGui.SameLine(0f, UiTheme.Scaled(10f));
         ImGui.BeginGroup();
         UiFormat.DrawColoredText(UiFormat.ColorGold, $"{this.itemName}（物品 ID：{this.itemId}）");
+        var hasUsages = this.usage.Usages.Count > 0;
+        if (hasUsages)
+        {
+            this.DrawUsageSummary();
+        }
+        else
+        {
+            UiFormat.DrawColoredText(UiFormat.ColorTextSoft, "该物品暂未作为任何制作配方的直接原料。");
+        }
 
+        ImGui.EndGroup();
+        ImGui.Separator();
+        if (hasUsages)
+        {
+            ImGui.Spacing();
+            this.DrawUsageTable();
+        }
+
+        ImGui.Spacing();
+        if (ImGui.Button("关闭"u8, CloseButtonSize))
+        {
+            this.isOpen = false;
+            ImGui.CloseCurrentPopup();
+        }
+
+        ImGui.EndPopup();
+    }
+
+    private void DrawUsageSummary()
+    {
         var bandLabel = MaterialUsageSummary.GetExpansionFullLabel(this.usage.MaxExpansionBand);
         var levelRange = this.usage.DirectMinLevel > 0 && this.usage.DirectMinLevel != this.usage.DirectMaxLevel
             ? $"Lv.{this.usage.DirectMinLevel}～Lv.{this.usage.DirectMaxLevel}"
@@ -79,16 +108,15 @@ internal sealed class UsageDetailModal
         }
 
         UiFormat.DrawColoredText(UiFormat.ColorMuted, summaryLine);
-        ImGui.EndGroup();
+    }
 
-        ImGui.Separator();
-        ImGui.Spacing();
-
+    private void DrawUsageTable()
+    {
         // 弹窗内搜索与特殊配方筛选
-        ImGui.SetNextItemWidth(260f);
+        ImGui.SetNextItemWidth(UiTheme.Scaled(260f));
         ImGui.InputTextWithHint("##usageSearch"u8, "搜索成品名称、职业或 ID..."u8, ref this.searchText, 128);
 
-        ImGui.SameLine(0f, 12f);
+        ImGui.SameLine(0f, UiTheme.Scaled(12f));
         ImGui.Checkbox("仅看秘籍 / 高难配方##onlyMasterExpert"u8, ref this.onlyMasterOrExpert);
 
         var term = this.searchText.Trim();
@@ -111,7 +139,7 @@ internal sealed class UsageDetailModal
             })
             .ToList();
 
-        ImGui.SameLine(0f, 12f);
+        ImGui.SameLine(0f, UiTheme.Scaled(12f));
         UiFormat.DrawColoredText(UiFormat.ColorMuted, $"显示 {filtered.Count} / {this.usage.Usages.Count} 种成品");
         ImGui.Spacing();
 
@@ -129,11 +157,11 @@ internal sealed class UsageDetailModal
                 TableSize))
         {
             ImGui.TableSetupScrollFreeze(0, 1);
-            ImGui.TableSetupColumn("成品"u8, ImGuiTableColumnFlags.WidthFixed, 250f);
-            ImGui.TableSetupColumn("配方等级 / 版本"u8, ImGuiTableColumnFlags.WidthFixed, 134f);
-            ImGui.TableSetupColumn("制作职业"u8, ImGuiTableColumnFlags.WidthFixed, 124f);
-            ImGui.TableSetupColumn("每次消耗"u8, ImGuiTableColumnFlags.WidthFixed, 80f);
-            ImGui.TableSetupColumn("配方特征"u8, ImGuiTableColumnFlags.WidthFixed, 140f);
+            ImGui.TableSetupColumn("成品"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(250f));
+            ImGui.TableSetupColumn("配方等级 / 版本"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(134f));
+            ImGui.TableSetupColumn("制作职业"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(124f));
+            ImGui.TableSetupColumn("每次消耗"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(80f));
+            ImGui.TableSetupColumn("配方特征"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(140f));
             ImGui.TableHeadersRow();
 
             foreach (var entry in filtered)
@@ -142,8 +170,8 @@ internal sealed class UsageDetailModal
 
                 // 1. 成品图标与名称
                 ImGui.TableNextColumn();
-                UiFormat.DrawGameIcon(this.plugin.TextureProvider, entry.ResultIconId, false, 18f);
-                ImGui.SameLine(0f, 6f);
+                UiFormat.DrawGameIcon(this.plugin.TextureProvider, entry.ResultIconId, false, UiTheme.Scaled(18f));
+                ImGui.SameLine(0f, UiTheme.Scaled(6f));
                 ImGui.TextUnformatted(entry.ResultItemName);
                 if (ImGui.IsItemHovered())
                 {
@@ -188,14 +216,5 @@ internal sealed class UsageDetailModal
 
             ImGui.EndTable();
         }
-
-        ImGui.Spacing();
-        if (ImGui.Button("关闭"u8, CloseButtonSize))
-        {
-            this.isOpen = false;
-            ImGui.CloseCurrentPopup();
-        }
-
-        ImGui.EndPopup();
     }
 }

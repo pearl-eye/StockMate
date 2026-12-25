@@ -14,7 +14,7 @@ namespace StockMate.Windows;
 /// </summary>
 internal sealed class WhitelistPresetModal
 {
-    private const float LeftPaneWidth = 304f;
+    private static float LeftPaneWidth => UiTheme.Scaled(304f);
 
     private readonly Plugin plugin;
     private readonly Action<string>? onAppliedToast;
@@ -61,8 +61,8 @@ internal sealed class WhitelistPresetModal
             "选择需要保留材料的版本装备、副本爆发药或历代新手最高绿装，系统自动递归展开其直接原料与全部子配方材料，支持提前将未持有的材料加入永久白名单。");
         ImGui.Spacing();
 
-        var footerHeight = 36f;
-        var bodyHeight = MathF.Max(220f, ImGui.GetContentRegionAvail().Y - footerHeight);
+        var footerHeight = UiTheme.Scaled(36f);
+        var bodyHeight = MathF.Max(UiTheme.Scaled(220f), ImGui.GetContentRegionAvail().Y - footerHeight);
 
         // 左侧预设分类列表
         if (ImGui.BeginChild("StockMatePresetLeftPane"u8, new Vector2(LeftPaneWidth, bodyHeight), true, ImGuiWindowFlags.None))
@@ -72,7 +72,7 @@ internal sealed class WhitelistPresetModal
 
         ImGui.EndChild();
 
-        ImGui.SameLine(0f, 10f);
+        ImGui.SameLine(0f, UiTheme.Scaled(10f));
 
         // 右侧材料预览与选项区
         var selected = presets.FirstOrDefault(p => string.Equals(p.PresetId, this.selectedPresetId, StringComparison.Ordinal))
@@ -128,7 +128,7 @@ internal sealed class WhitelistPresetModal
                     var isSelected = string.Equals(preset.PresetId, this.selectedPresetId, StringComparison.Ordinal);
                     if (preset.IsLatestHighlight)
                     {
-                        ImGui.PushStyleColor(ImGuiCol.Text, isSelected ? UiFormat.ColorGold : new Vector4(0.96f, 0.86f, 0.56f, 1.0f));
+                        ImGui.PushStyleColor(ImGuiCol.Text, isSelected ? UiFormat.ColorGold : UiFormat.ColorGoldMuted);
                     }
 
                     if (ImGui.Selectable($"{preset.Title}###p_{preset.PresetId}", isSelected))
@@ -169,8 +169,8 @@ internal sealed class WhitelistPresetModal
             for (var i = 0; i < previewLimit; i++)
             {
                 var item = preset.TargetItems[i];
-                UiFormat.DrawGameIcon(this.plugin.TextureProvider, item.IconId, false, 16f);
-                ImGui.SameLine(0f, 6f);
+                UiFormat.DrawGameIcon(this.plugin.TextureProvider, item.IconId, false, UiTheme.Scaled(16f));
+                ImGui.SameLine(0f, UiTheme.Scaled(6f));
                 ImGui.TextUnformatted($"{item.Name}（i{item.ItemLevel}）");
             }
 
@@ -201,7 +201,7 @@ internal sealed class WhitelistPresetModal
             ImGui.SetTooltip("开启后会自动把半成品的下一层配方材料也一并展开（如灵水、金属锭、布料背后的限时矿石/草药/灵砂）。");
         }
 
-        ImGui.SameLine(0f, 12f);
+        ImGui.SameLine(0f, UiTheme.Scaled(12f));
         ImGui.BeginDisabled(!this.includeSubRecipes);
         if (ImGui.Checkbox("仅底层原料（跳过半成品）##prLeaf"u8, ref this.leafMaterialsOnly))
         {
@@ -215,14 +215,14 @@ internal sealed class WhitelistPresetModal
 
         ImGui.EndDisabled();
 
-        ImGui.SameLine(0f, 12f);
+        ImGui.SameLine(0f, UiTheme.Scaled(12f));
         ImGui.Checkbox("附加预设备注##prNote"u8, ref this.appendPresetNote);
         if (ImGui.IsItemHovered())
         {
             ImGui.SetTooltip($"自动为加入的材料追加备注“{preset.ShortTag}”（不会覆盖你原有的个人备注）。");
         }
 
-        ImGui.SameLine(0f, 12f);
+        ImGui.SameLine(0f, UiTheme.Scaled(12f));
         ImGui.Checkbox("同时保护成品本身##prSelf"u8, ref this.alsoProtectTargetItems);
         if (ImGui.IsItemHovered())
         {
@@ -245,10 +245,10 @@ internal sealed class WhitelistPresetModal
                 m.DisplayName.Contains(term, StringComparison.OrdinalIgnoreCase)
                 || m.ItemId.ToString(CultureInfo.InvariantCulture).Contains(term, StringComparison.Ordinal)).ToList();
 
-        ImGui.SetNextItemWidth(176f);
+        ImGui.SetNextItemWidth(UiTheme.Scaled(176f));
         ImGui.InputTextWithHint("##prMatSearch"u8, "过滤下方展开的材料..."u8, ref this.materialSearchText, 64);
 
-        ImGui.SameLine(0f, 8f);
+        ImGui.SameLine(0f, UiTheme.Scaled(8f));
         if (ImGui.SmallButton("全选##prSelAll"u8))
         {
             foreach (var m in visibleMaterials)
@@ -257,7 +257,7 @@ internal sealed class WhitelistPresetModal
             }
         }
 
-        ImGui.SameLine(0f, 6f);
+        ImGui.SameLine(0f, UiTheme.Scaled(6f));
         if (ImGui.SmallButton("仅选未保护##prSelUnprot"u8))
         {
             this.checkedMaterialIds.Clear();
@@ -270,7 +270,7 @@ internal sealed class WhitelistPresetModal
             }
         }
 
-        ImGui.SameLine(0f, 6f);
+        ImGui.SameLine(0f, UiTheme.Scaled(6f));
         if (ImGui.SmallButton("清空##prSelClr"u8))
         {
             this.checkedMaterialIds.Clear();
@@ -278,14 +278,14 @@ internal sealed class WhitelistPresetModal
 
         var ownedCount = this.cachedMaterials.Count(m => ownedMap.TryGetValue(m.ItemId, out var q) && q > 0);
         var alreadyProtCount = this.cachedMaterials.Count(m => store.IsProtected(m.ItemId));
-        ImGui.SameLine(0f, 10f);
+        ImGui.SameLine(0f, UiTheme.Scaled(10f));
         UiFormat.DrawColoredText(
             UiFormat.ColorMuted,
             $"共 {this.cachedMaterials.Count} 种（持有 {ownedCount} / 已保护 {alreadyProtCount}）");
 
         ImGui.Spacing();
 
-        var tableHeight = MathF.Max(140f, ImGui.GetContentRegionAvail().Y);
+        var tableHeight = MathF.Max(UiTheme.Scaled(140f), ImGui.GetContentRegionAvail().Y);
         if (!ImGui.BeginTable(
                 "StockMatePresetMaterialsTableV2"u8,
                 6,
@@ -303,12 +303,12 @@ internal sealed class WhitelistPresetModal
         }
 
         ImGui.TableSetupScrollFreeze(0, 1);
-        ImGui.TableSetupColumn("勾选"u8, ImGuiTableColumnFlags.WidthFixed, 46f);
-        ImGui.TableSetupColumn("材料"u8, ImGuiTableColumnFlags.WidthFixed, 178f);
-        ImGui.TableSetupColumn("层级角色"u8, ImGuiTableColumnFlags.WidthFixed, 96f);
-        ImGui.TableSetupColumn("覆盖成品"u8, ImGuiTableColumnFlags.WidthFixed, 76f);
-        ImGui.TableSetupColumn("当前库存"u8, ImGuiTableColumnFlags.WidthFixed, 86f);
-        ImGui.TableSetupColumn("白名单"u8, ImGuiTableColumnFlags.WidthFixed, 68f);
+        ImGui.TableSetupColumn("勾选"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(46f));
+        ImGui.TableSetupColumn("材料"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(178f));
+        ImGui.TableSetupColumn("层级角色"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(96f));
+        ImGui.TableSetupColumn("覆盖成品"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(76f));
+        ImGui.TableSetupColumn("当前库存"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(86f));
+        ImGui.TableSetupColumn("白名单"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(68f));
         ImGui.TableHeadersRow();
 
         foreach (var mat in visibleMaterials)
@@ -333,8 +333,8 @@ internal sealed class WhitelistPresetModal
 
             // 2. 材料图标与名称
             ImGui.TableNextColumn();
-            UiFormat.DrawGameIcon(this.plugin.TextureProvider, mat.IconId, false, 18f);
-            ImGui.SameLine(0f, 6f);
+            UiFormat.DrawGameIcon(this.plugin.TextureProvider, mat.IconId, false, UiTheme.Scaled(18f));
+            ImGui.SameLine(0f, UiTheme.Scaled(6f));
             ImGui.AlignTextToFramePadding();
             var isProtected = store.IsProtected(mat.ItemId);
             if (isProtected)
@@ -426,7 +426,7 @@ internal sealed class WhitelistPresetModal
         {
             if (Environment.TickCount64 - this.inlineToastTick < 5000)
             {
-                ImGui.SameLine(0f, 12f);
+                ImGui.SameLine(0f, UiTheme.Scaled(12f));
                 UiFormat.DrawColoredText(UiFormat.ColorSuccess, this.inlineToast);
             }
             else

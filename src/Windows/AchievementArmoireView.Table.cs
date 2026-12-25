@@ -31,7 +31,7 @@ internal sealed partial class AchievementArmoireView
             return;
         }
 
-        var tableHeight = MathF.Max(200f, ImGui.GetContentRegionAvail().Y);
+        var tableHeight = MathF.Max(UiTheme.Scaled(200f), ImGui.GetContentRegionAvail().Y);
         if (!ImGui.BeginTable(
                 "StockMateAchievementArmoireTable"u8,
                 7,
@@ -49,13 +49,13 @@ internal sealed partial class AchievementArmoireView
         }
 
         ImGui.TableSetupScrollFreeze(0, 1);
-        ImGui.TableSetupColumn("状态"u8, ImGuiTableColumnFlags.WidthFixed, 96f);
-        ImGui.TableSetupColumn("奖励道具"u8, ImGuiTableColumnFlags.WidthFixed, 196f);
-        ImGui.TableSetupColumn("成就"u8, ImGuiTableColumnFlags.WidthFixed, 162f);
-        ImGui.TableSetupColumn("分类"u8, ImGuiTableColumnFlags.WidthFixed, 112f);
-        ImGui.TableSetupColumn("当前持有"u8, ImGuiTableColumnFlags.WidthFixed, 132f);
+        ImGui.TableSetupColumn("状态"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(96f));
+        ImGui.TableSetupColumn("奖励道具"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(196f));
+        ImGui.TableSetupColumn("成就"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(162f));
+        ImGui.TableSetupColumn("分类"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(112f));
+        ImGui.TableSetupColumn("当前持有"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(132f));
         ImGui.TableSetupColumn("处理建议 / 回购信息"u8, ImGuiTableColumnFlags.WidthStretch, 240f);
-        ImGui.TableSetupColumn("操作"u8, ImGuiTableColumnFlags.WidthFixed, 56f);
+        ImGui.TableSetupColumn("操作"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(56f));
         ImGui.TableHeadersRow();
 
         if (this.groupRepurchaseByShop)
@@ -107,6 +107,9 @@ internal sealed partial class AchievementArmoireView
     private static void DrawShopGroupHeaderRow(string title, string summary)
     {
         ImGui.TableNextRow();
+        ImGui.TableSetBgColor(
+            ImGuiTableBgTarget.RowBg0,
+            UiTheme.RgbU32(UiTheme.Current.Active, UiTheme.Current.IsLight ? 0.25f : 0.30f));
         ImGui.TableNextColumn();
         UiFormat.DrawColoredText(UiFormat.ColorGold, "商店分组");
         ImGui.TableNextColumn();
@@ -135,8 +138,8 @@ internal sealed partial class AchievementArmoireView
 
         // 2. 奖励道具（图标 + 道具名 + 收藏柜/类型标注）
         ImGui.TableNextColumn();
-        UiFormat.DrawGameIcon(this.plugin.TextureProvider, entry.ItemIconId, false, 18f);
-        ImGui.SameLine(0f, 6f);
+        UiFormat.DrawGameIcon(this.plugin.TextureProvider, entry.ItemIconId, false, UiTheme.Scaled(18f));
+        ImGui.SameLine(0f, UiTheme.Scaled(6f));
         ImGui.AlignTextToFramePadding();
         var typeTag = entry.CanStoreInArmoire
             ? "[收藏柜]"

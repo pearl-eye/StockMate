@@ -120,6 +120,33 @@ internal sealed partial class InventoryView
 
     public int SelectedCount => this.selectedKeys.Count;
 
+    public void FocusItem(uint itemId)
+    {
+        this.ResetRowFilters();
+        this.searchText = itemId.ToString(CultureInfo.InvariantCulture);
+        if (!this.plugin.Knowledge.GetProfile(itemId).IsMaterialInScope)
+        {
+            this.onlyCraftingMaterials = false;
+        }
+
+        this.hasVisibleCache = false;
+    }
+
+    private void ResetRowFilters()
+    {
+        this.selectedRetainerKey = string.Empty;
+        this.qualityFilter = QualityFilter.All;
+        this.verdictFilter = VerdictFilter.All;
+        this.sourceFilterCode = -1;
+        this.selectedExpansions.Clear();
+        this.usageLevelMinText = string.Empty;
+        this.usageLevelMaxText = string.Empty;
+        this.recipeFeatureFilter = RecipeFeatureFilter.All;
+        this.manualMarkFilter = ManualMarkFilter.All;
+        this.stackStatusFilter = StackStatusFilter.All;
+        this.onlySelected = false;
+    }
+
     public void Draw()
     {
         var inventory = this.plugin.Inventory;
@@ -132,7 +159,7 @@ internal sealed partial class InventoryView
         if (snapshot is null)
         {
             ImGui.Separator();
-            ImGui.TextWrapped("等待角色登录与库存数据加载。登录后会自动读取背包和陆行鸟包；打开雇员或在【功能】页扫描后会更新雇员仓库缓存。");
+            ImGui.TextWrapped("等待角色登录与库存数据加载。登录后会自动读取背包和陆行鸟包。打开雇员或在【功能】页使用“一键扫描全部雇员”即可更新雇员仓库缓存。");
             if (inventory.IsLoggedIn && ImGui.Button("重新扫描当前角色"u8))
             {
                 inventory.RequestImmediateRefresh();
@@ -144,7 +171,7 @@ internal sealed partial class InventoryView
 
         this.EnsureRowsCache(snapshot, inventory);
 
-        this.DrawHeaderSummary(snapshot);
+        this.DrawHeaderSummary();
         this.DrawCoverageHeader(this.cachedScopeContainers, inventory);
         ImGui.Separator();
 
@@ -157,7 +184,7 @@ internal sealed partial class InventoryView
         if (this.cachedAllRows.Count == 0)
         {
             ImGui.TextWrapped(this.scope == InventoryScope.Retainer
-                ? "当前尚无已缓存的雇员仓库物品。请手动打开雇员，或前往【功能】页扫描全部雇员。"
+                ? "当前尚无已缓存的雇员仓库物品。请手动打开雇员，或前往【功能】页使用“一键扫描全部雇员”。"
                 : $"当前【{title}】缓存中没有物品，或对应容器尚未在游戏内打开加载。");
             ImGui.PopID();
             return;
@@ -186,17 +213,17 @@ internal sealed partial class InventoryView
         ImGui.PopID();
     }
 
-    private void DrawHeaderSummary(CharacterInventorySnapshot snapshot)
+    private void DrawHeaderSummary()
     {
         var inventory = this.plugin.Inventory;
         var lowCount = this.onlyCraftingMaterials ? this.cachedMatLowCount : this.cachedAllLowCount;
         var highCount = this.onlyCraftingMaterials ? this.cachedMatHighCount : this.cachedAllHighCount;
         var pendingCount = this.onlyCraftingMaterials ? this.cachedMatPendingCount : this.cachedAllPendingCount;
 
-        ImGui.SameLine(0f, 14f);
+        ImGui.SameLine(0f, UiTheme.Scaled(14f));
         UiFormat.DrawColoredText(
             UiFormat.ColorMuted,
-            $"角色：{snapshot.CharacterName}  |  已缓存 {this.cachedScopeContainers.Count} 页（本次已读 {this.cachedFreshContainers} / 旧快照 {this.cachedStaleContainers}）  |  {this.cachedTotalStacks} 格 / {this.cachedTotalQuantity} 件");
+            $"已缓存 {this.cachedScopeContainers.Count} 页（本次已读 {this.cachedFreshContainers} / 旧快照 {this.cachedStaleContainers}）  |  {this.cachedTotalStacks} 格 / {this.cachedTotalQuantity} 件");
 
         ImGui.SameLine();
         if (ImGui.SmallButton("重新扫描"u8))
@@ -221,9 +248,15 @@ internal sealed partial class InventoryView
         var scopeLabel = this.onlyCraftingMaterials
             ? $"制作材料 {this.cachedMaterialCount} 条（已隐藏 {this.cachedNonMaterialCount} 条非材料）"
             : $"全部物品 {this.cachedAllRows.Count} 条（含 {this.cachedMaterialCount} 条制作材料、{this.cachedNonMaterialCount} 条非材料）";
-        UiFormat.DrawColoredText(
-            UiFormat.ColorMuted,
-            $"{scopeLabel}  |  可精简 {lowCount}  /  建议保留 {highCount}  /  待人工确认 {pendingCount}（右键物品或结论可设永久保护 / 人工覆盖）");
+        UiFormat.DrawColoredText(UiFormat.ColorTextSoft, scopeLabel);
+        ImGui.SameLine();
+        UiFormat.DrawStatusPill($"可精简 {lowCount}", UiFormat.ColorSuccess);
+        ImGui.SameLine();
+        UiFormat.DrawStatusPill($"建议保留 {highCount}", UiFormat.ColorAccent);
+        ImGui.SameLine();
+        UiFormat.DrawStatusPill($"待人工确认 {pendingCount}", UiFormat.ColorWarning);
+        ImGui.SameLine();
+        UiFormat.DrawColoredText(UiFormat.ColorMuted, "右键物品或结论可设永久保护 / 人工覆盖");
     }
 
     private void DrawCoverageHeader(IReadOnlyList<ContainerSnapshot> containers, InventoryScanService inventory)
@@ -239,7 +272,7 @@ internal sealed partial class InventoryView
             return;
         }
 
-        var height = MathF.Min(150f, (containers.Count * 20f) + 12f);
+        var height = MathF.Min(UiTheme.Scaled(150f), (containers.Count * UiTheme.Scaled(20f)) + UiTheme.Scaled(12f));
         if (ImGui.BeginChild("CoverageScroll"u8, new Vector2(0f, height), true, ImGuiWindowFlags.None))
         {
             foreach (var container in containers)
@@ -340,7 +373,7 @@ internal sealed partial class InventoryView
         var selectedQty = this.cachedSelectedQty;
         var estimatedGil = this.cachedEstimatedGil;
 
-        ImGui.SameLine(0f, 16f);
+        ImGui.SameLine(0f, UiTheme.Scaled(16f));
         if (this.scope == InventoryScope.Retainer)
         {
             UiFormat.DrawColoredText(
@@ -395,7 +428,7 @@ internal sealed partial class InventoryView
 
         ImGui.EndDisabled();
 
-        UiFormat.DrawInlineVerticalDivider(12f);
+        UiFormat.DrawInlineVerticalDivider(UiTheme.Scaled(12f));
 
         var disableDisposalButtons = selectedRows.Count == 0 || anyAutomationRunning;
         ImGui.BeginDisabled(disableDisposalButtons);
@@ -424,7 +457,7 @@ internal sealed partial class InventoryView
                     + "支持跨雇员全自动批量执行（方案 B），点击后先弹出二次确认清单，不可卖店与永久保护物品会自动跳过。");
             }
 
-            ImGui.SameLine(0f, 8f);
+            ImGui.SameLine(0f, UiTheme.Scaled(8f));
         }
 
         UiFormat.PushDangerButtonStyle();
@@ -457,7 +490,7 @@ internal sealed partial class InventoryView
         var disposal = this.plugin.BatchDisposal;
         if (disposal.IsRunning && disposal.ActiveScope == this.scope)
         {
-            ImGui.SameLine(0f, 10f);
+            ImGui.SameLine(0f, UiTheme.Scaled(10f));
             if (ImGui.Button("立即停止当前任务"u8))
             {
                 disposal.Stop();
@@ -466,14 +499,14 @@ internal sealed partial class InventoryView
             UiFormat.DrawColoredTextWrapped(UiFormat.ColorAccent, disposal.CurrentStepDescription);
             ImGui.ProgressBar(
                 disposal.Progress,
-                new Vector2(-1f, 18f),
+                new Vector2(-1f, UiTheme.Scaled(18f)),
                 $"{disposal.ProcessedSlots} / {disposal.TotalPlannedSlots}（成功 {disposal.CompletedSlots}，跳过 {disposal.SkippedSlots}）");
         }
         else if (!string.IsNullOrEmpty(this.actionToastMessage))
         {
             if (Environment.TickCount64 - this.actionToastTick < 4000)
             {
-                ImGui.SameLine(0f, 12f);
+                ImGui.SameLine(0f, UiTheme.Scaled(12f));
                 UiFormat.DrawColoredText(UiFormat.ColorGold, this.actionToastMessage);
             }
             else

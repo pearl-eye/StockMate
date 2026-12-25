@@ -26,7 +26,7 @@ internal enum WhitelistSortField
 internal sealed partial class WhitelistView
 {
     private const string ClearAllPopupId = "确认清空白名单？###StockMateWhitelistClearAll";
-    private static readonly Vector2 ModalButtonSize = new(160f, 0f);
+    private static Vector2 ModalButtonSize => new(UiTheme.Scaled(160f), 0f);
 
     private readonly Plugin plugin;
     private readonly UsageDetailModal usageModal;
@@ -112,7 +112,7 @@ internal sealed partial class WhitelistView
         var store = this.plugin.ManualOverrides;
 
         UiFormat.DrawColoredText(UiFormat.ColorGold, "白名单与人工覆盖");
-        ImGui.SameLine(0f, 14f);
+        ImGui.SameLine(0f, UiTheme.Scaled(14f));
         UiFormat.DrawColoredText(
             UiFormat.ColorMuted,
             $"共 {store.Count} 种物品  |  永久保护 {store.ProtectedCount} 种  |  人工结论覆盖 {store.VerdictOverrideCount} 种");
@@ -182,7 +182,7 @@ internal sealed partial class WhitelistView
             }
 
             UiFormat.PopButtonStyle();
-            ImGui.SameLine(0f, 8f);
+            ImGui.SameLine(0f, UiTheme.Scaled(8f));
             if (ImGui.Button("前往「全物品搜索添加」"u8))
             {
                 this.requestedSubTab = 2;
@@ -207,15 +207,15 @@ internal sealed partial class WhitelistView
         // 第 1 行：基础筛选
         ImGui.AlignTextToFramePadding();
         ImGui.TextUnformatted("筛选已有：");
-        ImGui.SameLine(0f, 4f);
-        ImGui.SetNextItemWidth(174f);
+        ImGui.SameLine(0f, UiTheme.Scaled(4f));
+        ImGui.SetNextItemWidth(UiTheme.Scaled(174f));
         ImGui.InputTextWithHint("##wlSearch"u8, "名称、备注或 ID..."u8, ref this.searchText, 128);
 
-        ImGui.SameLine(0f, 10f);
+        ImGui.SameLine(0f, UiTheme.Scaled(10f));
         ImGui.AlignTextToFramePadding();
         ImGui.TextUnformatted("标记类型：");
-        ImGui.SameLine(0f, 4f);
-        ImGui.SetNextItemWidth(116f);
+        ImGui.SameLine(0f, UiTheme.Scaled(4f));
+        ImGui.SetNextItemWidth(UiTheme.Scaled(116f));
         if (ImGui.BeginCombo("##wlMarkFilter"u8, InventoryRowViewModel.GetManualMarkFilterLabel(this.markFilter)))
         {
             this.DrawMarkFilterOption(ManualMarkFilter.All, "全部标记");
@@ -227,11 +227,11 @@ internal sealed partial class WhitelistView
             ImGui.EndCombo();
         }
 
-        ImGui.SameLine(0f, 10f);
+        ImGui.SameLine(0f, UiTheme.Scaled(10f));
         ImGui.AlignTextToFramePadding();
         ImGui.TextUnformatted("自动结论：");
-        ImGui.SameLine(0f, 4f);
-        ImGui.SetNextItemWidth(104f);
+        ImGui.SameLine(0f, UiTheme.Scaled(4f));
+        ImGui.SetNextItemWidth(UiTheme.Scaled(104f));
         var verdictLabel = UiFormat.GetVerdictFilterLabel(this.autoVerdictFilter);
         if (ImGui.BeginCombo("##wlAutoVerdict"u8, verdictLabel))
         {
@@ -258,11 +258,11 @@ internal sealed partial class WhitelistView
             ImGui.EndCombo();
         }
 
-        ImGui.SameLine(0f, 10f);
+        ImGui.SameLine(0f, UiTheme.Scaled(10f));
         ImGui.AlignTextToFramePadding();
         ImGui.TextUnformatted("来源：");
-        ImGui.SameLine(0f, 4f);
-        ImGui.SetNextItemWidth(132f);
+        ImGui.SameLine(0f, UiTheme.Scaled(4f));
+        ImGui.SetNextItemWidth(UiTheme.Scaled(132f));
         if (ImGui.BeginCombo("##wlSource"u8, GetSourceFilterLabel(this.sourceFilterCode)))
         {
             if (ImGui.Selectable("全部来源"u8, this.sourceFilterCode == -1))
@@ -296,8 +296,8 @@ internal sealed partial class WhitelistView
         // 第 2 行：版本多选 / 等级上下限 / 配方特征（与库存页完全一致）
         ImGui.AlignTextToFramePadding();
         ImGui.TextUnformatted("版本：");
-        ImGui.SameLine(0f, 4f);
-        ImGui.SetNextItemWidth(128f);
+        ImGui.SameLine(0f, UiTheme.Scaled(4f));
+        ImGui.SetNextItemWidth(UiTheme.Scaled(128f));
         var expansionPreview = InventoryRowViewModel.FormatSelectedExpansionsLabel(this.selectedExpansions);
         if (ImGui.BeginCombo("##wlExpFilter"u8, expansionPreview))
         {
@@ -330,10 +330,10 @@ internal sealed partial class WhitelistView
             ImGui.SetTooltip("支持多选（例如勾选 2.x;3.x;4.x），大版本更新时可快速筛出旧版本白名单材料并批量移出。");
         }
 
-        ImGui.SameLine(0f, 12f);
+        ImGui.SameLine(0f, UiTheme.Scaled(12f));
         ImGui.AlignTextToFramePadding();
         ImGui.TextUnformatted("等级：");
-        ImGui.SameLine(0f, 4f);
+        ImGui.SameLine(0f, UiTheme.Scaled(4f));
 
         var parsedMin = InventoryRowViewModel.ParseOptionalLevel(this.usageLevelMinText);
         var parsedMax = InventoryRowViewModel.ParseOptionalLevel(this.usageLevelMaxText);
@@ -343,19 +343,19 @@ internal sealed partial class WhitelistView
             ImGui.PushStyleColor(ImGuiCol.Text, UiFormat.ColorDanger);
         }
 
-        ImGui.SetNextItemWidth(48f);
+        ImGui.SetNextItemWidth(UiTheme.Scaled(48f));
         ImGui.InputTextWithHint("##wlLvMin"u8, "下限"u8, ref this.usageLevelMinText, 4, ImGuiInputTextFlags.CharsDecimal);
-        ImGui.SameLine(0f, 4f);
+        ImGui.SameLine(0f, UiTheme.Scaled(4f));
         ImGui.AlignTextToFramePadding();
         ImGui.TextUnformatted("~");
-        ImGui.SameLine(0f, 4f);
-        ImGui.SetNextItemWidth(48f);
+        ImGui.SameLine(0f, UiTheme.Scaled(4f));
+        ImGui.SetNextItemWidth(UiTheme.Scaled(48f));
         ImGui.InputTextWithHint("##wlLvMax"u8, "上限"u8, ref this.usageLevelMaxText, 4, ImGuiInputTextFlags.CharsDecimal);
 
         if (invalidLevelRange)
         {
             ImGui.PopStyleColor();
-            ImGui.SameLine(0f, 4f);
+            ImGui.SameLine(0f, UiTheme.Scaled(4f));
             UiFormat.DrawColoredText(UiFormat.ColorDanger, "!");
             if (ImGui.IsItemHovered())
             {
@@ -363,11 +363,11 @@ internal sealed partial class WhitelistView
             }
         }
 
-        ImGui.SameLine(0f, 12f);
+        ImGui.SameLine(0f, UiTheme.Scaled(12f));
         ImGui.AlignTextToFramePadding();
         ImGui.TextUnformatted("配方特征：");
-        ImGui.SameLine(0f, 4f);
-        ImGui.SetNextItemWidth(128f);
+        ImGui.SameLine(0f, UiTheme.Scaled(4f));
+        ImGui.SetNextItemWidth(UiTheme.Scaled(128f));
         if (ImGui.BeginCombo("##wlFeature"u8, InventoryRowViewModel.GetRecipeFeatureFilterLabel(this.recipeFeatureFilter)))
         {
             this.DrawRecipeFeatureOption(RecipeFeatureFilter.All, "全部特征");
@@ -383,8 +383,8 @@ internal sealed partial class WhitelistView
         // 第 3 行：排序、已勾选开关与重置筛选
         ImGui.AlignTextToFramePadding();
         ImGui.TextUnformatted("排序：");
-        ImGui.SameLine(0f, 4f);
-        ImGui.SetNextItemWidth(144f);
+        ImGui.SameLine(0f, UiTheme.Scaled(4f));
+        ImGui.SetNextItemWidth(UiTheme.Scaled(144f));
         if (ImGui.BeginCombo("##wlSort"u8, GetSortFieldLabel(this.sortField)))
         {
             this.DrawSortOption(WhitelistSortField.UpdatedAt);
@@ -401,10 +401,10 @@ internal sealed partial class WhitelistView
             this.sortDescending = !this.sortDescending;
         }
 
-        ImGui.SameLine(0f, 14f);
+        ImGui.SameLine(0f, UiTheme.Scaled(14f));
         ImGui.Checkbox($"仅看已勾选 ({this.selectedItemIds.Count})##wlOnlySel", ref this.onlySelected);
 
-        ImGui.SameLine(0f, 16f);
+        ImGui.SameLine(0f, UiTheme.Scaled(16f));
         if (ImGui.Button("重置筛选##wlReset"u8))
         {
             this.searchText = string.Empty;
@@ -468,7 +468,7 @@ internal sealed partial class WhitelistView
             }
         }
 
-        ImGui.SameLine(0f, 14f);
+        ImGui.SameLine(0f, UiTheme.Scaled(14f));
         UiFormat.DrawColoredText(
             this.selectedItemIds.Count > 0 ? UiFormat.ColorGold : UiFormat.ColorMuted,
             $"已选 {this.selectedItemIds.Count} 项（当前筛选 {visibleRows.Count} / 总计 {allRows.Count}）");
@@ -497,7 +497,7 @@ internal sealed partial class WhitelistView
             ImGui.SetTooltip("移除当前勾选物品的全部永久保护、人工结论覆盖与备注（恢复为自动规则判断）。");
         }
 
-        ImGui.SameLine(0f, 8f);
+        ImGui.SameLine(0f, UiTheme.Scaled(8f));
         if (ImGui.Button("仅取消保护（保留备注/结论）"u8))
         {
             var unlocked = store.RemoveProtectionRange(this.selectedItemIds.ToList());
@@ -520,7 +520,7 @@ internal sealed partial class WhitelistView
 
         ImGui.EndDisabled();
 
-        UiFormat.DrawInlineVerticalDivider(12f);
+        UiFormat.DrawInlineVerticalDivider(UiTheme.Scaled(12f));
 
         ImGui.BeginDisabled(store.Count == 0);
         UiFormat.PushDangerButtonStyle();
@@ -542,7 +542,7 @@ internal sealed partial class WhitelistView
         {
             if (Environment.TickCount64 - this.toastTick < 4000)
             {
-                ImGui.SameLine(0f, 12f);
+                ImGui.SameLine(0f, UiTheme.Scaled(12f));
                 UiFormat.DrawColoredText(UiFormat.ColorGold, this.toastMessage);
             }
             else
@@ -575,7 +575,7 @@ internal sealed partial class WhitelistView
 
         ImGui.BeginDisabled(store.ProtectedCount == 0);
         UiFormat.PushAmberButtonStyle();
-        if (ImGui.Button($"仅清空全部保护 ({store.ProtectedCount})##clrProtOnly", new Vector2(180f, 0f)))
+        if (ImGui.Button($"仅清空全部保护 ({store.ProtectedCount})##clrProtOnly", new Vector2(UiTheme.Scaled(180f), 0f)))
         {
             var unlocked = store.ClearAllProtection();
             if (unlocked > 0)
@@ -597,9 +597,9 @@ internal sealed partial class WhitelistView
         UiFormat.PopButtonStyle();
         ImGui.EndDisabled();
 
-        ImGui.SameLine(0f, 8f);
+        ImGui.SameLine(0f, UiTheme.Scaled(8f));
         UiFormat.PushDangerButtonStyle();
-        if (ImGui.Button($"清空全部标记 ({store.Count})##clrAllMarks", new Vector2(180f, 0f)))
+        if (ImGui.Button($"清空全部标记 ({store.Count})##clrAllMarks", new Vector2(UiTheme.Scaled(180f), 0f)))
         {
             var cleared = store.ClearAll();
             if (cleared > 0)
@@ -619,7 +619,7 @@ internal sealed partial class WhitelistView
 
         UiFormat.PopButtonStyle();
 
-        ImGui.SameLine(0f, 8f);
+        ImGui.SameLine(0f, UiTheme.Scaled(8f));
         if (ImGui.Button("取消"u8, ModalButtonSize))
         {
             this.clearAllPopupOpen = false;

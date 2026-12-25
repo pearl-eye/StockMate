@@ -64,14 +64,7 @@ internal sealed partial class AchievementArmoireView
         var report = service.GetReport();
 
         UiFormat.DrawColoredText(UiFormat.ColorGold, "成就收藏柜");
-        ImGui.SameLine(0f, 14f);
-        var snapshot = this.plugin.Inventory.CurrentSnapshot;
-        if (snapshot is not null)
-        {
-            UiFormat.DrawColoredText(UiFormat.ColorMuted, $"角色：{snapshot.CharacterName}");
-            ImGui.SameLine(0f, 12f);
-        }
-
+        ImGui.SameLine(0f, UiTheme.Scaled(14f));
         if (!report.AchievementDataLoaded)
         {
             UiFormat.DrawColoredText(
@@ -145,7 +138,7 @@ internal sealed partial class AchievementArmoireView
 
         UiFormat.PopButtonStyle();
 
-        ImGui.SameLine(0f, 8f);
+        ImGui.SameLine(0f, UiTheme.Scaled(8f));
         if (ImGui.Button("打开游戏成就界面###armoireOpenAchievementUi"u8))
         {
             if (!service.OpenAchievementUi())
@@ -154,7 +147,7 @@ internal sealed partial class AchievementArmoireView
             }
         }
 
-        ImGui.SameLine(0f, 8f);
+        ImGui.SameLine(0f, UiTheme.Scaled(8f));
         if (ImGui.Button("刷新###armoireRefreshPrompt"u8))
         {
             this.plugin.Inventory.RequestImmediateRefresh();
@@ -172,7 +165,7 @@ internal sealed partial class AchievementArmoireView
     {
         // 收藏柜同步状态
         UiFormat.DrawColoredText(UiFormat.ColorMuted, "数据同步：");
-        ImGui.SameLine(0f, 6f);
+        ImGui.SameLine(0f, UiTheme.Scaled(6f));
         if (report.CabinetDataLive)
         {
             UiFormat.DrawColoredText(UiFormat.ColorSuccess, "收藏柜（实时）");
@@ -275,9 +268,9 @@ internal sealed partial class AchievementArmoireView
 
     private static void DrawSeparator()
     {
-        ImGui.SameLine(0f, 8f);
+        ImGui.SameLine(0f, UiTheme.Scaled(8f));
         UiFormat.DrawColoredText(UiFormat.ColorMuted, "|");
-        ImGui.SameLine(0f, 8f);
+        ImGui.SameLine(0f, UiTheme.Scaled(8f));
     }
 
     private void DrawFilterBar(AchievementArmoireReport report, out List<AchievementRewardStatus> visible)
@@ -287,15 +280,15 @@ internal sealed partial class AchievementArmoireView
         // 第 1 行：独立筛选条件（搜索 / 范围 / 状态）
         ImGui.AlignTextToFramePadding();
         ImGui.TextUnformatted("搜索："u8);
-        ImGui.SameLine(0f, 4f);
-        ImGui.SetNextItemWidth(175f);
+        ImGui.SameLine(0f, UiTheme.Scaled(4f));
+        ImGui.SetNextItemWidth(UiTheme.Scaled(175f));
         ImGui.InputTextWithHint("##armoireSearch"u8, "成就名 / 道具名 / 位置 / ID..."u8, ref this.searchText, 128);
 
-        ImGui.SameLine(0f, 10f);
+        ImGui.SameLine(0f, UiTheme.Scaled(10f));
         ImGui.AlignTextToFramePadding();
         ImGui.TextUnformatted("范围："u8);
-        ImGui.SameLine(0f, 4f);
-        ImGui.SetNextItemWidth(134f);
+        ImGui.SameLine(0f, UiTheme.Scaled(4f));
+        ImGui.SetNextItemWidth(UiTheme.Scaled(134f));
         if (ImGui.BeginCombo("##armoireScopeFilter"u8, GetScopeFilterLabel(this.scopeFilter)))
         {
             DrawIntOption(ScopeFilterAll, this.scopeFilter, GetScopeFilterLabel, v => this.scopeFilter = v, "scope");
@@ -304,11 +297,11 @@ internal sealed partial class AchievementArmoireView
             ImGui.EndCombo();
         }
 
-        ImGui.SameLine(0f, 10f);
+        ImGui.SameLine(0f, UiTheme.Scaled(10f));
         ImGui.AlignTextToFramePadding();
         ImGui.TextUnformatted("状态："u8);
-        ImGui.SameLine(0f, 4f);
-        ImGui.SetNextItemWidth(164f);
+        ImGui.SameLine(0f, UiTheme.Scaled(4f));
+        ImGui.SetNextItemWidth(UiTheme.Scaled(164f));
         if (ImGui.BeginCombo("##armoireStatusFilter"u8, GetStatusFilterLabel(this.statusFilter)))
         {
             DrawIntOption(StatusFilterAllActionable, this.statusFilter, GetStatusFilterLabel, v => this.statusFilter = v, "status");
@@ -326,8 +319,8 @@ internal sealed partial class AchievementArmoireView
         // 第 2 行：独立筛选条件（分类 / 回购商店 / 排序 / 商店分组 / 重置）
         ImGui.AlignTextToFramePadding();
         ImGui.TextUnformatted("分类："u8);
-        ImGui.SameLine(0f, 4f);
-        ImGui.SetNextItemWidth(120f);
+        ImGui.SameLine(0f, UiTheme.Scaled(4f));
+        ImGui.SetNextItemWidth(UiTheme.Scaled(120f));
         var kindLabel = this.ResolveKindLabel(report);
         if (ImGui.BeginCombo("##armoireKindFilter"u8, kindLabel))
         {
@@ -347,11 +340,11 @@ internal sealed partial class AchievementArmoireView
             ImGui.EndCombo();
         }
 
-        ImGui.SameLine(0f, 10f);
+        ImGui.SameLine(0f, UiTheme.Scaled(10f));
         ImGui.AlignTextToFramePadding();
         ImGui.TextUnformatted("回购商店："u8);
-        ImGui.SameLine(0f, 4f);
-        ImGui.SetNextItemWidth(164f);
+        ImGui.SameLine(0f, UiTheme.Scaled(4f));
+        ImGui.SetNextItemWidth(UiTheme.Scaled(164f));
         var shopLabel = this.ResolveRepurchaseShopLabel();
         if (ImGui.BeginCombo("##armoireShopFilter"u8, shopLabel))
         {
@@ -385,11 +378,11 @@ internal sealed partial class AchievementArmoireView
             ImGui.SetTooltip("按主城失物管理人的商店页签（如「再次购买成就报酬1/2/3」）独立筛选，方便去 NPC 处按页签逐一买齐。");
         }
 
-        ImGui.SameLine(0f, 10f);
+        ImGui.SameLine(0f, UiTheme.Scaled(10f));
         ImGui.AlignTextToFramePadding();
         ImGui.TextUnformatted("排序："u8);
-        ImGui.SameLine(0f, 4f);
-        ImGui.SetNextItemWidth(138f);
+        ImGui.SameLine(0f, UiTheme.Scaled(4f));
+        ImGui.SetNextItemWidth(UiTheme.Scaled(138f));
         if (ImGui.BeginCombo("##armoireSortMode"u8, GetSortModeLabel(this.sortMode)))
         {
             DrawIntOption(SortByPriority, this.sortMode, GetSortModeLabel, v => this.sortMode = v, "sort");
@@ -400,14 +393,14 @@ internal sealed partial class AchievementArmoireView
             ImGui.EndCombo();
         }
 
-        ImGui.SameLine(0f, 10f);
+        ImGui.SameLine(0f, UiTheme.Scaled(10f));
         ImGui.Checkbox("按商店分组##armoireGroupByShop"u8, ref this.groupRepurchaseByShop);
         if (ImGui.IsItemHovered())
         {
             ImGui.SetTooltip("勾选后表格将按失物管理人回购商店页签（如「再次购买成就报酬1/2/3」）分组并显示各页签金币小计。");
         }
 
-        ImGui.SameLine(0f, 10f);
+        ImGui.SameLine(0f, UiTheme.Scaled(10f));
         if (ImGui.Button("重置筛选##armoireReset"u8))
         {
             this.searchText = string.Empty;
@@ -509,20 +502,20 @@ internal sealed partial class AchievementArmoireView
             }
         }
 
-        ImGui.SameLine(0f, 6f);
+        ImGui.SameLine(0f, UiTheme.Scaled(6f));
         if (ImGui.Button("复制待处理清单##armoireCopy"u8))
         {
             this.CopyActionableList(report);
         }
 
-        ImGui.SameLine(0f, 6f);
+        ImGui.SameLine(0f, UiTheme.Scaled(6f));
         if (ImGui.Button("刷新##armoireRefresh"u8))
         {
             this.plugin.Inventory.RequestImmediateRefresh();
             service.Invalidate();
         }
 
-        ImGui.SameLine(0f, 12f);
+        ImGui.SameLine(0f, UiTheme.Scaled(12f));
         UiFormat.DrawColoredText(
             visible.Count > 0 ? UiFormat.ColorGold : UiFormat.ColorMuted,
             $"当前显示 {visible.Count} / 已达成 {report.CompletedCount} 条");
