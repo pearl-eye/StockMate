@@ -93,6 +93,7 @@ internal sealed partial class InventoryPageModel
         string SelectedRetainerKey,
         QualityFilter QualityFilter,
         VerdictFilter VerdictFilter,
+        string Minimum, string Maximum, MarketRowFilter MarketFilter,
         int SourceFilterCode,
         int ExpansionsMask,
         string UsageLevelMinText,
@@ -345,6 +346,7 @@ internal sealed partial class InventoryPageModel
         int freshContainers,
         bool autoProtectSpecialWeapons = true)
     {
+        this.UpdateMarketCounts(rows);
         var matCount = 0;
         var matLow = 0;
         var matHigh = 0;
@@ -364,7 +366,7 @@ internal sealed partial class InventoryPageModel
             {
                 allHigh++;
             }
-            else
+            else if (verdict == RuleVerdict.PendingReview)
             {
                 allPending++;
             }
@@ -380,7 +382,7 @@ internal sealed partial class InventoryPageModel
                 {
                     matHigh++;
                 }
-                else
+                else if (verdict == RuleVerdict.PendingReview)
                 {
                     matPending++;
                 }
@@ -444,6 +446,7 @@ internal sealed partial class InventoryPageModel
         this.allRows = [];
         this.retainerOptions = [];
         this.stats = default;
+        this.UpdateMarketCounts([]);
         this.allRowsVersion++;
         this.hasVisibleCache = false;
         this.cachedSummaryRowsVersion = -1;
@@ -458,6 +461,7 @@ internal sealed partial class InventoryPageModel
             this.selectedRetainerKey,
             this.qualityFilter,
             this.verdictFilter,
+            this.MinDifficultyScoreText, this.MaxDifficultyScoreText, this.MarketFilter,
             this.sourceFilterCode,
             ComputeExpansionsMask(this.selectedExpansions),
             this.usageLevelMinText,
@@ -686,6 +690,8 @@ internal sealed partial class InventoryPageModel
         this.selectedRetainerKey = string.Empty;
         this.qualityFilter = QualityFilter.All;
         this.verdictFilter = VerdictFilter.All;
+        this.MinDifficultyScoreText = this.MaxDifficultyScoreText = string.Empty;
+        this.MarketFilter = MarketRowFilter.All;
         this.sourceFilterCode = -1;
         this.selectedExpansions.Clear();
         this.usageLevelMinText = string.Empty;
@@ -708,6 +714,8 @@ internal sealed partial class InventoryPageModel
     {
         this.sortField = field;
         this.sortDescending = field is InventorySortField.Importance
+            or InventorySortField.MarketUnitPrice or InventorySortField.MarketTotalValue
+            or InventorySortField.MarketOverNpcDiff or InventorySortField.DailySaleVelocity
             or InventorySortField.Quantity
             or InventorySortField.NpcSellPrice
             or InventorySortField.MaxUsageLevel

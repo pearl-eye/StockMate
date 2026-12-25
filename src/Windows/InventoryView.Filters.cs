@@ -10,6 +10,8 @@ namespace StockMate.Windows;
 
 internal sealed partial class InventoryView
 {
+    private static readonly string[] MarketLabels = ["全部", "市场高价升档", "市场廉价可直购", "处置前高价提醒", "无在售或尚未查询"];
+
     private void DrawFilterAndSortBar()
     {
         ImGui.BeginGroup();
@@ -111,6 +113,11 @@ internal sealed partial class InventoryView
             if (ImGui.Selectable("建议保留"u8, this.model.VerdictFilter == VerdictFilter.HighDifficulty))
             {
                 this.model.VerdictFilter = VerdictFilter.HighDifficulty;
+            }
+
+            if (ImGui.Selectable("优先保留"u8, this.model.VerdictFilter == VerdictFilter.PriorityKeep))
+            {
+                this.model.VerdictFilter = VerdictFilter.PriorityKeep;
             }
 
             if (ImGui.Selectable("待确认"u8, this.model.VerdictFilter == VerdictFilter.PendingReview))
@@ -331,6 +338,13 @@ internal sealed partial class InventoryView
             this.DrawSortOption(InventorySortField.UsageRecipeCount);
             this.DrawSortOption(InventorySortField.Quantity);
             this.DrawSortOption(InventorySortField.NpcSellPrice);
+            if (this.plugin.Configuration.Market.Enabled)
+            {
+                this.DrawSortOption(InventorySortField.MarketUnitPrice);
+                this.DrawSortOption(InventorySortField.MarketTotalValue);
+                this.DrawSortOption(InventorySortField.MarketOverNpcDiff);
+                this.DrawSortOption(InventorySortField.DailySaleVelocity);
+            }
             ImGui.EndCombo();
         }
 
@@ -373,6 +387,43 @@ internal sealed partial class InventoryView
         if (ImGui.Button("重置筛选"u8))
         {
             this.model.ResetAllFilters();
+        }
+
+        ImGui.TextUnformatted("难度范围");
+        ImGui.SameLine();
+        var min = this.model.MinDifficultyScoreText;
+        var max = this.model.MaxDifficultyScoreText;
+        ImGui.SetNextItemWidth(UiTheme.Scaled(80f));
+        if (ImGui.InputTextWithHint("##minDifficulty", "下限", ref min, 16, ImGuiInputTextFlags.CharsDecimal))
+        {
+            this.model.MinDifficultyScoreText = min;
+        }
+
+        ImGui.SameLine();
+        ImGui.TextUnformatted("–");
+        ImGui.SameLine();
+        ImGui.SetNextItemWidth(UiTheme.Scaled(80f));
+        if (ImGui.InputTextWithHint("##maxDifficulty", "上限", ref max, 16, ImGuiInputTextFlags.CharsDecimal))
+        {
+            this.model.MaxDifficultyScoreText = max;
+        }
+
+        if (this.plugin.Configuration.Market.Enabled)
+        {
+            ImGui.SameLine();
+            ImGui.SetNextItemWidth(UiTheme.Scaled(170f));
+            if (ImGui.BeginCombo("市场特征", MarketLabels[(int)this.model.MarketFilter]))
+            {
+                for (var i = 0; i < MarketLabels.Length; i++)
+                {
+                    if (ImGui.Selectable(MarketLabels[i], (int)this.model.MarketFilter == i))
+                    {
+                        this.model.MarketFilter = (MarketRowFilter)i;
+                    }
+                }
+
+                ImGui.EndCombo();
+            }
         }
 
         ImGui.EndGroup();
@@ -430,6 +481,10 @@ internal sealed partial class InventoryView
         InventorySortField.MaxUsageLevel => "按最高配方等级",
         InventorySortField.UsageRecipeCount => "按配方数量",
         InventorySortField.Quantity => "按物品数量",
+        InventorySortField.MarketUnitPrice => "市场最低单价",
+        InventorySortField.MarketTotalValue => "市场估算总值",
+        InventorySortField.MarketOverNpcDiff => "市场与回收差额",
+        InventorySortField.DailySaleVelocity => "日均销量",
         InventorySortField.NpcSellPrice => "按 npc商店售卖单价",
         _ => "默认排序",
     };

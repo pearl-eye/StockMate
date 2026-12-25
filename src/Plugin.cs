@@ -1,3 +1,4 @@
+using StockMate.Market;
 using System;
 using System.Threading;
 using System.Threading.Tasks;
@@ -59,6 +60,7 @@ public sealed class Plugin : IAsyncDalamudPlugin
 
         this.Configuration = pluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
         this.Configuration.Normalize();
+        this.Market = new MarketPriceService(pluginInterface.ConfigDirectory.FullName, this.Configuration.Market, this.VersionText);
         this.Policy = this.Configuration.CreatePolicy();
         this.ManualOverrides = this.Configuration.CreateManualOverrides();
         this.OrganizationRules = this.Configuration.CreateOrganizationStore();
@@ -219,6 +221,8 @@ public sealed class Plugin : IAsyncDalamudPlugin
 
     public Configuration Configuration { get; }
 
+    public MarketPriceService Market { get; }
+
     public RulePolicy Policy { get; private set; }
 
     public ManualOverrideStore ManualOverrides { get; }
@@ -296,6 +300,7 @@ public sealed class Plugin : IAsyncDalamudPlugin
     public void SaveConfiguration()
     {
         this.Configuration.ApplyPolicy(this.Policy);
+        this.Market.NotifyConfigurationChanged(this.Configuration.Market);
         this.Configuration.ApplyManualOverrides(this.ManualOverrides);
         this.Configuration.ApplyOrganizationRules(this.OrganizationRules);
         this.pluginInterface.SavePluginConfig(this.Configuration);
@@ -332,6 +337,7 @@ public sealed class Plugin : IAsyncDalamudPlugin
         this.BellInteract.Dispose();
         this.BatchDisposal.Dispose();
         this.RetainerAutoScan.Dispose();
+        this.Market.Dispose();
         this.Inventory.Dispose();
         this.Knowledge.Dispose();
         this.log.Information("[StockMate] 已卸载。");
@@ -354,7 +360,7 @@ public sealed class Plugin : IAsyncDalamudPlugin
         switch (parts[0].ToLowerInvariant())
         {
             case "status":
-                this.PrintNotice($"{this.GetInterfaceStatus()} 当前规则：{this.Policy.Describe()}");
+                this.PrintNotice($"{this.GetInterfaceStatus()} 当前规则：{this.Policy.Describe()} 市场查询{(this.Configuration.Market.Enabled ? "已开启" : "已关闭")}，已缓存 {this.Market.GetStatus().CachedItemCount} 种物品。");
                 this.PrintNotice(UiHelp);
                 break;
 

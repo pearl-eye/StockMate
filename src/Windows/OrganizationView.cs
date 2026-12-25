@@ -393,6 +393,7 @@ internal sealed partial class OrganizationView
             effectiveSources,
             applied.EffectiveVerdict.Verdict,
             applied.IsProtected,
-            applied.ManualNote);
+            applied.ManualNote,
+            applied.EffectiveVerdict.DifficultyScore);
     }
 }

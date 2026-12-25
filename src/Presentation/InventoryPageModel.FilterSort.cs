@@ -11,6 +11,35 @@ namespace StockMate.Presentation;
 
 internal sealed partial class InventoryPageModel
 {
+    public string MinDifficultyScoreText { get; set; } = string.Empty;
+    public string MaxDifficultyScoreText { get; set; } = string.Empty;
+    public MarketRowFilter MarketFilter { get; set; }
+    public int PriorityKeepCount { get; private set; }
+    public int MaterialPriorityKeepCount { get; private set; }
+    public int PromotedByMarketCount { get; private set; }
+    public int CheapMarketCount { get; private set; }
+    internal (int Revision, int Settings, uint World) MarketSignature { get; set; }
+    internal DateTimeOffset MarketExpiresAt { get; set; }
+
+    public int UnselectDisposalHighValueWarningItems()
+    {
+        var before = this.SelectedCount;
+        this.RemoveSelectionKeys(this.allRows.Where(x => x.IsDisposalHighValueWarning).Select(x => x.SelectionKey));
+        return before - this.SelectedCount;
+    }
+
+    private void UpdateMarketCounts(IReadOnlyList<InventoryRowViewModel> rows)
+    {
+        this.PriorityKeepCount = rows.Count(x => x.Verdict.Verdict == RuleVerdict.PriorityKeep);
+        this.MaterialPriorityKeepCount = rows.Count(x => x.IsMaterialInScope && x.Verdict.Verdict == RuleVerdict.PriorityKeep);
+        this.PromotedByMarketCount = rows.Count(x => x.IsPromotedByHighMarketPrice);
+        this.CheapMarketCount = rows.Count(x => x.IsCheapMarketAlternative);
+    }
+
+    private static double? ParseScore(string text) =>
+        double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var value) && double.IsFinite(value)
+            ? value : null;
+
     public static string GetSourceFilterLabel(int code) => code switch
     {
         -1 => "全部来源",
@@ -50,10 +79,28 @@ internal sealed partial class InventoryPageModel
             _ => query,
         };
 
+        var lower = ParseScore(this.MinDifficultyScoreText);
+        var upper = ParseScore(this.MaxDifficultyScoreText);
+        if (lower.HasValue || upper.HasValue)
+        {
+            query = query.Where(x => x.Verdict.DifficultyScore is double score && double.IsFinite(score)
+                && score >= (lower ?? double.MinValue) && score <= (upper ?? double.MaxValue));
+        }
+
+        query = this.MarketFilter switch
+        {
+            MarketRowFilter.PromotedByHighPrice => query.Where(x => x.IsPromotedByHighMarketPrice),
+            MarketRowFilter.CheapMarketAlternative => query.Where(x => x.IsCheapMarketAlternative),
+            MarketRowFilter.DisposalHighValue => query.Where(x => x.IsDisposalHighValueWarning),
+            MarketRowFilter.NoListingOrUnqueried => query.Where(x => x.IsMarketable && x.MarketUnitPrice == null),
+            _ => query,
+        };
+
         query = this.verdictFilter switch
         {
             VerdictFilter.LowDifficulty => query.Where(static row => row.Verdict.Verdict == RuleVerdict.LowDifficulty),
             VerdictFilter.HighDifficulty => query.Where(static row => row.Verdict.Verdict == RuleVerdict.HighDifficulty),
+            VerdictFilter.PriorityKeep => query.Where(x => x.Verdict.Verdict == RuleVerdict.PriorityKeep),
             VerdictFilter.PendingReview => query.Where(static row => row.Verdict.Verdict == RuleVerdict.PendingReview),
             _ => query,
         };
@@ -136,6 +183,10 @@ internal sealed partial class InventoryPageModel
             InventorySortField.MaxUsageLevel => CompareUsageLevel(left, right),
             InventorySortField.UsageRecipeCount => CompareUsageCount(left, right),
             InventorySortField.Quantity => left.TotalQuantity.CompareTo(right.TotalQuantity),
+            InventorySortField.MarketUnitPrice => Nullable.Compare(left.MarketUnitPrice, right.MarketUnitPrice),
+            InventorySortField.MarketTotalValue => Nullable.Compare(left.MarketTotalValue, right.MarketTotalValue),
+            InventorySortField.MarketOverNpcDiff => Nullable.Compare(left.MarketOverNpcDiff, right.MarketOverNpcDiff),
+            InventorySortField.DailySaleVelocity => Nullable.Compare(left.DailySaleVelocity, right.DailySaleVelocity),
             InventorySortField.NpcSellPrice => left.NpcSellPrice.CompareTo(right.NpcSellPrice),
             _ => 0,
         };

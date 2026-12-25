@@ -21,6 +21,7 @@ public sealed class MainWindow : Window
 
     private readonly Plugin plugin;
     private readonly ISharedImmediateTexture pluginIcon;
+    private readonly MarketWorldPricesModal marketModal;
     private readonly DisposalConfirmModal confirmModal;
     private readonly UsageDetailModal usageModal;
     private readonly ManualOverrideNoteModal manualNoteModal;
@@ -44,14 +45,15 @@ public sealed class MainWindow : Window
     {
         this.plugin = plugin;
         this.pluginIcon = plugin.TextureProvider.GetFromManifestResource(typeof(Plugin).Assembly, IconResourceName);
+        this.marketModal = new MarketWorldPricesModal(plugin);
         this.confirmModal = new DisposalConfirmModal(plugin);
         this.usageModal = new UsageDetailModal(plugin);
         this.manualNoteModal = new ManualOverrideNoteModal(plugin);
         this.introView = new IntroView(plugin);
-        this.retainerView = new InventoryView(plugin, getInventoryModel(InventoryScope.Retainer), this.confirmModal, this.usageModal, this.manualNoteModal);
-        this.playerBagView = new InventoryView(plugin, getInventoryModel(InventoryScope.PlayerBag), this.confirmModal, this.usageModal, this.manualNoteModal);
-        this.saddleBagView = new InventoryView(plugin, getInventoryModel(InventoryScope.SaddleBag), this.confirmModal, this.usageModal, this.manualNoteModal);
-        this.premiumSaddleBagView = new InventoryView(plugin, getInventoryModel(InventoryScope.PremiumSaddleBag), this.confirmModal, this.usageModal, this.manualNoteModal);
+        this.retainerView = new InventoryView(plugin, getInventoryModel(InventoryScope.Retainer), this.confirmModal, this.usageModal, this.manualNoteModal, this.marketModal);
+        this.playerBagView = new InventoryView(plugin, getInventoryModel(InventoryScope.PlayerBag), this.confirmModal, this.usageModal, this.manualNoteModal, this.marketModal);
+        this.saddleBagView = new InventoryView(plugin, getInventoryModel(InventoryScope.SaddleBag), this.confirmModal, this.usageModal, this.manualNoteModal, this.marketModal);
+        this.premiumSaddleBagView = new InventoryView(plugin, getInventoryModel(InventoryScope.PremiumSaddleBag), this.confirmModal, this.usageModal, this.manualNoteModal, this.marketModal);
         this.featuresView = new FeaturesView(plugin);
         this.whitelistView = new WhitelistView(plugin, this.usageModal, this.manualNoteModal);
         this.organizationView = new OrganizationView(plugin);
@@ -62,6 +64,13 @@ public sealed class MainWindow : Window
 
         this.Size = new Vector2(1060f, 680f);
         this.SizeCondition = ImGuiCond.FirstUseEver;
+    }
+
+    public override void OnClose()
+    {
+        this.marketModal.Close();
+        this.plugin.Market.CancelBackgroundQueue();
+        base.OnClose();
     }
 
     public override void PreDraw()
@@ -126,6 +135,7 @@ public sealed class MainWindow : Window
         UiFormat.DrawOrnateGoldWindowFrame(compact: false, drawTitleDivider: true);
         UiFormat.DrawCopyToastOverlay();
         this.confirmModal.Draw();
+        this.marketModal.Draw();
         this.usageModal.Draw();
         this.manualNoteModal.Draw();
     }

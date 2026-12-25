@@ -1,3 +1,4 @@
+using StockMate.Market;
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -18,6 +19,10 @@ internal enum InventorySortField
     MaxUsageLevel = 5,
     UsageRecipeCount = 6,
     SaveableSlots = 7,
+    MarketUnitPrice = 8,
+    MarketTotalValue = 9,
+    MarketOverNpcDiff = 10,
+    DailySaleVelocity = 11,
 }
 
 internal enum RecipeFeatureFilter
@@ -65,6 +70,16 @@ internal enum VerdictFilter
     LowDifficulty = 1,
     HighDifficulty = 2,
     PendingReview = 3,
+    PriorityKeep = 4,
+}
+
+internal enum MarketRowFilter
+{
+    All = 0,
+    PromotedByHighPrice = 1,
+    CheapMarketAlternative = 2,
+    DisposalHighValue = 3,
+    NoListingOrUnqueried = 4,
 }
 
 internal enum DisposalActionKind
@@ -104,6 +119,24 @@ internal sealed class InventoryRowViewModel
     public required bool IsHq { get; init; }
 
     public int TotalQuantity { get; set; }
+
+    public bool IsMarketable { get; init; }
+    public uint? NpcBuyUnitPrice { get; init; }
+    public bool NpcBuyHasGate { get; init; }
+    public long? EstimatedNpcRebuyTotal => !this.IsHq && !this.NpcBuyHasGate && this.NpcBuyUnitPrice > 0
+        ? (long?)this.NpcBuyUnitPrice * this.TotalQuantity : null;
+
+    public MarketValueAssessment? Market { get; set; }
+    public long? MarketUnitPrice => this.Market?.PrimaryMinUnitPrice;
+    public long? MarketTotalValue => this.Market?.EstimatedMarketTotal;
+    public long? MarketOverNpcDiff => this.Market?.MarketOverNpcDiff;
+    public decimal? DailySaleVelocity => this.Market?.DailySaleVelocity;
+    public bool IsPromotedByHighMarketPrice => this.Market?.IsPromotedByHighMarketPrice == true;
+    public bool IsCheapMarketAlternative => this.Market?.IsCheapMarketAlternative == true;
+    public bool IsDisposalHighValueWarning => this.Market?.IsDisposalHighValueWarning == true;
+    public string MarketPriceText => !this.IsMarketable ? "不可交易"
+        : this.MarketUnitPrice is > 0 and var price ? $"{price:N0}"
+        : this.Market?.HasNoListings == true ? "无在售" : "—";
 
     public uint NpcSellPrice { get; set; }
 
@@ -177,19 +210,16 @@ internal sealed class InventoryRowViewModel
     public string QualityLabel => this.IsHq ? "HQ" : "NQ";
 
     /// <summary>
-    /// 重要度排序键：数值越大表示越值得保留（永久保护 > 高难度按难度分 > 待人工确认 > 低难度可精简）。
+    /// 重要程度相同时按难度分数排序。
     /// </summary>
-    public (int TierRank, double Score) ImportanceSortKey => this.IsProtected
-        ? (3, this.Verdict.DifficultyScore ?? double.MaxValue)
-        : this.Verdict.Verdict switch
+    public (int TierRank, double Score) ImportanceSortKey =>
+        (this.IsProtected || this.IsAutoProtectedBySpecialWeapon ? 4 : this.Verdict.Verdict switch
         {
-            RuleVerdict.LowDifficulty => (0, 0d),
-            RuleVerdict.PendingReview => (1, 0d),
-            RuleVerdict.HighDifficulty => (2, this.ManualVerdict == ManualVerdictOverride.ForceHighDifficulty && !this.Verdict.DifficultyScore.HasValue
-                ? double.MaxValue
-                : (this.Verdict.DifficultyScore ?? 0d)),
-            _ => (1, 0d),
-        };
+            RuleVerdict.PriorityKeep => 3,
+            RuleVerdict.HighDifficulty => 2,
+            RuleVerdict.PendingReview => 1,
+            _ => 0,
+        }, this.Verdict.DifficultyScore ?? 0d);
 
     public string FormatPageSummary()
     {

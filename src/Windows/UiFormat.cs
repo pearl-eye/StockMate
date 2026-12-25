@@ -35,6 +35,7 @@ internal static class UiFormat
     {
         VerdictFilter.LowDifficulty => "可精简",
         VerdictFilter.HighDifficulty => "建议保留",
+        VerdictFilter.PriorityKeep => "优先保留",
         VerdictFilter.PendingReview => "待确认",
         _ => "全部",
     };
@@ -111,9 +112,24 @@ internal static class UiFormat
     public static Vector4 GetVerdictColor(RuleVerdict verdict) => verdict switch
     {
         RuleVerdict.LowDifficulty => ColorSuccess,
-        RuleVerdict.HighDifficulty => ColorDanger,
-        _ => ColorWarning,
+        RuleVerdict.HighDifficulty => ColorWarning,
+        RuleVerdict.PriorityKeep => ColorDanger,
+        _ => ColorMuted,
     };
+
+    public static string FormatRelativeTime(DateTimeOffset? utc)
+    {
+        if (utc is null)
+        {
+            return "未知";
+        }
+
+        var elapsed = DateTimeOffset.UtcNow - utc.Value;
+        return elapsed.TotalMinutes < 1 ? "刚刚"
+            : elapsed.TotalHours < 1 ? $"{elapsed.Minutes} 分钟前"
+            : elapsed.TotalDays < 1 ? $"{elapsed.Hours} 小时前"
+            : $"{elapsed.Days} 天前";
+    }
 
     public static Vector4 GetExpansionColor(UsageExpansionBand band) => band switch
     {
@@ -374,7 +390,7 @@ internal static class UiFormat
             }
         }
 
-        // 图标尚未就绪时用柔和占位框维持对齐，不抖动布局。
+        // 图标尚未就绪时用柔和占位框维持排列整齐，不抖动布局。
         var pos = ImGui.GetCursorScreenPos();
         ImGui.Dummy(drawSize);
         var drawList = ImGui.GetWindowDrawList();

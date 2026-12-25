@@ -250,6 +250,11 @@ internal sealed partial class WhitelistView
                 this.autoVerdictFilter = VerdictFilter.HighDifficulty;
             }
 
+            if (ImGui.Selectable("优先保留"u8, this.autoVerdictFilter == VerdictFilter.PriorityKeep))
+            {
+                this.autoVerdictFilter = VerdictFilter.PriorityKeep;
+            }
+
             if (ImGui.Selectable("待确认"u8, this.autoVerdictFilter == VerdictFilter.PendingReview))
             {
                 this.autoVerdictFilter = VerdictFilter.PendingReview;

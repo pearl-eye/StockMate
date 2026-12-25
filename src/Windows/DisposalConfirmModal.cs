@@ -11,8 +11,7 @@ using StockMate.Rules;
 namespace StockMate.Windows;
 
 /// <summary>
-/// 卖店换金币与丢弃操作的四重防误操作二次确认弹窗。
-/// 确认后直接交由 BatchDisposalService 按方案 B / 容器队列安全执行。
+/// 核对 npc商店售卖和丢弃清单。
 /// </summary>
 internal sealed class DisposalConfirmModal
 {
@@ -28,6 +27,9 @@ internal sealed class DisposalConfirmModal
     private DisposalActionKind action;
     private IReadOnlyList<InventoryRowViewModel> rows = [];
     private Action? onStartedCallback;
+    private Func<IReadOnlyList<InventoryRowViewModel>>? getRows;
+    private Func<int>? unselectHighValue;
+    private int riskRevision;
     private string? startError;
 
     public DisposalConfirmModal(Plugin plugin)
@@ -39,13 +41,18 @@ internal sealed class DisposalConfirmModal
         InventoryScope targetScope,
         DisposalActionKind actionKind,
         IReadOnlyList<InventoryRowViewModel> selectedRows,
-        Action? onStarted = null)
+        Action? onStarted = null,
+        Func<IReadOnlyList<InventoryRowViewModel>>? getRows = null,
+        Func<int>? unselectHighValue = null)
     {
         if (selectedRows.Count == 0)
         {
             return;
         }
 
+        this.getRows = getRows;
+        this.unselectHighValue = unselectHighValue;
+        this.riskRevision++;
         this.scope = targetScope;
         this.action = actionKind;
         this.rows = selectedRows.ToArray();
@@ -66,6 +73,20 @@ internal sealed class DisposalConfirmModal
         if (!ImGui.BeginPopupModal(PopupId, ref this.isOpen, ImGuiWindowFlags.AlwaysAutoResize))
         {
             return;
+        }
+
+        if (this.getRows != null)
+        {
+            var current = this.getRows();
+            if (!ReferenceEquals(this.rows, current))
+            {
+                if (!SameConfirmation(this.rows, current))
+                {
+                    this.riskRevision++;
+                }
+
+                this.rows = current;
+            }
         }
 
         var isSell = this.action == DisposalActionKind.SellToNpcForGil;
@@ -96,7 +117,7 @@ internal sealed class DisposalConfirmModal
         if (isSell)
         {
             ImGui.TextWrapped(
-                "委托雇员将下列物品直接卖给 NPC 商店换取金币。");
+                "将委托雇员执行 npc商店售卖。");
             ImGui.TextWrapped(
                 $"将售卖 {actionableRows.Count} 项物品（占用 {totalActionableSlots} 格，共 {totalActionableQuantity} 件，涉及 {retainerCount} 名雇员），预计获得 {UiFormat.FormatGil(estimatedGil)}。");
             if (retainerCount > 1)
@@ -140,7 +161,12 @@ internal sealed class DisposalConfirmModal
             }
         }
 
-        // 防误操作保护 #2：对“建议保留（高难度）”与“待人工确认”条目标红警告。
+        var priorityCount = actionableRows.Count(x => x.Verdict.Verdict == RuleVerdict.PriorityKeep);
+        if (priorityCount > 0)
+        {
+            UiFormat.DrawStatusPill($"优先保留 {priorityCount} 项，请仔细核对", UiFormat.ColorDanger);
+        }
+
         var highCount = actionableRows.Count(static row => row.Verdict.Verdict == RuleVerdict.HighDifficulty);
         var pendingCount = actionableRows.Count(static row => row.Verdict.Verdict == RuleVerdict.PendingReview);
         if (highCount > 0 || pendingCount > 0)
@@ -152,6 +178,12 @@ internal sealed class DisposalConfirmModal
         }
 
         ImGui.Spacing();
+        if (this.plugin.Configuration.Market.Enabled && this.DrawMarketWarning(ref actionableRows, isSell))
+        {
+            ImGui.EndPopup();
+            return;
+        }
+
         this.DrawPreviewTable(isSell);
         ImGui.Spacing();
         ImGui.Separator();
@@ -197,9 +229,10 @@ internal sealed class DisposalConfirmModal
         var holdHint = isSell
             ? "按住鼠标左键约 0.85 秒确认售卖，提前松开可取消。雇员返回后无法回购。"
             : "按住鼠标左键约 1 秒确认永久丢弃，提前松开可取消。";
-        if (UiControls.HoldButton(confirmLabel, new Vector2(UiTheme.Scaled(256f), 0f), holdDuration, holdTooltip: holdHint))
+        ImGui.PushID(this.riskRevision);
+        if (UiControls.HoldButton(confirmLabel, new Vector2(UiTheme.Scaled(256f), 0f), holdDuration, holdTooltip: holdHint) && canStart)
         {
-            var slotRequests = BuildSlotRequests(this.rows);
+            var slotRequests = BuildSlotRequests(actionableRows);
             if (this.plugin.BatchDisposal.TryStart(batchAction, this.scope, slotRequests, out var message))
             {
                 this.onStartedCallback?.Invoke();
@@ -212,6 +245,7 @@ internal sealed class DisposalConfirmModal
             }
         }
 
+        ImGui.PopID();
         UiFormat.PopButtonStyle();
         ImGui.EndDisabled();
 
@@ -225,6 +259,31 @@ internal sealed class DisposalConfirmModal
         UiFormat.DrawOrnateGoldWindowFrame(compact: true);
         UiFormat.DrawCopyToastOverlay();
         ImGui.EndPopup();
+    }
+
+    // 仅在所选物品或处置风险改变时重新要求长按确认。
+    private static bool SameConfirmation(IReadOnlyList<InventoryRowViewModel> previous, IReadOnlyList<InventoryRowViewModel> current)
+    {
+        if (previous.Count != current.Count)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < current.Count; i++)
+        {
+            var a = previous[i];
+            var b = current[i];
+            if (a.SelectionKey != b.SelectionKey || a.TotalQuantity != b.TotalQuantity
+                || a.IsProtected != b.IsProtected || a.IsIndisposable != b.IsIndisposable
+                || a.Verdict.Verdict != b.Verdict.Verdict || a.IsDisposalHighValueWarning != b.IsDisposalHighValueWarning
+                || a.MarketTotalValue != b.MarketTotalValue || a.MarketOverNpcDiff != b.MarketOverNpcDiff
+                || !a.Slots.SequenceEqual(b.Slots))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static List<BatchDisposalSlotRequest> BuildSlotRequests(IReadOnlyList<InventoryRowViewModel> rows)
@@ -252,11 +311,82 @@ internal sealed class DisposalConfirmModal
         return requests;
     }
 
+    private bool DrawMarketWarning(ref List<InventoryRowViewModel> items, bool isSell)
+    {
+        var warnings = items.Where(x => x.IsDisposalHighValueWarning).ToList();
+        if (items.Any(x => x.IsMarketable && x.MarketUnitPrice == null))
+        {
+            UiFormat.DrawColoredTextWrapped(UiFormat.ColorWarning, "部分物品暂无市场报价，请自行核对价值。");
+        }
+
+        if (items.Any(x => x.Market?.IsPriceStale == true))
+        {
+            UiFormat.DrawColoredTextWrapped(UiFormat.ColorWarning, "部分物品的市价已过期，请核对最新报价。");
+        }
+
+        if (warnings.Count == 0)
+        {
+            return false;
+        }
+
+        UiFormat.DrawStatusPill($"高市价物品 {warnings.Count} 项", UiFormat.ColorDanger);
+        ImGui.SameLine();
+        if (this.unselectHighValue != null && ImGui.Button("一键取消勾选高市价物品"))
+        {
+            var count = this.unselectHighValue();
+            this.rows = this.getRows?.Invoke() ?? [];
+            this.riskRevision++;
+            items = isSell
+                ? this.rows.Where(static row => !row.IsProtected && row.CanSellToNpc).ToList()
+                : this.rows.Where(static row => !row.IsProtected && !row.IsIndisposable).ToList();
+            if (items.Count == 0)
+            {
+                this.plugin.PrintNotice($"已取消勾选 {count} 项高市价物品，清单中已无可处理的物品。");
+                this.isOpen = false;
+                ImGui.CloseCurrentPopup();
+                return true;
+            }
+
+            return false;
+        }
+
+        if (ImGui.BeginTable("##marketWarnings", 5, ImGuiTableFlags.RowBg | ImGuiTableFlags.ScrollY,
+            new Vector2(TableSize.X, UiTheme.Scaled(116f))))
+        {
+            ImGui.TableSetupScrollFreeze(0, 1);
+            ImGui.TableSetupColumn("物品", ImGuiTableColumnFlags.WidthStretch, 1.7f);
+            ImGui.TableSetupColumn("数量", ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(60f));
+            ImGui.TableSetupColumn("npc商店售卖收入");
+            ImGui.TableSetupColumn("市场估算总值");
+            ImGui.TableSetupColumn("预计差额");
+            ImGui.TableHeadersRow();
+            foreach (var row in warnings)
+            {
+                ImGui.TableNextRow();
+                ImGui.TableNextColumn();
+                ImGui.TextUnformatted($"{row.DisplayName} {row.QualityLabel}");
+                ImGui.TableNextColumn();
+                ImGui.TextUnformatted($"{row.TotalQuantity:N0}");
+                ImGui.TableNextColumn();
+                ImGui.TextUnformatted(UiFormat.FormatGil(row.EstimatedNpcGil));
+                ImGui.TableNextColumn();
+                ImGui.TextUnformatted(row.Market?.SellReferenceTotal is long total ? UiFormat.FormatGil(total) : "—");
+                ImGui.TableNextColumn();
+                UiFormat.DrawColoredText(UiFormat.ColorDanger, row.MarketOverNpcDiff is long diff ? UiFormat.FormatGil(diff) : "—");
+            }
+
+            ImGui.EndTable();
+        }
+
+        UiFormat.DrawColoredTextWrapped(UiFormat.ColorMuted, "差额按本服最低价估算，本服暂无报价时采用国服最低价。");
+        return false;
+    }
+
     private void DrawPreviewTable(bool isSell)
     {
         if (!ImGui.BeginTable(
                 "StockMateDisposalPreviewTableV2"u8,
-                6,
+                this.plugin.Configuration.Market.Enabled ? 7 : 6,
                 ImGuiTableFlags.BordersOuter
                     | ImGuiTableFlags.BordersInnerV
                     | ImGuiTableFlags.PadOuterX
@@ -275,7 +405,12 @@ internal sealed class DisposalConfirmModal
         ImGui.TableSetupColumn("品质"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(54f));
         ImGui.TableSetupColumn("数量"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(62f));
         ImGui.TableSetupColumn("所在位置"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(180f));
-        ImGui.TableSetupColumn("整理建议"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(148f));
+        ImGui.TableSetupColumn("整理建议"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(194f));
+        if (this.plugin.Configuration.Market.Enabled)
+        {
+            ImGui.TableSetupColumn("市场估算总值", ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(128f));
+        }
+
         ImGui.TableSetupColumn("处理状态"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(152f));
         ImGui.TableHeadersRow();
 
@@ -314,7 +449,12 @@ internal sealed class DisposalConfirmModal
             ImGui.TextUnformatted(row.FormatLocation());
 
             ImGui.TableNextColumn();
-            UiFormat.DrawColoredText(UiFormat.GetVerdictColor(row.Verdict.Verdict), UiFormat.GetVerdictDisplayText(row.Verdict));
+            UiFormat.DrawColoredText(UiFormat.GetVerdictColor(row.Verdict.Verdict), row.FormatCompactVerdictLabel());
+            if (this.plugin.Configuration.Market.Enabled)
+            {
+                ImGui.TableNextColumn();
+                ImGui.TextUnformatted(row.MarketTotalValue is long value ? UiFormat.FormatGil(value) : "—");
+            }
 
             ImGui.TableNextColumn();
             if (row.IsProtected)
