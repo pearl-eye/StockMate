@@ -632,62 +632,34 @@ public static class RetainerOrganizationPlanner
         effect = OrganizationMoveEffect.TargetPoolFull;
         newSlotsUsed = 0;
 
-        if (candidateKeys.Count == 0)
+        bool TryCommitToRetainer(RetainerSimState sim, out int slots)
         {
-            return false;
+            slots = 0;
+            var needed = sim.CalculateNewSlotsNeeded(grp.ItemId, grp.IsHq, grp.TotalQuantity, grp.StackSize);
+            if (sim.ProjectedUsedSlots + needed > RetainerCapacityProjection.DefaultMaxSlots)
+            {
+                return false;
+            }
+
+            sim.CommitInbound(grp.ItemId, grp.IsHq, grp.TotalQuantity, grp.StackSize, out slots);
+            return true;
         }
 
-        // 策略 1：优先找规则池中已存在同物品未满组、且能全部无痛叠加或装得下余量的雇员（最省格）
-        foreach (var key in candidateKeys)
+        // 依次优先未满堆叠、已有同物品、任意可容纳的雇员。每轮保留规则中的顺序。
+        for (var priority = 0; priority < 3; priority++)
         {
-            var sim = simByRetainer[key];
-            if (!sim.HasPartialStack(grp.ItemId, grp.IsHq, grp.StackSize))
+            foreach (var key in candidateKeys)
             {
-                continue;
-            }
+                var sim = simByRetainer[key];
+                if ((priority == 0 && !sim.HasPartialStack(grp.ItemId, grp.IsHq, grp.StackSize))
+                    || (priority == 1 && !sim.HasAnyStack(grp.ItemId, grp.IsHq))
+                    || !TryCommitToRetainer(sim, out newSlotsUsed))
+                {
+                    continue;
+                }
 
-            var needed = sim.CalculateNewSlotsNeeded(grp.ItemId, grp.IsHq, grp.TotalQuantity, grp.StackSize);
-            if (sim.ProjectedUsedSlots + needed <= RetainerCapacityProjection.DefaultMaxSlots)
-            {
-                sim.CommitInbound(grp.ItemId, grp.IsHq, grp.TotalQuantity, grp.StackSize, out var actualNew);
                 chosenKey = key;
-                effect = actualNew == 0 ? OrganizationMoveEffect.StackIntoExisting : OrganizationMoveEffect.UseEmptySlot;
-                newSlotsUsed = actualNew;
-                return true;
-            }
-        }
-
-        // 策略 2：优先找规则池中已有同物品（即使已满组）且仍有空位的雇员（让同材料尽量聚在一起）
-        foreach (var key in candidateKeys)
-        {
-            var sim = simByRetainer[key];
-            if (!sim.HasAnyStack(grp.ItemId, grp.IsHq))
-            {
-                continue;
-            }
-
-            var needed = sim.CalculateNewSlotsNeeded(grp.ItemId, grp.IsHq, grp.TotalQuantity, grp.StackSize);
-            if (sim.ProjectedUsedSlots + needed <= RetainerCapacityProjection.DefaultMaxSlots)
-            {
-                sim.CommitInbound(grp.ItemId, grp.IsHq, grp.TotalQuantity, grp.StackSize, out var actualNew);
-                chosenKey = key;
-                effect = actualNew == 0 ? OrganizationMoveEffect.StackIntoExisting : OrganizationMoveEffect.UseEmptySlot;
-                newSlotsUsed = actualNew;
-                return true;
-            }
-        }
-
-        // 策略 3：按规则内雇员顺序，放入第一个有足够空位的雇员（满 175 格后无缝顺延至下一个雇员）
-        foreach (var key in candidateKeys)
-        {
-            var sim = simByRetainer[key];
-            var needed = sim.CalculateNewSlotsNeeded(grp.ItemId, grp.IsHq, grp.TotalQuantity, grp.StackSize);
-            if (sim.ProjectedUsedSlots + needed <= RetainerCapacityProjection.DefaultMaxSlots)
-            {
-                sim.CommitInbound(grp.ItemId, grp.IsHq, grp.TotalQuantity, grp.StackSize, out var actualNew);
-                chosenKey = key;
-                effect = actualNew == 0 ? OrganizationMoveEffect.StackIntoExisting : OrganizationMoveEffect.UseEmptySlot;
-                newSlotsUsed = actualNew;
+                effect = newSlotsUsed == 0 ? OrganizationMoveEffect.StackIntoExisting : OrganizationMoveEffect.UseEmptySlot;
                 return true;
             }
         }

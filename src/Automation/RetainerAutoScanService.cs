@@ -1,8 +1,6 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.Linq;
-using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Plugin.Services;
 using StockMate.Inventory;
 
@@ -24,15 +22,9 @@ public enum AutoScanStatus
 /// </summary>
 public sealed class RetainerAutoScanService : IDisposable
 {
-    private const double InterRetainerDelaySeconds = 0.35d;
-    private const double ActionThrottleSeconds = 0.25d;
     private const double MenuSettleSeconds = 0.35d;
     private const double InventoryFallbackOpenSeconds = 1.6d;
     private const double CaptureFallbackGraceSeconds = 2.4d;
-    private const double CloseFallbackTriggerSeconds = 0.75d;
-    private const double StepTimeoutSeconds = 12.0d;
-    private const double BellLostGraceSeconds = 1.8d;
-    private const int MaxRecentLogs = 60;
 
     private readonly IFramework framework;
     private readonly IGameGui gameGui;
@@ -42,21 +34,16 @@ public sealed class RetainerAutoScanService : IDisposable
     private readonly IChatGui chatGui;
     private readonly IPluginLog log;
     private readonly InventoryScanService inventory;
-    private readonly List<string> recentLogs = [];
+    private readonly AutomationTaskLog taskLog = new();
+    private readonly RetainerNavigationDriver navigation;
+    private bool captureAfterWarehouseOpen;
 
     private List<AutoScanRetainerTarget> queue = [];
     private ScanState state = ScanState.Idle;
     private int currentIndex;
     private ulong startContentId;
     private DateTime stateEnteredAtUtc;
-    private DateTime lastActionAtUtc;
     private DateTime bellLostSinceUtc;
-    private DateTime retainerListReadySinceUtc;
-    private DateTime closingRetainerListSinceUtc;
-    private bool selectRetainerSent;
-    private bool closePrimarySent;
-    private bool closeFallbackSent;
-    private bool fallbackInventoryOpened;
 
     public RetainerAutoScanService(
         IFramework framework,
@@ -76,6 +63,7 @@ public sealed class RetainerAutoScanService : IDisposable
         this.chatGui = chatGui;
         this.log = log;
         this.inventory = inventory;
+        this.navigation = new RetainerNavigationDriver(gameGui, inventory, log, ListSelectionPolicy.ActiveOnly);
 
         this.framework.Update += this.OnFrameworkUpdate;
     }
@@ -83,10 +71,9 @@ public sealed class RetainerAutoScanService : IDisposable
     private enum ScanState
     {
         Idle = 0,
-        SelectingRetainer = 1,
-        WaitingForRetainerMenu = 2,
+        NavigatingToRetainer = 1,
         ScanningRetainer = 3,
-        OpeningInventoryFallback = 4,
+        CapturingFallback = 4,
         ClosingRetainer = 5,
     }
 
@@ -120,29 +107,18 @@ public sealed class RetainerAutoScanService : IDisposable
 
     public string LastSummaryMessage { get; private set; } = "尚未执行过自动全量扫描。";
 
-    public IReadOnlyList<string> RecentLogs => this.recentLogs;
+    public IReadOnlyList<string> RecentLogs => this.taskLog.RecentLogs;
 
     public unsafe bool CanStart(out string reason)
     {
-        if (this.IsRunning)
+        if (!AutomationGuards.CheckCommonStartPreconditions(
+                this.clientState, this.playerState, this.inventory, this.condition,
+                this.IsRunning, this.IsOtherTaskRunning, out reason))
         {
-            reason = "自动扫描正在进行中。";
             return false;
         }
 
-        if (this.IsOtherTaskRunning?.Invoke() == true)
-        {
-            reason = "当前有其他批量处置或堆叠合并任务正在运行，请先等待完成或停止。";
-            return false;
-        }
-
-        if (!this.clientState.IsLoggedIn || !this.playerState.IsLoaded || this.inventory.CurrentSnapshot is null)
-        {
-            reason = "请先登录角色并等待本地库存加载完成。";
-            return false;
-        }
-
-        if (!RetainerAddonHelper.TryGetReadyAddon(this.gameGui, RetainerAddonHelper.RetainerListAddon, out _))
+        if (!this.navigation.IsListReady())
         {
             reason = "请先与传唤铃交互并停留在雇员列表（RetainerList）界面。";
             return false;
@@ -183,11 +159,10 @@ public sealed class RetainerAutoScanService : IDisposable
         this.SkippedCount = 0;
         this.startContentId = this.playerState.ContentId;
         this.bellLostSinceUtc = default;
-        this.retainerListReadySinceUtc = now;
         this.Status = AutoScanStatus.Running;
         this.inventory.SuspendPassiveRetainerScan = true;
 
-        this.EnterState(ScanState.SelectingRetainer, now);
+        this.BeginScanNavigation(now, openWarehouse: false);
         this.AppendLog($"开始全量扫描：共 {available.Count} 名可用雇员"
             + (unavailableCount > 0 ? $"（已自动跳过 {unavailableCount} 名不可用雇员）" : string.Empty)
             + "。");
@@ -230,32 +205,18 @@ public sealed class RetainerAutoScanService : IDisposable
                 return;
             }
 
-            if ((now - this.stateEnteredAtUtc).TotalSeconds > StepTimeoutSeconds)
-            {
-                var targetName = this.CurrentRetainerName ?? "未知雇员";
-                this.Finish(
-                    AutoScanStatus.Aborted,
-                    $"步骤超时（状态：{this.state}，当前雇员：{targetName}），已安全中止自动扫描。",
-                    printChat: true);
-                return;
-            }
-
             switch (this.state)
             {
-                case ScanState.SelectingRetainer:
-                    this.TickSelectingRetainer(now);
-                    break;
-
-                case ScanState.WaitingForRetainerMenu:
-                    this.TickWaitingForRetainerMenu(now);
+                case ScanState.NavigatingToRetainer:
+                    this.TickNavigatingToRetainer(now);
                     break;
 
                 case ScanState.ScanningRetainer:
                     this.TickScanningRetainer(now);
                     break;
 
-                case ScanState.OpeningInventoryFallback:
-                    this.TickOpeningInventoryFallback(now);
+                case ScanState.CapturingFallback:
+                    this.TickCapturingFallback(now);
                     break;
 
                 case ScanState.ClosingRetainer:
@@ -272,19 +233,17 @@ public sealed class RetainerAutoScanService : IDisposable
 
     private bool CheckAbortConditions(DateTime now)
     {
-        if (!this.clientState.IsLoggedIn
-            || !this.playerState.IsLoaded
-            || this.condition[ConditionFlag.LoggingOut]
-            || this.condition[ConditionFlag.BetweenAreas]
-            || this.condition[ConditionFlag.BetweenAreas51])
+        var requireBell = true;
+        if (!AutomationGuards.CheckCommonRuntimeSafety(
+                this.clientState, this.playerState, this.condition, this.gameGui,
+                this.startContentId, now,
+                this.state is ScanState.NavigatingToRetainer or ScanState.ClosingRetainer
+                    ? this.navigation.PhaseEnteredAtUtc : this.stateEnteredAtUtc,
+                ref this.bellLostSinceUtc,
+                requireBell, true,
+                this.CurrentStepDescription, out var reason, this.inventory.ActiveRetainerId != 0))
         {
-            this.Finish(AutoScanStatus.Aborted, "检测到切图或角色登出，已自动中止扫描。", printChat: true);
-            return true;
-        }
-
-        if (this.playerState.ContentId != this.startContentId)
-        {
-            this.Finish(AutoScanStatus.Aborted, "检测到角色切换，已自动中止扫描。", printChat: true);
+            this.Finish(AutoScanStatus.Aborted, reason, printChat: true);
             return true;
         }
 
@@ -297,132 +256,40 @@ public sealed class RetainerAutoScanService : IDisposable
             return true;
         }
 
-        var inBellInteraction = this.condition[ConditionFlag.OccupiedSummoningBell]
-            || RetainerAddonHelper.IsAddonVisible(this.gameGui, RetainerAddonHelper.RetainerListAddon)
-            || RetainerAddonHelper.IsAddonVisible(this.gameGui, RetainerAddonHelper.SelectStringAddon)
-            || RetainerAddonHelper.IsAddonVisible(this.gameGui, RetainerAddonHelper.TalkAddon)
-            || RetainerAddonHelper.IsAnyRetainerInventoryOpen(this.gameGui)
-            || this.inventory.ActiveRetainerId != 0;
-
-        if (inBellInteraction)
-        {
-            this.bellLostSinceUtc = default;
-            return false;
-        }
-
-        if (this.bellLostSinceUtc == default)
-        {
-            this.bellLostSinceUtc = now;
-            return false;
-        }
-
-        if ((now - this.bellLostSinceUtc).TotalSeconds >= BellLostGraceSeconds)
-        {
-            this.Finish(AutoScanStatus.Aborted, "已离开传唤铃交互界面，自动扫描已中止。", printChat: true);
-            return true;
-        }
-
         return false;
     }
 
-    private unsafe void TickSelectingRetainer(DateTime now)
+    private void BeginScanNavigation(DateTime now, bool openWarehouse)
     {
-        if (this.currentIndex >= this.queue.Count)
-        {
-            this.CompleteAll();
-            return;
-        }
-
         var target = this.queue[this.currentIndex];
-        this.CurrentStepDescription = $"正在打开雇员 ({this.currentIndex + 1}/{this.queue.Count})：{target.Name}";
+        this.captureAfterWarehouseOpen = openWarehouse;
+        this.navigation.BeginOpen(target.RetainerId, target.Name, target.SortOrder, target.IsAvailable,
+            openWarehouse, $"正在打开雇员 ({this.currentIndex + 1}/{this.queue.Count})", now);
+        this.EnterState(ScanState.NavigatingToRetainer, now);
+    }
 
-        // 若已触发打开雇员并弹出欢迎对话，直接推进并进入等待雇员菜单阶段；若上一轮残留 Talk 则先点掉。
-        if (RetainerAddonHelper.TryGetReadyAddon(this.gameGui, RetainerAddonHelper.TalkAddon, out var talk))
+    private void TickNavigatingToRetainer(DateTime now)
+    {
+        var outcome = this.navigation.TickOpen(now, out var step, out var error);
+        this.CurrentStepDescription = step;
+        if (outcome == NavOpenOutcome.Ready)
         {
-            if (this.CanFireAction(now))
-            {
-                RetainerAddonHelper.ClickTalk(talk);
-                this.lastActionAtUtc = now;
-            }
-
-            if (this.selectRetainerSent)
-            {
-                this.EnterState(ScanState.WaitingForRetainerMenu, now);
-            }
-
-            return;
+            this.EnterState(this.captureAfterWarehouseOpen ? ScanState.CapturingFallback : ScanState.ScanningRetainer, now);
         }
-
-        if (!RetainerAddonHelper.TryGetReadyAddon(this.gameGui, RetainerAddonHelper.RetainerListAddon, out var retainerList))
+        else if (outcome == NavOpenOutcome.Unavailable)
         {
-            this.retainerListReadySinceUtc = default;
-            if (this.selectRetainerSent
-                || RetainerAddonHelper.IsAddonVisible(this.gameGui, RetainerAddonHelper.SelectStringAddon))
-            {
-                this.EnterState(ScanState.WaitingForRetainerMenu, now);
-            }
-
-            return;
-        }
-
-        if (this.retainerListReadySinceUtc == default)
-        {
-            this.retainerListReadySinceUtc = now;
-        }
-
-        if ((now - this.retainerListReadySinceUtc).TotalSeconds < InterRetainerDelaySeconds)
-        {
-            return;
-        }
-
-        if (this.selectRetainerSent && (now - this.lastActionAtUtc).TotalSeconds < 1.5d)
-        {
-            return;
-        }
-
-        var uiEntries = RetainerAddonHelper.ReadRetainerListEntries(retainerList);
-        var matchedIndex = ResolveUiListIndex(uiEntries, target);
-        if (matchedIndex < 0)
-        {
+            var target = this.queue[this.currentIndex];
             this.SkippedCount++;
             this.AppendLog($"跳过雇员 {target.Name}：在传唤铃列表中不可用或未找到匹配项。");
             this.AdvanceToNextRetainer(now);
-            return;
         }
-
-        if (RetainerAddonHelper.SelectRetainerInList(retainerList, matchedIndex))
+        else if (outcome == NavOpenOutcome.Failed)
         {
-            this.selectRetainerSent = true;
-            this.lastActionAtUtc = now;
+            this.Finish(AutoScanStatus.Aborted, error, printChat: true);
         }
     }
 
-    private unsafe void TickWaitingForRetainerMenu(DateTime now)
-    {
-        var target = this.queue[this.currentIndex];
-        this.CurrentStepDescription = $"等待进入雇员菜单 ({this.currentIndex + 1}/{this.queue.Count})：{target.Name}";
-
-        if (RetainerAddonHelper.TryGetReadyAddon(this.gameGui, RetainerAddonHelper.TalkAddon, out var talk))
-        {
-            if (this.CanFireAction(now))
-            {
-                RetainerAddonHelper.ClickTalk(talk);
-                this.lastActionAtUtc = now;
-            }
-
-            return;
-        }
-
-        if (RetainerAddonHelper.TryGetReadyAddon(this.gameGui, RetainerAddonHelper.SelectStringAddon, out _))
-        {
-            if (this.inventory.ActiveRetainerId == target.RetainerId)
-            {
-                this.EnterState(ScanState.ScanningRetainer, now);
-            }
-        }
-    }
-
-    private unsafe void TickScanningRetainer(DateTime now)
+    private void TickScanningRetainer(DateTime now)
     {
         var target = this.queue[this.currentIndex];
         var elapsed = (now - this.stateEnteredAtUtc).TotalSeconds;
@@ -449,28 +316,22 @@ public sealed class RetainerAutoScanService : IDisposable
         }
 
         // 若进入主菜单 1.6 秒后仍未能读到已加载的 7 页仓库，则兜底点开“管理物品”触发客户端加载仓库界面。
-        if (!this.fallbackInventoryOpened
-            && elapsed >= InventoryFallbackOpenSeconds
-            && RetainerAddonHelper.TryGetReadyAddon(this.gameGui, RetainerAddonHelper.SelectStringAddon, out var selectString))
+        if (elapsed < InventoryFallbackOpenSeconds || this.inventory.ActiveRetainerId != target.RetainerId)
         {
-            var manageIndex = RetainerAddonHelper.FindManageItemsEntryIndex(selectString);
-            if (manageIndex >= 0 && RetainerAddonHelper.SelectStringIndex(selectString, manageIndex))
-            {
-                this.fallbackInventoryOpened = true;
-                this.lastActionAtUtc = now;
-                this.AppendLog($"雇员 {target.Name} 仓库尚未就绪，自动打开仓库页进行兜底读取……");
-                this.EnterState(ScanState.OpeningInventoryFallback, now);
-            }
+            return;
         }
+
+        this.AppendLog($"雇员 {target.Name} 仓库尚未就绪，自动打开仓库页进行兜底读取……");
+        this.BeginScanNavigation(now, openWarehouse: true);
     }
 
-    private void TickOpeningInventoryFallback(DateTime now)
+    private void TickCapturingFallback(DateTime now)
     {
         var target = this.queue[this.currentIndex];
         var elapsed = (now - this.stateEnteredAtUtc).TotalSeconds;
         this.CurrentStepDescription = $"兜底读取雇员仓库页 ({this.currentIndex + 1}/{this.queue.Count})：{target.Name}";
 
-        if (!RetainerAddonHelper.IsAnyRetainerInventoryOpen(this.gameGui))
+        if (!this.navigation.IsWarehouseReady(target.RetainerId))
         {
             return;
         }
@@ -498,78 +359,13 @@ public sealed class RetainerAutoScanService : IDisposable
         }
     }
 
-    private unsafe void TickClosingRetainer(DateTime now)
+    private void TickClosingRetainer(DateTime now)
     {
-        var target = this.queue[this.currentIndex];
-        this.CurrentStepDescription = $"正在关闭雇员并返回传唤铃 ({this.currentIndex + 1}/{this.queue.Count})：{target.Name}";
-
-        // 1. 若兜底打开了雇员仓库窗口，先关闭仓库窗口退回 SelectString。
-        if (RetainerAddonHelper.IsAnyRetainerInventoryOpen(this.gameGui))
+        var closed = this.navigation.TickClose(now, out var step);
+        this.CurrentStepDescription = step;
+        if (closed)
         {
-            if (this.CanFireAction(now))
-            {
-                RetainerAddonHelper.TryCloseRetainerInventory(this.gameGui);
-                this.lastActionAtUtc = now;
-            }
-
-            return;
-        }
-
-        // 2. 退出雇员主菜单 SelectString（先尝试 -1，若超时未关闭再兜底点击最后一项退出）。
-        if (RetainerAddonHelper.TryGetReadyAddon(this.gameGui, RetainerAddonHelper.SelectStringAddon, out var selectString))
-        {
-            if (!this.closePrimarySent && this.CanFireAction(now))
-            {
-                if (RetainerAddonHelper.TryExitRetainerSelectString(selectString, useLastEntryFallback: false))
-                {
-                    this.closePrimarySent = true;
-                    this.lastActionAtUtc = now;
-                }
-            }
-            else if (this.closePrimarySent
-                && !this.closeFallbackSent
-                && (now - this.lastActionAtUtc).TotalSeconds >= CloseFallbackTriggerSeconds)
-            {
-                if (RetainerAddonHelper.TryExitRetainerSelectString(selectString, useLastEntryFallback: true))
-                {
-                    this.closeFallbackSent = true;
-                    this.lastActionAtUtc = now;
-                }
-            }
-
-            return;
-        }
-
-        // 3. 点掉告别对话 Talk。
-        if (RetainerAddonHelper.TryGetReadyAddon(this.gameGui, RetainerAddonHelper.TalkAddon, out var talk))
-        {
-            if (this.CanFireAction(now))
-            {
-                RetainerAddonHelper.ClickTalk(talk);
-                this.lastActionAtUtc = now;
-            }
-
-            return;
-        }
-
-        // 4. 确认已回到传唤铃雇员列表（RetainerList）；优先等待 ActiveRetainerId 清零，若列表持续稳定 0.6 秒也放行。
-        if (RetainerAddonHelper.TryGetReadyAddon(this.gameGui, RetainerAddonHelper.RetainerListAddon, out _))
-        {
-            if (this.closingRetainerListSinceUtc == default)
-            {
-                this.closingRetainerListSinceUtc = now;
-            }
-
-            if (this.inventory.ActiveRetainerId == 0
-                || (now - this.closingRetainerListSinceUtc).TotalSeconds >= 0.6d)
-            {
-                this.retainerListReadySinceUtc = now;
-                this.AdvanceToNextRetainer(now);
-            }
-        }
-        else
-        {
-            this.closingRetainerListSinceUtc = default;
+            this.AdvanceToNextRetainer(now);
         }
     }
 
@@ -582,7 +378,7 @@ public sealed class RetainerAutoScanService : IDisposable
             return;
         }
 
-        this.EnterState(ScanState.SelectingRetainer, now);
+        this.BeginScanNavigation(now, openWarehouse: false);
     }
 
     private void CompleteAll()
@@ -620,55 +416,11 @@ public sealed class RetainerAutoScanService : IDisposable
     {
         this.state = nextState;
         this.stateEnteredAtUtc = now;
-        if (nextState == ScanState.SelectingRetainer)
+        if (nextState == ScanState.ClosingRetainer)
         {
-            this.selectRetainerSent = false;
-            this.fallbackInventoryOpened = false;
-        }
-        else if (nextState == ScanState.ClosingRetainer)
-        {
-            this.closePrimarySent = false;
-            this.closeFallbackSent = false;
-            this.closingRetainerListSinceUtc = default;
+            this.navigation.BeginClose(this.queue[this.currentIndex].Name, now);
         }
     }
 
-    private bool CanFireAction(DateTime now)
-    {
-        return (now - this.lastActionAtUtc).TotalSeconds >= ActionThrottleSeconds;
-    }
-
-    private static int ResolveUiListIndex(IReadOnlyList<RetainerListUiEntry> entries, AutoScanRetainerTarget target)
-    {
-        // 优先匹配精确雇员名称且处于可用状态的行。
-        foreach (var entry in entries)
-        {
-            if (entry.IsActive && string.Equals(entry.Name, target.Name, StringComparison.Ordinal))
-            {
-                return entry.ListIndex;
-            }
-        }
-
-        // 兜底：若按排序索引存在且可用，则使用排序索引。
-        foreach (var entry in entries)
-        {
-            if (entry.ListIndex == target.SortOrder && entry.IsActive)
-            {
-                return entry.ListIndex;
-            }
-        }
-
-        // 若 RetainerList 的 AtkValue 未能读出条目（极少数版本布局变动），按 SortOrder 兜底。
-        return entries.Count == 0 && target.IsAvailable ? target.SortOrder : -1;
-    }
-
-    private void AppendLog(string message)
-    {
-        var timestamp = DateTime.Now.ToString("HH:mm:ss", CultureInfo.InvariantCulture);
-        this.recentLogs.Add($"[{timestamp}] {message}");
-        if (this.recentLogs.Count > MaxRecentLogs)
-        {
-            this.recentLogs.RemoveRange(0, this.recentLogs.Count - MaxRecentLogs);
-        }
-    }
+    private void AppendLog(string message) => this.taskLog.AppendLog(message);
 }
