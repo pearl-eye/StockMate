@@ -77,7 +77,7 @@ public sealed partial class ItemKnowledgeService
                 continue;
             }
 
-            var gatherTypeName = pointBase.Value.GatheringType.ValueNullable?.Name.ExtractText().Trim() ?? string.Empty;
+            var gatherTypeName = pointBase.Value.GatheringType.ValueNullable?.Name.ToString().Trim() ?? string.Empty;
             if (gatherTypeName.Length == 0)
             {
                 gatherTypeName = "采集";
@@ -90,10 +90,10 @@ public sealed partial class ItemKnowledgeService
                 timedTag = inheritedTag;
             }
 
-            var placeName = gp.PlaceName.ValueNullable?.Name.ExtractText().Trim();
+            var placeName = gp.PlaceName.ValueNullable?.Name.ToString().Trim();
             if (string.IsNullOrEmpty(placeName))
             {
-                placeName = territory.Value.PlaceName.ValueNullable?.Name.ExtractText().Trim() ?? "未知区域";
+                placeName = territory.Value.PlaceName.ValueNullable?.Name.ToString().Trim() ?? "未知区域";
             }
 
             foreach (var itemRef in pointBase.Value.Item)
@@ -181,10 +181,10 @@ public sealed partial class ItemKnowledgeService
                 continue;
             }
 
-            var placeName = note.PlaceName.ValueNullable?.Name.ExtractText().Trim();
+            var placeName = note.PlaceName.ValueNullable?.Name.ToString().Trim();
             if (string.IsNullOrEmpty(placeName))
             {
-                placeName = note.TerritoryType.ValueNullable?.PlaceName.ValueNullable?.Name.ExtractText().Trim() ?? "未知水域";
+                placeName = note.TerritoryType.ValueNullable?.PlaceName.ValueNullable?.Name.ToString().Trim() ?? "未知水域";
             }
 
             foreach (var itemRef in pointBase.Value.Item)
@@ -243,10 +243,10 @@ public sealed partial class ItemKnowledgeService
                     continue;
                 }
 
-                var placeName = spot.PlaceName.ValueNullable?.Name.ExtractText().Trim();
+                var placeName = spot.PlaceName.ValueNullable?.Name.ToString().Trim();
                 if (string.IsNullOrEmpty(placeName))
                 {
-                    placeName = spot.TerritoryType.ValueNullable?.PlaceName.ValueNullable?.Name.ExtractText().Trim() ?? "未知钓场";
+                    placeName = spot.TerritoryType.ValueNullable?.PlaceName.ValueNullable?.Name.ToString().Trim() ?? "未知钓场";
                 }
 
                 var isRareOrOcean = spot.Rare || spot.FishingSpotCategory == 2;
@@ -297,7 +297,7 @@ public sealed partial class ItemKnowledgeService
                 continue;
             }
 
-            var spotPlace = fp.FishingSpot.ValueNullable?.PlaceName.ValueNullable?.Name.ExtractText().Trim();
+            var spotPlace = fp.FishingSpot.ValueNullable?.PlaceName.ValueNullable?.Name.ToString().Trim();
             if (string.IsNullOrEmpty(spotPlace) && hasMappedSpots)
             {
                 spotPlace = mappedSpots![0].PlaceName;

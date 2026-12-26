@@ -214,7 +214,7 @@ public sealed class AchievementArmoireService
                 continue;
             }
 
-            var achievementName = ach.Name.ExtractText().Trim();
+            var achievementName = ach.Name.ToString().Trim();
             if (achievementName.Length == 0)
             {
                 achievementName = $"成就 #{ach.RowId}";
@@ -246,12 +246,12 @@ public sealed class AchievementArmoireService
             var categoryOrder = int.MaxValue;
             if (categorySheet is not null && categorySheet.TryGetRow(categoryId, out var categoryRow))
             {
-                categoryName = categoryRow.Name.ExtractText().Trim();
+                categoryName = categoryRow.Name.ToString().Trim();
                 categoryOrder = categoryRow.Order;
                 kindId = categoryRow.AchievementKind.RowId;
                 if (kindSheet is not null && kindSheet.TryGetRow(kindId, out var kindRow))
                 {
-                    kindName = kindRow.Name.ExtractText().Trim();
+                    kindName = kindRow.Name.ToString().Trim();
                     kindOrder = kindRow.Order;
                 }
             }
@@ -264,7 +264,7 @@ public sealed class AchievementArmoireService
             if (itemUiCategorySheet is not null
                 && itemUiCategorySheet.TryGetRow(itemRow.ItemUICategory.RowId, out var uiCatRow))
             {
-                itemUiCategoryName = uiCatRow.Name.ExtractText().Trim();
+                itemUiCategoryName = uiCatRow.Name.ToString().Trim();
             }
 
             var cabinetRowId = 0u;
@@ -275,7 +275,7 @@ public sealed class AchievementArmoireService
                 if (cabinetSubCategorySheet is not null
                     && cabinetSubCategorySheet.TryGetRow(cabinetRow.SubCategory.RowId, out var subCategoryRow))
                 {
-                    cabinetSubCategoryName = subCategoryRow.Name.ExtractText().Trim();
+                    cabinetSubCategoryName = subCategoryRow.Name.ToString().Trim();
                 }
             }
 
@@ -291,7 +291,7 @@ public sealed class AchievementArmoireService
             var entry = new AchievementRewardEntry(
                 ach.RowId,
                 achievementName,
-                ach.Description.ExtractText().Trim(),
+                ach.Description.ToString().Trim(),
                 kindId,
                 kindName,
                 categoryId,
@@ -301,7 +301,7 @@ public sealed class AchievementArmoireService
                 rewardIndex,
                 rewardSource,
                 itemId,
-                itemRow.Name.ExtractText().Trim(),
+                itemRow.Name.ToString().Trim(),
                 itemRow.Icon,
                 itemUiCategoryName,
                 cabinetRowId,
@@ -386,7 +386,7 @@ public sealed class AchievementArmoireService
                 continue;
             }
 
-            var shopName = shop.Name.ExtractText().Trim();
+            var shopName = shop.Name.ToString().Trim();
             if (shopName.Length == 0)
             {
                 continue;

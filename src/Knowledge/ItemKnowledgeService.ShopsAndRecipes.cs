@@ -74,7 +74,7 @@ public sealed partial class ItemKnowledgeService
             var craftTypeId = recipe.CraftType.RowId;
             if (!craftJobNameCache.TryGetValue(craftTypeId, out var craftJobName))
             {
-                craftJobName = recipe.CraftType.ValueNullable?.Name.ExtractText().Trim() ?? string.Empty;
+                craftJobName = recipe.CraftType.ValueNullable?.Name.ToString().Trim() ?? string.Empty;
                 craftJobNameCache[craftTypeId] = craftJobName;
             }
 
@@ -82,7 +82,7 @@ public sealed partial class ItemKnowledgeService
             {
                 if (sheet is not null && sheet.TryGetRow(resultId, out var resultItemRow))
                 {
-                    resultMeta = (resultItemRow.Name.ExtractText().Trim(), resultItemRow.Icon);
+                    resultMeta = (resultItemRow.Name.ToString().Trim(), resultItemRow.Icon);
                 }
                 else
                 {
@@ -197,7 +197,7 @@ public sealed partial class ItemKnowledgeService
         {
             foreach (var incShop in inclusionShopSheet)
             {
-                var shopName = incShop.ShopName.ExtractText().Trim();
+                var shopName = incShop.ShopName.ToString().Trim();
                 foreach (var catRef in incShop.Category)
                 {
                     if (catRef.RowId == 0)
@@ -211,7 +211,7 @@ public sealed partial class ItemKnowledgeService
                         continue;
                     }
 
-                    var catName = cat.Value.Name.ExtractText().Trim();
+                    var catName = cat.Value.Name.ToString().Trim();
                     var seriesRowId = cat.Value.InclusionShopSeries.RowId;
                     if (seriesRowId == 0 || !inclusionSeriesSheet.TryGetRow(seriesRowId, out var seriesSubrows))
                     {
@@ -437,7 +437,7 @@ public sealed partial class ItemKnowledgeService
                 continue;
             }
 
-            var shopName = shop.Name.ExtractText().Trim();
+            var shopName = shop.Name.ToString().Trim();
             if (shopName.Length == 0)
             {
                 shopName = "金币商店";
@@ -491,7 +491,7 @@ public sealed partial class ItemKnowledgeService
                 continue;
             }
 
-            var rawShopName = shop.Name.ExtractText().Trim();
+            var rawShopName = shop.Name.ToString().Trim();
             var shopName = isFateShop
                 ? string.IsNullOrEmpty(rawShopName) ? "双色宝石商店" : $"双色宝石商店 · {rawShopName}"
                 : graph.SpecialShopNameOverrides.TryGetValue(shop.RowId, out var overrideName)

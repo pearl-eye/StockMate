@@ -241,7 +241,7 @@ public sealed partial class ItemKnowledgeService
                             continue;
                         }
 
-                        var name = row.Name.ExtractText().Trim();
+                        var name = row.Name.ToString().Trim();
                         if (string.IsNullOrEmpty(name))
                         {
                             continue;
@@ -250,7 +250,7 @@ public sealed partial class ItemKnowledgeService
                         var uiCatId = row.ItemUICategory.RowId;
                         if (!uiCategoryNameCache.TryGetValue(uiCatId, out var uiCatName))
                         {
-                            uiCatName = row.ItemUICategory.ValueNullable?.Name.ExtractText().Trim() ?? string.Empty;
+                            uiCatName = row.ItemUICategory.ValueNullable?.Name.ToString().Trim() ?? string.Empty;
                             uiCategoryNameCache[uiCatId] = uiCatName;
                         }
 

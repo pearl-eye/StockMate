@@ -57,7 +57,7 @@ public sealed partial class ItemKnowledgeService
                         continue;
                     }
 
-                    var name = bnpc.Singular.ExtractText().Trim();
+                    var name = bnpc.Singular.ToString().Trim();
                     if (name.Length > 0 && !mobNames.Contains(name, StringComparer.Ordinal))
                     {
                         mobNames.Add(name);
@@ -97,8 +97,8 @@ public sealed partial class ItemKnowledgeService
                         continue;
                     }
 
-                    var loc = row.Location.ExtractText().Trim();
-                    var dest = row.Destination.ExtractText().Trim();
+                    var loc = row.Location.ToString().Trim();
+                    var dest = row.Destination.ToString().Trim();
                     var label = !string.IsNullOrEmpty(loc) && !string.IsNullOrEmpty(dest)
                         ? $"{loc}·{dest}"
                         : !string.IsNullOrEmpty(dest)
@@ -139,10 +139,10 @@ public sealed partial class ItemKnowledgeService
                         continue;
                     }
 
-                    var name = row.Name.ExtractText().Trim();
+                    var name = row.Name.ToString().Trim();
                     if (name.Length == 0)
                     {
-                        name = row.NameShort.ExtractText().Trim();
+                        name = row.NameShort.ToString().Trim();
                     }
 
                     if (name.Length > 0 && !names.Contains(name, StringComparer.Ordinal))
@@ -184,7 +184,7 @@ public sealed partial class ItemKnowledgeService
                         continue;
                     }
 
-                    var name = row.Name.ExtractText().Trim();
+                    var name = row.Name.ToString().Trim();
                     if (name.Length > 0 && !names.Contains(name, StringComparer.Ordinal))
                     {
                         names.Add(name);
@@ -229,7 +229,7 @@ public sealed partial class ItemKnowledgeService
                 continue;
             }
 
-            var jobName = task.ClassJobCategory.ValueNullable?.Name.ExtractText().Trim() ?? string.Empty;
+            var jobName = task.ClassJobCategory.ValueNullable?.Name.ToString().Trim() ?? string.Empty;
             var isHunting = normal.GatheringLog.RowId == 0 && normal.FishingLog.RowId == 0;
             var jobTag = isHunting
                 ? "狩猎"
@@ -306,7 +306,7 @@ public sealed partial class ItemKnowledgeService
 
                 if (cfcSheet is not null && cfcSheet.TryGetRow(cfcId, out var cfc))
                 {
-                    var name = cfc.Name.ExtractText().Trim();
+                    var name = cfc.Name.ToString().Trim();
                     if (name.Length > 0 && !dutyNames.Contains(name, StringComparer.Ordinal))
                     {
                         dutyNames.Add(name);
@@ -463,7 +463,7 @@ public sealed partial class ItemKnowledgeService
                     if (uint.TryParse(refVal, NumberStyles.Integer, CultureInfo.InvariantCulture, out var fateId))
                     {
                         var fateName = fateSheet is not null && fateSheet.TryGetRow(fateId, out var fate)
-                            ? fate.Name.ExtractText().Trim()
+                            ? fate.Name.ToString().Trim()
                             : string.Empty;
                         if (!fateNamesByItem.TryGetValue(itemId, out var list))
                         {

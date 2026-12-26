@@ -389,7 +389,7 @@ public sealed partial class ItemKnowledgeService : IDisposable
     {
         var sheet = this.GetItemSheet();
         var name = sheet is not null && sheet.TryGetRow(itemId, out var row)
-            ? row.Name.ExtractText().Trim()
+            ? row.Name.ToString().Trim()
             : null;
         return InventoryKeys.ResolveItemDisplayName(itemId, name);
     }

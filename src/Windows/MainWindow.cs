@@ -108,7 +108,7 @@ public sealed class MainWindow : Window
 
         var meta = this.plugin.DataManager.GetExcelSheet<Lumina.Excel.Sheets.Item>().GetRowOrDefault(itemId);
         this.usageModal.Open(itemId, meta?.Icon ?? 0, false,
-            UiFormat.ResolveItemDisplayName(itemId, meta?.Name.ExtractText()), usage);
+            UiFormat.ResolveItemDisplayName(itemId, meta?.Name.ToString()), usage);
     }
 
     public void LocateItemInPlayerBag(uint itemId)

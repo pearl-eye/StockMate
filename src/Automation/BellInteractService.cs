@@ -178,7 +178,7 @@ public sealed class BellInteractService : IDisposable
         }
 
         this.localBellName ??= this.dataManager.GetExcelSheet<EObjName>()
-            .GetRowOrDefault(2000401)?.Singular.ExtractText().Trim() ?? string.Empty;
+            .GetRowOrDefault(2000401)?.Singular.ToString().Trim() ?? string.Empty;
         var candidates = new List<BellCandidate>();
         var bells = new List<IGameObject>();
         var origin = self.Position;

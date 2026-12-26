@@ -219,7 +219,7 @@ public sealed partial class InventoryScanService : IDisposable
             {
                 metadata = new ItemMetadata(
                     itemId,
-                    row.Name.ExtractText(),
+                    row.Name.ToString(),
                     row.Icon,
                     row.PriceLow,
                     row.IsIndisposable,
