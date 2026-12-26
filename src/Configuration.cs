@@ -1,10 +1,12 @@
-using StockMate.Market;
 using System;
 using System.Collections.Generic;
 using System.Linq;
 using Dalamud.Configuration;
+using Newtonsoft.Json;
 using StockMate.Automation;
+using StockMate.Market;
 using StockMate.Rules;
+using StockMate.SpecialWeapons;
 
 namespace StockMate;
 
@@ -68,6 +70,11 @@ public sealed class Configuration : IPluginConfiguration
 
     public bool SpecialWeaponLinearProgress { get; set; } = true;
 
+    public SpecialWeaponSeriesGroup SpecialWeaponActiveGroup { get; set; } = SpecialWeaponSeriesGroup.Ultimate;
+
+    public string SpecialWeaponSelectedSeriesCode { get; set; } = "Ultimate";
+
+    [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
     public MarketConfiguration Market { get; set; } = new();
 
     public int Version { get; set; } = RulePolicy.CurrentVersion;
@@ -79,10 +86,16 @@ public sealed class Configuration : IPluginConfiguration
     public uint NpcGilPurchaseMaxUnitPrice { get; set; } = RulePolicy.DefaultNpcGilPurchaseMaxUnitPrice;
     public double ExpensiveNpcGilWeight { get; set; } = RulePolicy.DefaultExpensiveNpcGilWeight;
 
-    public List<SourceRule> Rules { get; set; } = RulePolicy.CreateDefaultRules();
+    /// <summary>
+    /// 初始保持空列表并要求反序列化替换整个列表，避免默认规则与反序列化结果拼接导致用户权重被覆盖。
+    /// </summary>
+    [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
+    public List<SourceRule> Rules { get; set; } = [];
 
+    [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
     public List<ManualItemOverrideEntry> ManualOverrides { get; set; } = [];
 
+    [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
     public Dictionary<string, List<RetainerOrganizationRule>> OrganizationRulesByCharacter { get; set; } = new(StringComparer.Ordinal);
 
     /// <summary>
@@ -113,7 +126,18 @@ public sealed class Configuration : IPluginConfiguration
             this.RecipeNoteDockMode = RecipeNoteDockMode.Auto;
         }
 
+        if (!Enum.IsDefined(this.SpecialWeaponActiveGroup))
+        {
+            this.SpecialWeaponActiveGroup = SpecialWeaponSeriesGroup.Ultimate;
+        }
+
+        if (string.IsNullOrWhiteSpace(this.SpecialWeaponSelectedSeriesCode))
+        {
+            this.SpecialWeaponSelectedSeriesCode = "Ultimate";
+        }
+
         this.ApplyPolicy(this.CreatePolicy());
+        this.Version = RulePolicy.CurrentVersion;
         this.ManualOverrides = ManualOverrideStore.NormalizeEntries(this.ManualOverrides);
         this.OrganizationRulesByCharacter = RetainerOrganizationStore.NormalizeDictionary(this.OrganizationRulesByCharacter);
     }
@@ -134,6 +158,7 @@ public sealed class Configuration : IPluginConfiguration
         this.NpcGilPurchaseMaxUnitPrice = policy.NpcGilPurchaseMaxUnitPrice;
         this.ExpensiveNpcGilWeight = policy.ExpensiveNpcGilWeight;
         this.RulePolicyVersion = RulePolicy.CurrentVersion;
+        this.Version = RulePolicy.CurrentVersion;
     }
 
     public void ApplyManualOverrides(ManualOverrideStore store)
