@@ -5,6 +5,7 @@ using Dalamud.Configuration;
 using Newtonsoft.Json;
 using StockMate.Automation;
 using StockMate.Market;
+using StockMate.Presentation;
 using StockMate.Rules;
 using StockMate.SpecialWeapons;
 
@@ -49,6 +50,8 @@ public sealed class Configuration : IPluginConfiguration
     public bool EnableBagContextMenu { get; set; } = true;
 
     public bool EnableRetainerListQuickBar { get; set; } = true;
+
+    public BellQuickBarSettings BellQuickBar { get; set; } = new();
 
     public bool EnableAutoBellInteract { get; set; } = true;
 
@@ -106,6 +109,7 @@ public sealed class Configuration : IPluginConfiguration
     {
         this.Market ??= new();
         this.Market.Normalize();
+        this.BellQuickBar = (this.BellQuickBar ?? new BellQuickBarSettings()).Normalize();
         if (!Enum.IsDefined(this.ThemeMode))
         {
             this.ThemeMode = UiThemeMode.AutoGameTheme;
