@@ -212,6 +212,7 @@ public sealed class Plugin : IAsyncDalamudPlugin
             dataManager,
             pluginInterface);
 
+        this.BellQuickBar = new BellQuickBarController(this.Configuration, gameGui, this.SaveConfiguration);
         this.uiHost = new StockMateUiHost(
             () => this.Configuration.UiEngine,
             engine => this.Configuration.UiEngine = engine,
@@ -309,6 +310,8 @@ public sealed class Plugin : IAsyncDalamudPlugin
 
     internal IStockMateUiHost UiHost => this.uiHost;
 
+    internal BellQuickBarController BellQuickBar { get; }
+
     public bool IsAnyAutomationRunning => this.IsAnyOtherAutomationRunning();
 
     public bool IsAnyOtherAutomationRunning(object? excludeService = null)
@@ -397,7 +400,11 @@ public sealed class Plugin : IAsyncDalamudPlugin
         this.log.Information("[StockMate] 已卸载。");
     }
 
-    private void DrawUi() => this.uiHost.DrawImGuiFrame();
+    private void DrawUi()
+    {
+        this.BellQuickBar.UpdateFrame();
+        this.uiHost.DrawImGuiFrame();
+    }
 
     private void OpenMainWindow() => this.uiHost.OpenMainWindow();
 

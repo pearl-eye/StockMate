@@ -81,6 +81,8 @@ internal sealed partial class SettingsView
         this.DrawAttachedNativeUiOptions(config);
         Toggle("启用背包右键菜单", config.EnableBagContextMenu, value => config.EnableBagContextMenu = value);
         Toggle("在传唤铃旁显示快捷栏", config.EnableRetainerListQuickBar, value => config.EnableRetainerListQuickBar = value);
+        if (config.EnableRetainerListQuickBar)
+            changed |= DrawBellQuickBarSettings(config);
         Toggle("自动打开传唤铃", config.EnableAutoBellInteract, value =>
         {
             config.EnableAutoBellInteract = value;
@@ -150,6 +152,51 @@ internal sealed partial class SettingsView
                 changed = true;
             }
         }
+    }
+
+    private static bool DrawBellQuickBarSettings(Configuration config)
+    {
+        var settings = config.BellQuickBar;
+        ImGui.Indent();
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextUnformatted("快捷栏位置");
+        ImGui.SameLine();
+        ImGui.SetNextItemWidth(UiTheme.Scaled(190));
+        if (ImGui.BeginCombo("##StockMateBellQuickBarDockMode", DockLabel(settings.Mode)))
+        {
+            foreach (var mode in Enum.GetValues<BellQuickBarDockMode>())
+            {
+                if (ImGui.Selectable(DockLabel(mode), mode == settings.Mode))
+                    settings = settings with { Mode = mode };
+            }
+            ImGui.EndCombo();
+        }
+
+        if (settings.Mode == BellQuickBarDockMode.Free)
+        {
+            ImGui.SameLine();
+            if (ImGui.SmallButton("重置位置##bellQuickBarReset"))
+                settings = settings.ResetPosition();
+            UiFormat.DrawColoredTextWrapped(UiFormat.ColorMuted, "拖动快捷栏标题可调整位置，松开后自动保存。");
+        }
+        else if (settings.Mode == BellQuickBarDockMode.Auto)
+        {
+            UiFormat.DrawColoredTextWrapped(UiFormat.ColorMuted, "依次尝试右侧、左侧、下方和上方，避让游戏原生窗口和雇员管理面板。");
+        }
+        ImGui.Unindent();
+
+        if (settings == config.BellQuickBar)
+            return false;
+        config.BellQuickBar = settings;
+        return true;
+
+        static string DockLabel(BellQuickBarDockMode mode) => mode switch
+        {
+            BellQuickBarDockMode.Left => "固定左侧",
+            BellQuickBarDockMode.Right => "固定右侧",
+            BellQuickBarDockMode.Free => "自由拖动",
+            _ => "自动避让",
+        };
     }
 
     private void DrawAttachedNativeUiOptions(Configuration config)
