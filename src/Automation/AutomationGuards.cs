@@ -48,7 +48,8 @@ internal static class AutomationGuards
     internal static bool CheckCommonRuntimeSafety(
         IClientState client, IPlayerState player, ICondition condition, IGameGui gui,
         ulong startContentId, DateTime now, DateTime entered, ref DateTime bellLostSince,
-        bool requireBell, bool checkTimeout, string step, out string reason, bool activeRetainerPresent = false)
+        bool requireBell, bool checkTimeout, string step, out string reason, bool activeRetainerPresent = false,
+        bool allowDialogueOnly = true)
     {
         if (!client.IsLoggedIn || !player.IsLoaded || player.ContentId != startContentId || IsZoningOrInCombat(condition))
         {
@@ -60,8 +61,8 @@ internal static class AutomationGuards
         {
             if (activeRetainerPresent || condition[ConditionFlag.OccupiedSummoningBell]
                 || RetainerAddonHelper.IsAddonVisible(gui, RetainerAddonHelper.RetainerListAddon)
-                || RetainerAddonHelper.IsAddonVisible(gui, RetainerAddonHelper.SelectStringAddon)
-                || RetainerAddonHelper.IsAddonVisible(gui, RetainerAddonHelper.TalkAddon)
+                || (allowDialogueOnly && (RetainerAddonHelper.IsAddonVisible(gui, RetainerAddonHelper.SelectStringAddon)
+                    || RetainerAddonHelper.IsAddonVisible(gui, RetainerAddonHelper.TalkAddon)))
                 || RetainerAddonHelper.IsAnyRetainerInventoryOpen(gui))
             {
                 bellLostSince = default;
@@ -72,7 +73,8 @@ internal static class AutomationGuards
             }
             else if ((now - bellLostSince).TotalSeconds >= BellLostGraceSeconds)
             {
-                reason = "雇员界面已关闭，任务已停止。";
+                reason = allowDialogueOnly ? "雇员界面已关闭，任务已停止。"
+                    : "雇员操作冲突，传唤铃已关闭，请在其他操作结束后重试。";
                 return false;
             }
         }

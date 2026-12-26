@@ -170,7 +170,7 @@ public static class StackMergePlanner
         IReadOnlySet<(int ContainerKey, int Slot)>? excludedDstSlots = null,
         IReadOnlySet<(int ContainerKey, int Slot)>? excludedSrcSlots = null)
     {
-        if (stackSize <= 1u || maxTransferQuantity <= 0 || srcSlots.Count == 0)
+        if (stackSize == 0u || (partialSrcOnly && stackSize <= 1u) || maxTransferQuantity <= 0 || srcSlots.Count == 0)
         {
             return StackTransferDecision.Done;
         }

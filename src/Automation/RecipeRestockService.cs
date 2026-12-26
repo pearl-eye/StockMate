@@ -10,7 +10,9 @@ public enum RecipeRestockStatus { Idle = 0, Running = 1, Completed = 2, Stopped 
 
 public sealed class RecipeRestockService : IDisposable
 {
-    private enum Phase { Idle, OpeningBell, Preparing, Opening, Moving, Verifying, Settling, Closing }
+    private const double OpenTimeoutSeconds = 30;
+
+    private enum Phase { Idle, OpeningBell, Preparing, Opening, Moving, Verifying, Settling, Closing, ReleasingBell }
 
     private readonly IFramework framework;
     private readonly IGameGui gameGui;
@@ -40,6 +42,10 @@ public sealed class RecipeRestockService : IDisposable
     private int currentEmptySlotReserve = 1;
     private bool disposed;
     private bool previousSuspension;
+    private RestockWindow initialWindow;
+    private bool ipcRestock;
+    private bool openedBell;
+
     private string recipe = string.Empty;
 
     public RecipeRestockService(
@@ -101,7 +107,7 @@ public sealed class RecipeRestockService : IDisposable
             reason = "材料清单有误，请刷新库存。";
         else if (AutomationGuards.GetLivePlayerBagEmptySlots(this.clientState, this.playerState) < reserve)
             reason = $"请在背包中至少留出 {reserve} 格空位。";
-        else if (!this.navigation.IsBellInterfaceAvailable()
+        else if (!this.BellAvailable()
                  && (this.bellInteract == null || (!forceAutoBell && this.isAutoBellEnabled?.Invoke() != true)))
             reason = "请先打开传唤铃的雇员列表或雇员仓库。";
         return reason.Length == 0;
@@ -118,11 +124,14 @@ public sealed class RecipeRestockService : IDisposable
         if (!this.CanStart(tasks, out message, forceAutoBell, reserve))
             return false;
 
-        var openBell = !this.navigation.IsBellInterfaceAvailable();
+        var openBell = !this.BellAvailable();
         if (openBell && !this.bellInteract!.TryStartAutoOpen(out message, overrideEnabled: forceAutoBell))
             return false;
 
         this.recipe = recipeName;
+        this.ipcRestock = forceAutoBell;
+        this.openedBell = false;
+        this.initialWindow = !forceAutoBell && !openBell ? this.navigation.CurrentRestockWindow() : default;
         this.owner = this.playerState.ContentId;
         this.plan = tasks.ToArray();
         this.currentEmptySlotReserve = reserve;
@@ -176,6 +185,8 @@ public sealed class RecipeRestockService : IDisposable
         this.CurrentStepDescription = description;
     }
 
+    private bool BellAvailable() => this.navigation.IsBellInterfaceAvailable() || this.bellInteract?.IsBellEngaged == true;
+
     private void BeginPreparation(DateTime now)
     {
         this.Status = RecipeRestockStatus.Running;
@@ -201,9 +212,11 @@ public sealed class RecipeRestockService : IDisposable
 
     private void Tick(DateTime now)
     {
+        var bellWasLost = this.bellLost != default;
         if (!AutomationGuards.CheckCommonRuntimeSafety(this.clientState, this.playerState, this.condition,
-                this.gameGui, this.owner, now, this.entered, ref this.bellLost, !this.IsOpeningBell,
-                !this.IsOpeningBell, this.CurrentStepDescription, out var reason))
+                this.gameGui, this.owner, now, this.entered, ref this.bellLost, !this.IsOpeningBell && this.phase != Phase.ReleasingBell,
+                !this.IsOpeningBell && this.phase != Phase.Opening, this.CurrentStepDescription, out var reason,
+                allowDialogueOnly: false))
         {
             this.Abort(reason);
             return;
@@ -212,12 +225,15 @@ public sealed class RecipeRestockService : IDisposable
         if (this.IsOpeningBell)
         {
             var bell = this.bellInteract!;
+            // 仅记录由本次 IPC 取料实际发起的交互，玩家在查找期间打开传唤铃时保留列表。
+            if (this.ipcRestock && bell.Phase == BellPhase.Opening)
+                this.openedBell = true;
             this.CurrentStepDescription = bell.StatusMessage;
             if (bell.Phase is BellPhase.Stopped or BellPhase.Idle || (now - this.entered).TotalSeconds > 55)
                 this.Abort($"未能打开传唤铃。{bell.StatusMessage}");
             else if (!bell.IsPending && this.isOtherTaskRunning())
                 this.Abort("其他自动任务已启动，已取消提取材料。");
-            else if (!bell.IsPending && this.navigation.IsBellInterfaceAvailable())
+            else if (!bell.IsPending && this.BellAvailable())
                 this.BeginPreparation(now);
             return;
         }
@@ -225,6 +241,26 @@ public sealed class RecipeRestockService : IDisposable
         if (this.isOtherTaskRunning())
         {
             this.Abort("其他自动任务正在进行，已停止提取材料。");
+            return;
+        }
+
+        if (this.phase == Phase.ReleasingBell)
+        {
+            this.ReleaseBell(now);
+            return;
+        }
+        if (this.bellLost != default)
+            this.openedBell = false;
+        if (this.bellLost != default && this.phase is Phase.Preparing or Phase.Opening)
+        {
+            this.initialWindow = default;
+            this.navigation.WaitForRestockList();
+            return;
+        }
+
+        if (this.initialWindow != default && this.navigation.CurrentRestockWindow() != this.initialWindow)
+        {
+            this.Abort("雇员操作冲突，开始提取时的雇员或界面已切换。");
             return;
         }
 
@@ -246,7 +282,15 @@ public sealed class RecipeRestockService : IDisposable
         var current = this.visits.Peek();
         if (this.phase == Phase.Opening)
         {
-            var outcome = this.navigation.TickOpen(now, out var step, out var error);
+            // 轮转期间可能多次返回列表，同一次访问的等待期限保持不变。
+            if ((now - this.entered).TotalSeconds >= OpenTimeoutSeconds)
+            {
+                this.Abort($"雇员操作冲突，等待 {current.Name} 的仓库超时，请在其他操作结束后重试。");
+                return;
+            }
+            var outcome = this.navigation.TickRestockOpen(now, out var step, out var error);
+            if (this.navigation.RestockWarehouseRequested)
+                this.initialWindow = default;
             this.CurrentStepDescription = step;
             if (outcome == NavOpenOutcome.Ready)
                 this.Enter(Phase.Moving, now, $"正在核对 {current.Name} 的仓库");
@@ -257,19 +301,26 @@ public sealed class RecipeRestockService : IDisposable
 
         if (this.phase == Phase.Closing)
         {
-            var closed = this.navigation.TickClose(now, out var step);
-            this.CurrentStepDescription = step;
-            if (closed)
+            if (this.bellLost != default)
+                return;
+            if (bellWasLost && !this.navigation.IsListReady())
+            {
+                this.Abort("雇员操作冲突，传唤铃会话已切换，请核对背包库存。");
+                return;
+            }
+            if (this.navigation.TickRestockClose(now, out var conflict))
             {
                 this.visits.Dequeue();
                 this.NextVisit(now);
             }
+            else if (conflict)
+                this.Abort("雇员操作冲突，关闭仓库前雇员或界面已切换。");
             return;
         }
 
-        if (this.inventory.ActiveRetainerId != current.RetainerId || !this.navigation.IsWarehouseReady(current.RetainerId))
+        if (!this.navigation.IsRestockWarehouseReady(current.RetainerId))
         {
-            this.Abort("雇员或仓库界面已切换，已停止提取材料。");
+            this.Abort("雇员操作冲突，雇员或仓库界面已切换，请核对背包库存。");
             return;
         }
 
@@ -315,13 +366,35 @@ public sealed class RecipeRestockService : IDisposable
                 this.visits.Dequeue();
                 continue;
             }
-            this.navigation.BeginOpen(target.RetainerId, target.Name, target.SortOrder, target.IsAvailable,
-                true, "正在打开雇员仓库", now);
+            if (this.initialWindow.RetainerId != target.RetainerId)
+                this.initialWindow = default;
+            this.navigation.BeginRestock(target, this.initialWindow);
             this.Enter(Phase.Opening, now, $"正在召唤雇员 {target.Name}");
             return;
         }
 
-        this.Finish(RecipeRestockStatus.Completed, $"材料提取结束，已移动 {this.CompletedMoves} 次，跳过 {this.SkippedDetails.Count} 项。");
+        if (this.openedBell && this.CompletedMoves > 0 && this.SkippedDetails.Count == 0
+            && this.navigation.BeginBellRelease(now))
+        {
+            this.Enter(Phase.ReleasingBell, now, "正在等待雇员列表稳定后关闭传唤铃");
+            return;
+        }
+        this.Complete();
+    }
+
+    private void ReleaseBell(DateTime now)
+    {
+        if (this.navigation.TickBellRelease(now, this.entered, this.BellAvailable(), out var step))
+            this.Complete();
+        else
+            this.CurrentStepDescription = step;
+    }
+
+    private void Complete()
+    {
+        var hint = this.ipcRestock && this.BellAvailable() ? "请在雇员操作结束后关闭传唤铃。" : string.Empty;
+        this.Finish(RecipeRestockStatus.Completed,
+            $"材料提取结束，已移动 {this.CompletedMoves} 次，跳过 {this.SkippedDetails.Count} 项。{hint}");
     }
 
     private void MoveNext(DateTime now, AutoScanRetainerTarget target)

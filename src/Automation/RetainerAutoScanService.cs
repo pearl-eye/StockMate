@@ -38,6 +38,8 @@ public sealed class RetainerAutoScanService : IDisposable
     private readonly AutomationTaskLog taskLog = new();
     private readonly RetainerNavigationDriver navigation;
     private bool captureAfterWarehouseOpen;
+    private bool openedBell;
+    private bool closingOwnedVisit;
 
     private List<AutoScanRetainerTarget> queue = [];
     private ScanState state = ScanState.Idle;
@@ -80,6 +82,7 @@ public sealed class RetainerAutoScanService : IDisposable
         ClosingRetainer = 5,
         OpeningBell = 6,
         ReturningToList = 7,
+        ReleasingBell = 8,
     }
 
     public AutoScanStatus Status { get; private set; } = AutoScanStatus.Idle;
@@ -164,6 +167,7 @@ public sealed class RetainerAutoScanService : IDisposable
         }
 
         var now = DateTime.UtcNow;
+        this.openedBell = this.closingOwnedVisit = false;
         this.queue = [];
         this.currentIndex = 0;
         this.CompletedCount = 0;
@@ -254,14 +258,14 @@ public sealed class RetainerAutoScanService : IDisposable
         this.inventory.SuspendPassiveRetainerScan = false;
     }
 
-    private void OnFrameworkUpdate(IFramework _)
+    private void OnFrameworkUpdate(IFramework _) => this.Tick(DateTime.UtcNow);
+
+    private void Tick(DateTime now)
     {
         if (!this.IsRunning && !this.IsOpeningBell)
         {
             return;
         }
-
-        var now = DateTime.UtcNow;
 
         try
         {
@@ -307,6 +311,13 @@ public sealed class RetainerAutoScanService : IDisposable
                 case ScanState.ClosingRetainer:
                     this.TickClosingRetainer(now);
                     break;
+
+                case ScanState.ReleasingBell:
+                    if (this.navigation.TickBellRelease(now, this.stateEnteredAtUtc, this.BellAvailable(), out var step))
+                        this.CompleteAll();
+                    else
+                        this.CurrentStepDescription = step;
+                    break;
             }
         }
         catch (Exception ex)
@@ -328,6 +339,9 @@ public sealed class RetainerAutoScanService : IDisposable
         }
 
         var bell = this.bellInteract!;
+        // 查找期间玩家手动打开列表会直接进入 Engaged，不能接管关闭权限。
+        if (bell.Phase == BellPhase.Opening)
+            this.openedBell = true;
         this.CurrentStepDescription = bell.StatusMessage;
         if (bell.Phase is BellPhase.Stopped or BellPhase.Idle || (now - this.stateEnteredAtUtc).TotalSeconds > 55)
         {
@@ -373,7 +387,7 @@ public sealed class RetainerAutoScanService : IDisposable
 
     private bool CheckAbortConditions(DateTime now)
     {
-        var requireBell = true;
+        var requireBell = this.state != ScanState.ReleasingBell;
         if (!AutomationGuards.CheckCommonRuntimeSafety(
                 this.clientState, this.playerState, this.condition, this.gameGui,
                 this.startContentId, now,
@@ -384,6 +398,14 @@ public sealed class RetainerAutoScanService : IDisposable
                 this.CurrentStepDescription, out var reason, this.inventory.ActiveRetainerId != 0))
         {
             this.Finish(AutoScanStatus.Aborted, reason, printChat: true);
+            return true;
+        }
+
+        if (this.bellLostSinceUtc != default)
+            this.openedBell = false;
+        if (this.IsOtherTaskRunning?.Invoke() == true)
+        {
+            this.Finish(AutoScanStatus.Aborted, "其他自动任务已启动，已停止扫描。", printChat: true);
             return true;
         }
 
@@ -501,6 +523,14 @@ public sealed class RetainerAutoScanService : IDisposable
 
     private void TickClosingRetainer(DateTime now)
     {
+        if (this.closingOwnedVisit)
+        {
+            if (this.navigation.TickRestockClose(now, out var conflict))
+                this.AdvanceToNextRetainer(now);
+            else if (conflict)
+                this.Finish(AutoScanStatus.Aborted, "雇员窗口已变化，扫描已停止。", printChat: true);
+            return;
+        }
         var closed = this.navigation.TickClose(now, out var step);
         this.CurrentStepDescription = step;
         if (closed)
@@ -514,6 +544,14 @@ public sealed class RetainerAutoScanService : IDisposable
         this.currentIndex++;
         if (this.currentIndex >= this.queue.Count)
         {
+            this.inventory.FlushSaveNow();
+            if (this.openedBell && this.closingOwnedVisit && this.SkippedCount == 0
+                && this.navigation.BeginBellRelease(now, afterScan: true))
+            {
+                this.EnterState(ScanState.ReleasingBell, now);
+                this.CurrentStepDescription = "正在等待雇员列表稳定后关闭传唤铃";
+                return;
+            }
             this.CompleteAll();
             return;
         }
@@ -521,12 +559,15 @@ public sealed class RetainerAutoScanService : IDisposable
         this.BeginScanNavigation(now, openWarehouse: false);
     }
 
+    private bool BellAvailable() => this.navigation.IsBellInterfaceAvailable() || this.bellInteract?.IsBellEngaged == true;
+
     private void CompleteAll()
     {
-        this.inventory.FlushSaveNow();
         var summary = this.SkippedCount > 0
             ? $"仓库扫描完成，已扫描 {this.CompletedCount} 名雇员，跳过 {this.SkippedCount} 名。"
             : $"仓库扫描完成，已更新 {this.CompletedCount} 名雇员的库存记录。";
+        if (this.openedBell && this.BellAvailable())
+            summary += "请在雇员操作结束后关闭传唤铃。";
         this.Finish(AutoScanStatus.Completed, summary, printChat: true);
     }
 
@@ -563,7 +604,12 @@ public sealed class RetainerAutoScanService : IDisposable
         this.stateEnteredAtUtc = now;
         if (nextState == ScanState.ClosingRetainer)
         {
-            this.navigation.BeginClose(this.queue[this.currentIndex].Name, now);
+            var target = this.queue[this.currentIndex];
+            this.closingOwnedVisit = this.openedBell && this.currentIndex == this.queue.Count - 1;
+            if (!this.closingOwnedVisit)
+                this.navigation.BeginClose(target.Name, now);
+            else if (!this.navigation.BeginScanClose(target.RetainerId, target.Name, now))
+                this.Finish(AutoScanStatus.Aborted, "无法确认当前雇员窗口，扫描已停止。", printChat: true);
         }
     }
 

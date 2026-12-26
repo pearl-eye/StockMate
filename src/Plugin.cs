@@ -316,19 +316,22 @@ public sealed class Plugin : IAsyncDalamudPlugin
 
     public bool IsAnyOtherAutomationRunning(object? excludeService = null)
     {
+        var checkingBell = ReferenceEquals(excludeService, this.BellInteract);
         var allowIpcOwned = ReferenceEquals(excludeService, this.IpcWithdraw)
             || ReferenceEquals(excludeService, this.SaddleBagWithdraw)
             || ReferenceEquals(excludeService, this.RecipeRestock)
-            || ReferenceEquals(excludeService, this.BellInteract);
-        return (!ReferenceEquals(excludeService, this.BellInteract) && this.BellInteract?.IsPending == true)
+            || checkingBell;
+        return (!checkingBell && this.BellInteract?.IsPending == true)
             || (!ReferenceEquals(excludeService, this.BatchDisposal) && this.BatchDisposal?.IsRunning == true)
             || (!ReferenceEquals(excludeService, this.StackMerge) && this.StackMerge?.IsRunning == true)
-            || (!ReferenceEquals(excludeService, this.RecipeRestock) && (this.RecipeRestock?.IsRunning == true || this.RecipeRestock?.IsOpeningBell == true))
+            || (!ReferenceEquals(excludeService, this.RecipeRestock)
+                && (this.RecipeRestock?.IsRunning == true || (!checkingBell && this.RecipeRestock?.IsOpeningBell == true)))
             || (!ReferenceEquals(excludeService, this.SaddleBagWithdraw) && this.SaddleBagWithdraw?.IsRunning == true)
             || (!allowIpcOwned && this.IpcWithdraw?.IsRunning == true)
             || (!ReferenceEquals(excludeService, this.RetainerOrganization) && this.RetainerOrganization?.IsRunning == true)
             || (!ReferenceEquals(excludeService, this.RetainerSwap) && this.RetainerSwap?.IsRunning == true)
-            || (!ReferenceEquals(excludeService, this.RetainerAutoScan) && (this.RetainerAutoScan?.IsRunning == true || this.RetainerAutoScan?.IsOpeningBell == true));
+            || (!ReferenceEquals(excludeService, this.RetainerAutoScan)
+                && (this.RetainerAutoScan?.IsRunning == true || (!checkingBell && this.RetainerAutoScan?.IsOpeningBell == true)));
     }
 
     internal IDataManager DataManager { get; }
