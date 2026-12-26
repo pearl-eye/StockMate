@@ -272,10 +272,14 @@ public sealed class SpecialWeaponReport
         IReadOnlyList<SpecialWeaponSeriesProgress> seriesProgress,
         int totalCollectedSlots,
         int totalDirectOwnedSlots,
-        int totalAvailableSlots)
+        int totalAvailableSlots,
+        bool achievementDataLive = false,
+        DateTime achievementCachedAtUtc = default)
     {
         this.CatalogReady = catalogReady;
         this.AchievementDataLoaded = achievementDataLoaded;
+        this.AchievementDataLive = achievementDataLive || (achievementDataLoaded && achievementCachedAtUtc == default);
+        this.AchievementCachedAtUtc = achievementCachedAtUtc;
         this.CabinetDataLive = cabinetDataLive;
         this.CabinetCachedAtUtc = cabinetCachedAtUtc;
         this.GlamourDresserDataLive = glamourDresserDataLive;
@@ -291,6 +295,10 @@ public sealed class SpecialWeaponReport
     public bool CatalogReady { get; }
 
     public bool AchievementDataLoaded { get; }
+
+    public bool AchievementDataLive { get; }
+
+    public DateTime AchievementCachedAtUtc { get; }
 
     public bool CabinetDataLive { get; }
 

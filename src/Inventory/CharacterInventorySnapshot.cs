@@ -30,6 +30,27 @@ public sealed class CharacterInventorySnapshot
 
     /// <summary>各雇员装备栏快照（键为匿名 RetainerKey，不保存原始 RetainerId）。</summary>
     public Dictionary<string, RetainerEquippedSnapshot> RetainerEquippedByKey { get; set; } = new(StringComparer.Ordinal);
+
+    /// <summary>最近一次同步角色成就完成位图的 UTC 时间；default 表示尚未同步过。</summary>
+    public DateTime AchievementsScannedAtUtc { get; set; }
+
+    /// <summary>已缓存的角色已完成成就 ID 列表（升序去重）。</summary>
+    public List<uint> CompletedAchievementIds { get; set; } = [];
+
+    /// <summary>已缓存的 26 字节成就奖励领取位图（Base64）。</summary>
+    public string AchievementRewardBitmapBase64 { get; set; } = string.Empty;
+
+    /// <summary>最近一次同步已装备与兵装库物品的 UTC 时间；default 表示尚未同步过。</summary>
+    public DateTime ArmoryScannedAtUtc { get; set; }
+
+    /// <summary>已缓存的已装备与兵装库物品基础 ID 列表（升序去重）。</summary>
+    public List<uint> ArmoryAndEquippedItemIds { get; set; } = [];
+
+    /// <summary>最近一次同步成就非入柜道具已解锁状态的 UTC 时间；default 表示尚未同步过。</summary>
+    public DateTime UnlockedActionsScannedAtUtc { get; set; }
+
+    /// <summary>已缓存的成就非入柜已解锁道具 ID 列表（升序去重）。</summary>
+    public List<uint> UnlockedAchievementItemIds { get; set; } = [];
 }
 
 /// <summary>

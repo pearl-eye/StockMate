@@ -156,6 +156,10 @@ public sealed class InventoryCacheStore
             snapshot.ArmoireCabinetRowIds ??= [];
             snapshot.GlamourDresserItemIds ??= [];
             snapshot.RetainerEquippedByKey ??= new(StringComparer.Ordinal);
+            snapshot.CompletedAchievementIds ??= [];
+            snapshot.AchievementRewardBitmapBase64 ??= string.Empty;
+            snapshot.ArmoryAndEquippedItemIds ??= [];
+            snapshot.UnlockedAchievementItemIds ??= [];
             foreach (var equipped in snapshot.RetainerEquippedByKey.Values)
             {
                 equipped.ItemIds ??= [];

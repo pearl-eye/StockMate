@@ -29,6 +29,7 @@ public sealed class Plugin : IAsyncDalamudPlugin
     private readonly ICommandManager commandManager;
     private readonly IChatGui chatGui;
     private readonly IPluginLog log;
+    private readonly ConfigurationStore configStore;
     private readonly BagContextMenuService bagContextMenu;
     private readonly IStockMateUiHost uiHost;
     private readonly StockMateIpcProvider ipcProvider;
@@ -60,13 +61,16 @@ public sealed class Plugin : IAsyncDalamudPlugin
         this.DataManager = dataManager;
         this.VersionText = typeof(Plugin).Assembly.GetName().Version?.ToString(3) ?? "0.1.0";
 
-        this.Configuration = pluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
-        this.Configuration.Normalize();
+        this.configStore = new ConfigurationStore(
+            pluginInterface.ConfigFile.FullName,
+            pluginInterface.ConfigDirectory.FullName,
+            msg => log.Warning(msg));
+        this.Configuration = this.configStore.Load(() => pluginInterface.GetPluginConfig() as Configuration);
         this.Market = new MarketPriceService(pluginInterface.ConfigDirectory.FullName, this.Configuration.Market, this.VersionText);
         this.Policy = this.Configuration.CreatePolicy();
         this.ManualOverrides = this.Configuration.CreateManualOverrides();
         this.OrganizationRules = this.Configuration.CreateOrganizationStore();
-        this.SaveConfiguration();
+        this.SaveConfiguration(userInitiated: false);
 
         var store = new InventoryCacheStore(pluginInterface.ConfigDirectory.FullName, log);
         var specialWeaponCatalog = SpecialWeaponCatalog.LoadEmbedded();
@@ -81,7 +85,7 @@ public sealed class Plugin : IAsyncDalamudPlugin
             log,
             store);
         var ownershipReader = new CharacterItemOwnershipReader(dataManager, gameInventory, this.Inventory);
-        var achievementReader = new CharacterAchievementReader(this.Inventory, log);
+        var achievementReader = new CharacterAchievementReader(this.Inventory, dataManager, log);
         this.AchievementArmoire = new AchievementArmoireService(
             dataManager,
             log,
@@ -341,13 +345,15 @@ public sealed class Plugin : IAsyncDalamudPlugin
         this.chatGui.Print($"[StockMate] {message}");
     }
 
-    public void SaveConfiguration()
+    public void SaveConfiguration() => this.SaveConfiguration(userInitiated: true);
+
+    private void SaveConfiguration(bool userInitiated)
     {
         this.Configuration.ApplyPolicy(this.Policy);
         this.Market.NotifyConfigurationChanged(this.Configuration.Market);
         this.Configuration.ApplyManualOverrides(this.ManualOverrides);
         this.Configuration.ApplyOrganizationRules(this.OrganizationRules);
-        this.pluginInterface.SavePluginConfig(this.Configuration);
+        this.configStore.Save(this.Configuration, userInitiated);
     }
 
     public void ResetPolicyToDefaults()
@@ -384,6 +390,7 @@ public sealed class Plugin : IAsyncDalamudPlugin
         this.BellInteract.Dispose();
         this.BatchDisposal.Dispose();
         this.RetainerAutoScan.Dispose();
+        this.SaveConfiguration(userInitiated: false);
         this.Market.Dispose();
         this.Inventory.Dispose();
         this.Knowledge.Dispose();

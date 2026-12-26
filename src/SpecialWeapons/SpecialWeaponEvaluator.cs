@@ -23,7 +23,9 @@ public static class SpecialWeaponEvaluator
         bool glamourDresserDataLive,
         DateTime glamourDresserCachedAtUtc,
         int cachedRetainerCount,
-        bool enableLinearProgress)
+        bool enableLinearProgress,
+        bool achievementDataLive = false,
+        DateTime achievementCachedAtUtc = default)
     {
         ArgumentNullException.ThrowIfNull(catalog);
         ArgumentNullException.ThrowIfNull(getLocations);
@@ -68,7 +70,9 @@ public static class SpecialWeaponEvaluator
             seriesProgress: seriesProgressList,
             totalCollectedSlots: grandCollected,
             totalDirectOwnedSlots: grandDirect,
-            totalAvailableSlots: grandAvailable);
+            totalAvailableSlots: grandAvailable,
+            achievementDataLive: achievementDataLive,
+            achievementCachedAtUtc: achievementCachedAtUtc);
     }
 
     private static SpecialWeaponSeriesProgress EvaluateSeries(

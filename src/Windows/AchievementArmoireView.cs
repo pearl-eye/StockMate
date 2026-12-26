@@ -163,9 +163,22 @@ internal sealed partial class AchievementArmoireView
 
     private void DrawSyncStatusBar(AchievementArmoireReport report)
     {
-        // 收藏柜同步状态
-        UiFormat.DrawColoredText(UiFormat.ColorMuted, "库存记录：");
+        // 成就与收藏柜同步状态
+        UiFormat.DrawColoredText(UiFormat.ColorMuted, "数据来源：");
         ImGui.SameLine(0f, UiTheme.Scaled(6f));
+        if (report.AchievementDataLive)
+        {
+            UiFormat.DrawColoredText(UiFormat.ColorSuccess, "成就（实时）");
+        }
+        else if (report.AchievementCachedAtUtc != default)
+        {
+            UiFormat.DrawColoredText(
+                UiFormat.ColorTextSoft,
+                $"成就（上次记录 {FormatShortLocalTime(report.AchievementCachedAtUtc)}）");
+        }
+
+        DrawSeparator();
+
         if (report.CabinetDataLive)
         {
             UiFormat.DrawColoredText(UiFormat.ColorSuccess, "收藏柜（实时）");

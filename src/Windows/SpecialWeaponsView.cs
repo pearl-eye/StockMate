@@ -59,6 +59,10 @@ internal sealed partial class SpecialWeaponsView
     public SpecialWeaponsView(Plugin plugin)
     {
         this.plugin = plugin;
+        this.activeGroup = plugin.Configuration.SpecialWeaponActiveGroup;
+        this.selectedSeriesCode = string.IsNullOrWhiteSpace(plugin.Configuration.SpecialWeaponSelectedSeriesCode)
+            ? "Ultimate"
+            : plugin.Configuration.SpecialWeaponSelectedSeriesCode;
     }
 
     public void Draw()
@@ -128,9 +132,32 @@ internal sealed partial class SpecialWeaponsView
         ImGui.SameLine(0f, UiTheme.Scaled(6f));
 
         // 1. 成就状态
-        if (report.AchievementDataLoaded)
+        if (report.AchievementDataLive)
         {
-            UiFormat.DrawColoredText(UiFormat.ColorSuccess, "成就（已读取）");
+            UiFormat.DrawColoredText(UiFormat.ColorSuccess, "成就（实时）");
+        }
+        else if (report.AchievementDataLoaded && report.AchievementCachedAtUtc != default)
+        {
+            UiFormat.DrawColoredText(UiFormat.ColorTextSoft, $"成就（上次记录 {FormatShortTime(report.AchievementCachedAtUtc)}）");
+            if (service.IsAchievementRequestPending)
+            {
+                ImGui.SameLine(0f, UiTheme.Scaled(6f));
+                UiFormat.DrawColoredText(UiFormat.ColorAccent, "同步中…");
+            }
+            else
+            {
+                ImGui.SameLine(0f, UiTheme.Scaled(6f));
+                ImGui.BeginDisabled(!this.plugin.Inventory.IsLoggedIn);
+                if (ImGui.SmallButton("刷新成就###swReqAch"u8))
+                {
+                    if (!service.RequestAchievementData())
+                    {
+                        this.ShowToast("请稍后重试，或打开游戏内的「角色 → 成就」。");
+                    }
+                }
+
+                ImGui.EndDisabled();
+            }
         }
         else if (service.IsAchievementRequestPending)
         {
@@ -249,6 +276,8 @@ internal sealed partial class SpecialWeaponsView
                 {
                     this.selectedSeriesCode = firstInGroup.Series.Code;
                 }
+
+                this.SaveBrowseSelection();
             }
 
             if (isActive)
@@ -300,6 +329,7 @@ internal sealed partial class SpecialWeaponsView
                 {
                     this.selectedSeriesCode = sp.Series.Code;
                     selected = sp;
+                    this.SaveBrowseSelection();
                 }
 
                 if (isSel)
@@ -458,6 +488,20 @@ internal sealed partial class SpecialWeaponsView
     {
         this.toastMessage = message;
         this.toastUntilUtc = DateTime.UtcNow.AddSeconds(ToastSeconds);
+    }
+
+    private void SaveBrowseSelection()
+    {
+        var config = this.plugin.Configuration;
+        if (config.SpecialWeaponActiveGroup == this.activeGroup
+            && string.Equals(config.SpecialWeaponSelectedSeriesCode, this.selectedSeriesCode, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        config.SpecialWeaponActiveGroup = this.activeGroup;
+        config.SpecialWeaponSelectedSeriesCode = this.selectedSeriesCode;
+        this.plugin.SaveConfiguration();
     }
 
     private static string FormatShortTime(DateTime utc)

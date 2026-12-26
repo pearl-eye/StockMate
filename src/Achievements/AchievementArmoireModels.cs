@@ -164,10 +164,14 @@ public sealed class AchievementArmoireReport
         bool glamourDresserDataLive,
         DateTime glamourDresserCachedAtUtc,
         IReadOnlyList<AchievementRewardStatus> entries,
-        IReadOnlyList<AchievementKindOption> kindOptions)
+        IReadOnlyList<AchievementKindOption> kindOptions,
+        bool achievementDataLive = false,
+        DateTime achievementCachedAtUtc = default)
     {
         this.CatalogReady = catalogReady;
         this.AchievementDataLoaded = achievementDataLoaded;
+        this.AchievementDataLive = achievementDataLive || (achievementDataLoaded && achievementCachedAtUtc == default);
+        this.AchievementCachedAtUtc = achievementCachedAtUtc;
         this.CabinetDataLive = cabinetDataLive;
         this.CabinetCachedAtUtc = cabinetCachedAtUtc;
         this.GlamourDresserDataLive = glamourDresserDataLive;
@@ -257,6 +261,12 @@ public sealed class AchievementArmoireReport
     public bool CatalogReady { get; }
 
     public bool AchievementDataLoaded { get; }
+
+    /// <summary>角色成就数据当前是否处于游戏实时加载状态。</summary>
+    public bool AchievementDataLive { get; }
+
+    /// <summary>角色成就本地持久化快照的同步时间（UTC）；default 表示尚未同步过。</summary>
+    public DateTime AchievementCachedAtUtc { get; }
 
     /// <summary>收藏柜数据当前是否处于游戏实时加载状态。</summary>
     public bool CabinetDataLive { get; }
