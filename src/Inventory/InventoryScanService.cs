@@ -90,6 +90,7 @@ public sealed partial class InventoryScanService : IDisposable
     private DateTime lastRetainerCheckUtc = DateTime.MinValue;
     private DateTime lastWardrobeCheckUtc = DateTime.MinValue;
     private DateTime lastDirtyUtc = DateTime.MinValue;
+    private Task? pendingSaveTask;
 
     public InventoryScanService(
         IGameInventory gameInventory,
@@ -112,6 +113,13 @@ public sealed partial class InventoryScanService : IDisposable
 
         this.SessionStartedAtUtc = DateTime.UtcNow;
         this.cache = store.Load();
+
+        // 热重载或更新插件时角色已在线，立即绑定已有缓存快照，避免首帧出现空状态。
+        if (this.clientState.IsLoggedIn && this.playerState.IsLoaded && this.playerState.ContentId != 0)
+        {
+            var charKey = InventoryKeys.AnonymizeId(this.playerState.ContentId);
+            this.SwitchCharacter(charKey, this.playerState.CharacterName, this.SessionStartedAtUtc);
+        }
 
         this.framework.Update += this.OnFrameworkUpdate;
         this.gameInventory.InventoryChanged += this.OnInventoryChanged;
@@ -387,12 +395,15 @@ public sealed partial class InventoryScanService : IDisposable
 
     public void FlushSaveNow()
     {
+        this.WaitForPendingSave();
         if (this.dirty)
         {
             this.dirty = false;
             this.store.SaveNow(this.cache);
         }
     }
+
+    internal void MarkSnapshotModified(DateTime now) => this.MarkDirty(now);
 
     /// <summary>
     /// 立即重试当前角色背包、陆行鸟包；若雇员窗口打开且仓库页已加载，也一并刷新；
@@ -566,13 +577,33 @@ public sealed partial class InventoryScanService : IDisposable
 
     private void FlushSaveIfDue(DateTime now)
     {
-        if (!this.dirty || (now - this.lastDirtyUtc).TotalSeconds < SaveDebounceSeconds)
+        if (!this.dirty
+            || (now - this.lastDirtyUtc).TotalSeconds < SaveDebounceSeconds
+            || this.pendingSaveTask is { IsCompleted: false })
         {
             return;
         }
 
         this.dirty = false;
-        _ = this.PersistCacheAsync();
+        this.pendingSaveTask = this.PersistCacheAsync();
+    }
+
+    private void WaitForPendingSave()
+    {
+        var task = this.pendingSaveTask;
+        if (task is null || task.IsCompleted)
+        {
+            return;
+        }
+
+        try
+        {
+            task.Wait(TimeSpan.FromSeconds(5));
+        }
+        catch (Exception ex)
+        {
+            this.log.Warning(ex, "[StockMate] 等待库存缓存落盘完成时发生异常。");
+        }
     }
 
     private async Task PersistCacheAsync()

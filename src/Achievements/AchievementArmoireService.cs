@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Dalamud.Plugin.Services;
 using FFXIVClientStructs.FFXIV.Component.Exd;
 using Lumina.Excel;
@@ -431,10 +432,21 @@ public sealed class AchievementArmoireService
 
     private unsafe AchievementArmoireReport Evaluate(CatalogData data, DateTime nowUtc)
     {
-        var achievement = CsAchievement.Instance();
-        var achievementLoaded = this.inventory.IsLoggedIn && achievement != null && achievement->IsLoaded();
+        this.achievementReader.TrySyncLiveToSnapshot(nowUtc, force: false);
+        var achievementLoaded = this.achievementReader.IsLoaded;
+        var hasRewardBitmap = this.achievementReader.TryGetRewardBitmap(out var rewardBitmap, out var achievementLive);
+        var rewardBitmapSpan = hasRewardBitmap
+            ? new ReadOnlySpan<byte>(rewardBitmap, 0, Math.Min(rewardBitmap.Length, RewardBitmapByteLength))
+            : ReadOnlySpan<byte>.Empty;
 
         var uiState = CsUIState.Instance();
+        var snapshot = this.inventory.CurrentSnapshot;
+        var cachedUnlockedSet = snapshot is not null && snapshot.UnlockedActionsScannedAtUtc != default
+            ? new HashSet<uint>(snapshot.UnlockedAchievementItemIds)
+            : null;
+        var liveUnlockedIds = new List<uint>();
+        var observedLiveUnlock = false;
+
         // 复用共享全容器持有定位器（收藏柜单独按 InArmoire 判定，不重复混入 HeldLocations，与历史语义一致）。
         var ownership = this.ownershipReader.Capture(
             nowUtc,
@@ -443,15 +455,12 @@ public sealed class AchievementArmoireService
             includeDresserInLocations: true);
 
         var hasCabinetData = ownership.HasCabinetData;
-        var rewardBitmapSpan = achievementLoaded
-            ? new ReadOnlySpan<byte>((byte*)achievement + RewardBitmapOffset, RewardBitmapByteLength)
-            : ReadOnlySpan<byte>.Empty;
 
         var statuses = new List<AchievementRewardStatus>(data.Entries.Count);
         foreach (var entry in data.Entries)
         {
-            var completed = achievementLoaded && achievement->IsComplete((int)entry.AchievementId);
-            var rawBit = completed && AchievementArmoireEvaluator.ReadRewardBitmapBit(rewardBitmapSpan, entry.RewardIndex);
+            var completed = achievementLoaded && this.achievementReader.IsComplete(entry.AchievementId);
+            var rawBit = completed && hasRewardBitmap && AchievementArmoireEvaluator.ReadRewardBitmapBit(rewardBitmapSpan, entry.RewardIndex);
             var claimed = rawBit;
 
             var inArmoire = entry.CanStoreInArmoire
@@ -459,17 +468,40 @@ public sealed class AchievementArmoireService
                 && ownership.IsInArmoireByCabinetRow(entry.CabinetRowId);
 
             var unlockStatus = ItemUnlockStatus.NotApplicable;
-            if (completed && !entry.CanStoreInArmoire && uiState != null)
+            if (completed && !entry.CanStoreInArmoire)
             {
-                var itemExdPtr = ExdModule.GetItemRowById(entry.ItemId);
-                if (itemExdPtr != null)
+                if (uiState != null)
                 {
-                    unlockStatus = AchievementArmoireEvaluator.MapActionUnlockResult(
-                        uiState->IsItemActionUnlocked(itemExdPtr));
+                    var itemExdPtr = ExdModule.GetItemRowById(entry.ItemId);
+                    if (itemExdPtr != null)
+                    {
+                        unlockStatus = AchievementArmoireEvaluator.MapActionUnlockResult(
+                            uiState->IsItemActionUnlocked(itemExdPtr));
+                        if (unlockStatus == ItemUnlockStatus.Unlocked)
+                        {
+                            liveUnlockedIds.Add(entry.ItemId);
+                            observedLiveUnlock = true;
+                        }
+                        else if (unlockStatus == ItemUnlockStatus.NotUnlocked)
+                        {
+                            observedLiveUnlock = true;
+                        }
+                    }
+                    else
+                    {
+                        unlockStatus = ItemUnlockStatus.Unknown;
+                    }
                 }
                 else
                 {
                     unlockStatus = ItemUnlockStatus.Unknown;
+                }
+
+                if (unlockStatus == ItemUnlockStatus.Unknown
+                    && cachedUnlockedSet is not null
+                    && cachedUnlockedSet.Contains(entry.ItemId))
+                {
+                    unlockStatus = ItemUnlockStatus.Unlocked;
                 }
             }
 
@@ -500,7 +532,21 @@ public sealed class AchievementArmoireService
             });
         }
 
-        if (achievementLoaded && !this.bitmapDiagnosticLogged)
+        if (snapshot is not null && observedLiveUnlock)
+        {
+            liveUnlockedIds.Sort();
+            if (snapshot.UnlockedActionsScannedAtUtc == default
+                || (nowUtc - snapshot.UnlockedActionsScannedAtUtc).TotalSeconds >= 120.0d
+                || !snapshot.UnlockedAchievementItemIds.SequenceEqual(liveUnlockedIds))
+            {
+                snapshot.UnlockedAchievementItemIds = liveUnlockedIds;
+                snapshot.UnlockedActionsScannedAtUtc = nowUtc;
+                snapshot.UpdatedAtUtc = nowUtc;
+                this.inventory.MarkSnapshotModified(nowUtc);
+            }
+        }
+
+        if (achievementLive && !this.bitmapDiagnosticLogged)
         {
             var diag = AchievementArmoireEvaluator.BuildBitmapDiagnostic(statuses);
             if (diag.TotalSamples > 0)
@@ -524,7 +570,9 @@ public sealed class AchievementArmoireService
             glamourDresserDataLive: ownership.GlamourDresserDataLive,
             glamourDresserCachedAtUtc: ownership.GlamourDresserCachedAtUtc,
             entries: statuses,
-            kindOptions: data.KindOptions);
+            kindOptions: data.KindOptions,
+            achievementDataLive: achievementLive,
+            achievementCachedAtUtc: this.achievementReader.CachedAtUtc);
     }
 
     private sealed record RepurchaseOffer(string ShopName, uint Price, bool IsAchievementRepurchaseShop);

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Dalamud.Game.Inventory;
 using Dalamud.Plugin.Services;
 using FFXIVClientStructs.FFXIV.Client.Game;
@@ -195,7 +196,8 @@ public sealed class CharacterItemOwnershipReader
 
         if (this.inventory.IsLoggedIn)
         {
-            // 1) 实时已装备 + 兵装库
+            // 1) 实时已装备 + 兵装库（同步更新持久化缓存；若容器瞬时未就绪则回退缓存）
+            var allLiveArmoryIds = new HashSet<uint>();
             foreach (var (type, label) in LiveHeldContainers)
             {
                 var items = this.gameInventory.GetInventoryItems(type);
@@ -207,10 +209,45 @@ public sealed class CharacterItemOwnershipReader
                     }
 
                     var itemId = item.BaseItemId;
-                    if (itemId != 0 && (filterItemIds is null || filterItemIds.Contains(itemId)))
+                    if (itemId == 0)
+                    {
+                        continue;
+                    }
+
+                    allLiveArmoryIds.Add(itemId);
+                    if (filterItemIds is null || filterItemIds.Contains(itemId))
                     {
                         AddLocation(locations, itemId, label);
                         AddQuantity(quantities, itemId, item.Quantity);
+                    }
+                }
+            }
+
+            if (snapshot is not null)
+            {
+                if (allLiveArmoryIds.Count > 0)
+                {
+                    var sortedArmory = allLiveArmoryIds.ToList();
+                    sortedArmory.Sort();
+                    if (snapshot.ArmoryScannedAtUtc == default
+                        || (nowUtc - snapshot.ArmoryScannedAtUtc).TotalSeconds >= 120.0d
+                        || !snapshot.ArmoryAndEquippedItemIds.SequenceEqual(sortedArmory))
+                    {
+                        snapshot.ArmoryAndEquippedItemIds = sortedArmory;
+                        snapshot.ArmoryScannedAtUtc = nowUtc;
+                        snapshot.UpdatedAtUtc = nowUtc;
+                        this.inventory.MarkSnapshotModified(nowUtc);
+                    }
+                }
+                else if (snapshot.ArmoryScannedAtUtc != default && snapshot.ArmoryAndEquippedItemIds.Count > 0)
+                {
+                    foreach (var cachedId in snapshot.ArmoryAndEquippedItemIds)
+                    {
+                        if (cachedId != 0 && (filterItemIds is null || filterItemIds.Contains(cachedId)))
+                        {
+                            AddLocation(locations, cachedId, "兵装库(缓存)");
+                            AddQuantity(quantities, cachedId, 1);
+                        }
                     }
                 }
             }

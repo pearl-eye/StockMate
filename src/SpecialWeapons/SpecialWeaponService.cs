@@ -35,6 +35,7 @@ public sealed class SpecialWeaponService
     private DateTime lastEvaluationUtc = DateTime.MinValue;
     private long lastSnapshotRevision = -1;
     private bool lastAchievementLoaded;
+    private bool lastAchievementLive;
     private bool lastLinearProgress = true;
     private SpecialWeaponReport cachedReport = SpecialWeaponReport.Empty;
     private CharacterItemOwnershipSnapshot? lastOwnershipSnapshot;
@@ -107,12 +108,15 @@ public sealed class SpecialWeaponService
         }
 
         var now = DateTime.UtcNow;
+        this.achievementReader.TrySyncLiveToSnapshot(now, force: false);
         var snapRev = this.inventory.SnapshotRevision;
         var achLoaded = this.achievementReader.IsLoaded;
+        var achLive = this.achievementReader.IsLiveLoaded;
 
         if (this.cachedReport.CatalogReady
             && snapRev == this.lastSnapshotRevision
             && achLoaded == this.lastAchievementLoaded
+            && achLive == this.lastAchievementLive
             && enableLinearProgress == this.lastLinearProgress
             && (now - this.lastEvaluationUtc).TotalSeconds < EvaluationIntervalSeconds)
         {
@@ -139,11 +143,14 @@ public sealed class SpecialWeaponService
             ownership.GlamourDresserDataLive,
             ownership.GlamourDresserCachedAtUtc,
             ownership.CachedRetainerCount,
-            enableLinearProgress);
+            enableLinearProgress,
+            achievementDataLive: achLive,
+            achievementCachedAtUtc: this.achievementReader.CachedAtUtc);
 
         this.lastEvaluationUtc = now;
         this.lastSnapshotRevision = this.inventory.SnapshotRevision;
         this.lastAchievementLoaded = achLoaded;
+        this.lastAchievementLive = achLive;
         this.lastLinearProgress = enableLinearProgress;
         return this.cachedReport;
     }
