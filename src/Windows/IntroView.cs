@@ -59,7 +59,7 @@ internal sealed class IntroView
         ImGui.Dummy(new Vector2(0f, UiTheme.Scaled(4f)));
 
         // 3. 居中作者
-        DrawCenteredText(baseCursorX + cardOffsetX, cardWidth, UiFormat.ColorMuted, "作者：pearleye");
+        DrawCenteredText(baseCursorX + cardOffsetX, cardWidth, UiFormat.ColorMuted, "作者：pearl-eye");
 
         ImGui.Dummy(new Vector2(0f, UiTheme.Scaled(10f)));
 

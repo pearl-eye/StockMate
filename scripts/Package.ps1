@@ -32,6 +32,7 @@ foreach ($field in @('WorkingPluginId', 'InstalledFromUrl', 'Disabled', 'Testing
     }
 }
 
+if ($manifest['RepoUrl']) { throw 'The plugin manifest must not advertise a homepage.' }
 $version = [string]$manifest['AssemblyVersion']
 if ($version -notmatch '^\d+\.\d+\.\d+\.\d+$') {
     throw "Expected four-part AssemblyVersion, got: $version"
@@ -187,7 +188,6 @@ foreach ($key in $manifest.Keys) {
     $repoEntry[$key] = $manifest[$key]
 }
 
-$repoEntry['RepoUrl'] = "https://github.com/$Repository"
 $repoEntry['IconUrl'] = "https://raw.githubusercontent.com/$Repository/main/images/icon.png"
 $download = "https://github.com/$Repository/releases/download/$ReleaseTag/latest.zip"
 $repoEntry['DownloadLinkInstall'] = $download
