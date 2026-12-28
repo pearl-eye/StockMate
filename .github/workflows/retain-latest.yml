@@ -1,0 +1,99 @@
+name: Retain latest StockMate release
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/retain-latest.yml
+  release:
+    types: [published]
+  workflow_call:
+  workflow_dispatch:
+  schedule:
+    - cron: '47 * * * *'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: stockmate-retain-latest
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    if: github.repository == 'pearl-eye/StockMate'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify subscription and recorded download history before pruning
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          repo_key="${repo,,}"
+          api="repos/$repo/releases"
+          pattern='^v[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$'
+          latest="$(gh api "$api/latest")"
+          latest_id="$(jq -er '.id' <<<"$latest")"
+          tag="$(jq -er '.tag_name' <<<"$latest")"
+          if [[ ! "$tag" =~ $pattern ]] || ! jq -e '.draft == false and .prerelease == false' <<<"$latest" >/dev/null; then
+            echo 'Expected a stable StockMate release; keeping existing releases.'
+            exit 1
+          fi
+          latest_zip="$(jq -er '[.assets[] | select(.name == "latest.zip" and .size > 0 and .state == "uploaded")] | if length == 1 then .[0].id else error("Expected one uploaded latest.zip") end' <<<"$latest")"
+          older="$(gh api --paginate --slurp "$api?per_page=100" | jq -c --argjson latest "$latest" --arg pattern "$pattern" '
+            [.[][] | select(.draft == false and .prerelease == false and (.tag_name | test($pattern)) and .id != $latest.id and .published_at < $latest.published_at)]')"
+          if jq -e 'length == 0' <<<"$older" >/dev/null; then
+            echo 'No older stable releases.'
+            exit 0
+          fi
+          base='https://raw.githubusercontent.com/pearl-eye/Dalamud-Plugins-CN/main'
+          expected="https://github.com/$repo/releases/download/$tag/latest.zip"
+          if ! index="$(curl -fsSL --retry 2 --max-time 25 "$base/repo.json")" ||
+             ! jq -e --arg version "${tag#v}" --arg url "$expected" '
+               [.[] | select(.InternalName == "StockMate")] |
+               length == 1 and .[0].AssemblyVersion == $version and
+               .[0].DownloadLinkInstall == $url and .[0].DownloadLinkUpdate == $url and .[0].DownloadLinkTesting == $url
+             ' <<<"$index" >/dev/null; then
+            echo '::warning::Subscription has not published the new release; retaining old releases until the next cleanup.'
+            exit 0
+          fi
+          while IFS= read -r previous; do
+            id="$(jq -er '.id' <<<"$previous")"
+            current="$(gh api "$api/latest")"
+            if ! jq -e --argjson id "$latest_id" --arg tag "$tag" --argjson zip "$latest_zip" '
+              .id == $id and .tag_name == $tag and any(.assets[]; .id == $zip and .name == "latest.zip" and .size > 0)
+            ' <<<"$current" >/dev/null; then
+              echo 'Latest release changed; stopping cleanup.'
+              exit 1
+            fi
+            # Fetch the persistent archive before the candidate, minimizing time between
+            # checking the live download counter and removing the asset.
+            if ! history="$(curl -fsSL --retry 2 --max-time 25 "$base/download-history.json")"; then
+              echo '::warning::Download history unavailable; retaining old releases.'
+              exit 0
+            fi
+            candidate="$(gh api "$api/$id")"
+            if ! jq -e --argjson old "$previous" '
+                .id == $old.id and .tag_name == $old.tag_name and .published_at == $old.published_at and
+                .draft == false and .prerelease == false and any(.assets[]; .name == "latest.zip")
+              ' <<<"$candidate" >/dev/null; then
+              echo "Release $id changed or has no ZIP; leaving it intact."
+              continue
+            fi
+            if ! jq -e --arg repo "$repo_key" --argjson candidate "$candidate" '
+                . as $history | .schemaVersion == 1 and
+                all($candidate.assets[] | select(.name == "latest.zip"); . as $asset |
+                  ($history.assets[$repo][($asset.id|tostring)].name == $asset.name) and
+                  ($asset.download_count | type == "number" and . >= 0) and
+                  ($history.assets[$repo][($asset.id|tostring)].download_count | type == "number" and . >= 0) and
+                  ($history.assets[$repo][($asset.id|tostring)].download_count >= $asset.download_count))
+              ' <<<"$history" >/dev/null; then
+              echo "::warning::Download history is not caught up for release $id; retaining it until the next cleanup."
+              continue
+            fi
+            echo "Deleting release $id after confirming the new subscription and its archived ZIP downloads."
+            gh api --method DELETE "$api/$id" --silent </dev/null
+          done < <(jq -c '.[]' <<<"$older")

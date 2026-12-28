@@ -137,31 +137,16 @@ jobs:
               --latest
           fi
 
-      - name: Prune older GitHub Releases
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.ref_name }}
-          REPOSITORY: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          # Confirm the newly published release has a non-empty latest.zip before pruning older releases.
-          has_zip="$(gh release view "$RELEASE_TAG" --repo "$REPOSITORY" --json assets --jq 'any(.assets[]; .name == "latest.zip" and .size > 0)')"
-          if [ "$has_zip" != "true" ]; then
-            echo "Release $RELEASE_TAG is missing a non-empty latest.zip; skipping prune." >&2
-            exit 1
-          fi
-          old_releases="$(gh api --paginate "repos/$REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft == false) | "\(.id)\t\(.tag_name)"')"
-          while IFS=$'\t' read -r rel_id rel_tag; do
-            if [[ "$rel_id" =~ ^[0-9]+$ ]] && [ "$rel_tag" != "$RELEASE_TAG" ]; then
-              echo "Deleting older release $rel_tag (id=$rel_id)"
-              gh api -X DELETE "repos/$REPOSITORY/releases/$rel_id" </dev/null
-            fi
-          done <<< "$old_releases"
-
   release-download-badge:
     needs: release
     if: needs.release.result == 'success'
     permissions:
       contents: write
     uses: ./.github/workflows/release-download-badge.yml
+
+  release-retention:
+    needs: release
+    if: needs.release.result == 'success'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/retain-latest.yml
