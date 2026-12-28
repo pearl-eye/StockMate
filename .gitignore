@@ -6,6 +6,7 @@ bin/
 obj/
 artifacts/
 icons/
+AGENTS.md
 git规范.md
 插件设计.txt
 *.pdb
