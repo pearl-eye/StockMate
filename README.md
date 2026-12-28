@@ -24,14 +24,6 @@
 2. 打开 **Dalamud 插件安装器**，搜索并安装 `StockMate`。
 3. 输入 `/stockmate` 打开主窗口。
 
-## 常用指令
-
-| 指令 | 说明 |
-| --- | --- |
-| `/stockmate` | 打开或关闭主窗口 |
-| `/stockmate status` | 在聊天栏查看当前规则策略 |
-| `/stockmate reset` | 恢复并保存默认规则策略 |
-
 ## 核心功能
 
 | 功能模块 | 说明 |
@@ -55,5 +47,5 @@
 ---
 
 <div align="center">
-  <sub>Final Fantasy XIV © SQUARE ENIX CO., LTD. / 盛趣游戏。<br />本项目仅为社区维护的第三方工具，由 <a href="https://github.com/pearl-eye">pearl-eye</a> 维护</sub>
+  <sub>Final Fantasy XIV © SQUARE ENIX CO.LTD. / 盛趣游戏。<br />本项目仅为社区维护的第三方工具，由 <a href="https://github.com/pearl-eye">pearl-eye</a> 维护</sub>
 </div>
