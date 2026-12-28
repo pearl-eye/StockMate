@@ -43,6 +43,8 @@ public sealed class Configuration : IPluginConfiguration
 {
     public UiThemeMode ThemeMode { get; set; } = UiThemeMode.AutoGameTheme;
 
+    public UiFontSettings UiFont { get; set; } = new();
+
     public UiRenderEngine UiEngine { get; set; } = UiRenderEngine.NativeAddonToolkit;
 
     public NativeWindowStylePreset NativeWindowStyle { get; set; } = NativeWindowStylePreset.Standard;
@@ -110,6 +112,7 @@ public sealed class Configuration : IPluginConfiguration
         this.Market ??= new();
         this.Market.Normalize();
         this.BellQuickBar = (this.BellQuickBar ?? new BellQuickBarSettings()).Normalize();
+        this.UiFont = (this.UiFont ?? new UiFontSettings()).Normalize();
         if (!Enum.IsDefined(this.ThemeMode))
         {
             this.ThemeMode = UiThemeMode.AutoGameTheme;
