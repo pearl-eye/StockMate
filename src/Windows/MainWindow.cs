@@ -77,10 +77,10 @@ public sealed class MainWindow : Window
     {
         this.SizeConstraints = new WindowSizeConstraints
         {
-            MinimumSize = new Vector2(820f, 540f) * UiTheme.Scale,
+            MinimumSize = new Vector2(820f, 540f) * UiTheme.GlobalScale,
             MaximumSize = new Vector2(float.MaxValue, float.MaxValue),
         };
-        this.activeThemeScope = UiTheme.Push(this.plugin.Configuration.ThemeMode);
+        this.activeThemeScope = UiTheme.Push(this.plugin.Configuration.ThemeMode, this.plugin.UiFont);
     }
 
     public override void PostDraw()

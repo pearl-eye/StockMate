@@ -43,7 +43,7 @@ internal sealed class RecipeNoteOverlay(
         if (!controller.TrySyncSelectedRecipe(now, out var data))
             return;
 
-        using var theme = UiTheme.Push(config.ThemeMode);
+        using var theme = UiTheme.Push(config.ThemeMode, plugin.UiFont);
         var view = gameGui.GetAddonByName("RecipeNote");
         if (view.IsNull)
             return;

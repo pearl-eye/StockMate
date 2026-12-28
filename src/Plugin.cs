@@ -212,6 +212,7 @@ public sealed class Plugin : IAsyncDalamudPlugin
             dataManager,
             pluginInterface);
 
+        this.UiFont = new UiFontService(this.Configuration, pluginInterface.UiBuilder, log);
         this.BellQuickBar = new BellQuickBarController(this.Configuration, gameGui, this.SaveConfiguration);
         this.uiHost = new StockMateUiHost(
             () => this.Configuration.UiEngine,
@@ -310,6 +311,8 @@ public sealed class Plugin : IAsyncDalamudPlugin
 
     internal IStockMateUiHost UiHost => this.uiHost;
 
+    internal UiFontService UiFont { get; }
+
     internal BellQuickBarController BellQuickBar { get; }
 
     public bool IsAnyAutomationRunning => this.IsAnyOtherAutomationRunning();
@@ -385,6 +388,7 @@ public sealed class Plugin : IAsyncDalamudPlugin
         this.ipcProvider.Dispose();
         this.IpcWithdraw.Dispose();
         this.bagContextMenu.Dispose();
+        this.UiFont.Dispose();
 
         await this.uiHost.DisposeAsync().ConfigureAwait(false);
 
@@ -405,6 +409,7 @@ public sealed class Plugin : IAsyncDalamudPlugin
 
     private void DrawUi()
     {
+        this.UiFont.UpdateFrame();
         this.BellQuickBar.UpdateFrame();
         this.uiHost.DrawImGuiFrame();
     }

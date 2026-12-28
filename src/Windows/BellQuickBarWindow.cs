@@ -94,7 +94,7 @@ internal sealed class BellQuickBarWindow(Plugin plugin, IGameGui gameGui, Action
             return;
         }
 
-        using var scope = UiTheme.Push(plugin.Configuration.ThemeMode);
+        using var scope = UiTheme.Push(plugin.Configuration.ThemeMode, plugin.UiFont);
         var screen = ImGui.GetIO().DisplaySize;
         var origin = ImGui.GetMainViewport().Pos;
         var style = ImGui.GetStyle();

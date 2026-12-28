@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using StockMate.Automation;
@@ -11,6 +12,7 @@ internal sealed partial class SettingsView
     private static readonly UiThemeMode[] Themes = Enum.GetValues<UiThemeMode>();
     private static readonly RecipeNoteDockMode[] DockModes = Enum.GetValues<RecipeNoteDockMode>();
     private readonly Plugin plugin;
+    private string? fontPathDraft;
 
     public SettingsView(Plugin plugin)
     {
@@ -75,6 +77,9 @@ internal sealed partial class SettingsView
         DrawSwatch("强调色", palette.Accent);
         ImGui.SameLine();
         DrawSwatch("收益", palette.Gain);
+
+        ImGui.Spacing();
+        changed |= this.DrawUiFontSettings(config);
 
         ImGui.Spacing();
         UiFormat.DrawSectionHeader("游戏交互");
@@ -152,6 +157,136 @@ internal sealed partial class SettingsView
                 changed = true;
             }
         }
+    }
+
+    private bool DrawUiFontSettings(Configuration config)
+    {
+        UiFormat.DrawSectionHeader("界面字体");
+        var fontService = this.plugin.UiFont;
+        var settings = config.UiFont;
+        var presets = fontService.GetPresets();
+        var shouldSave = false;
+
+        var currentLabel = string.IsNullOrEmpty(settings.FontPath)
+            ? "跟随 Dalamud 默认"
+            : presets.FirstOrDefault(p => string.Equals(p.FilePath, settings.FontPath, StringComparison.OrdinalIgnoreCase)).DisplayName
+                ?? $"自定义（{System.IO.Path.GetFileName(settings.FontPath)}）";
+
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextUnformatted("界面字体：");
+        ImGui.SameLine(0f, UiTheme.Scaled(4f));
+        ImGui.SetNextItemWidth(UiTheme.Scaled(220f));
+        if (ImGui.BeginCombo("##StockMateUiFontPreset"u8, currentLabel))
+        {
+            if (ImGui.Selectable("跟随 Dalamud 默认"u8, string.IsNullOrEmpty(settings.FontPath)))
+            {
+                settings = (settings with { FontPath = string.Empty }).Normalize();
+                this.fontPathDraft = settings.FontPath;
+                shouldSave = true;
+            }
+
+            if (presets.Count > 0)
+            {
+                ImGui.Separator();
+                for (var i = 0; i < presets.Count; i++)
+                {
+                    var preset = presets[i];
+                    var selected = string.Equals(settings.FontPath, preset.FilePath, StringComparison.OrdinalIgnoreCase);
+                    if (ImGui.Selectable($"{preset.DisplayName}###fontPreset_{i}", selected))
+                    {
+                        settings = (settings with { FontPath = preset.FilePath }).Normalize();
+                        this.fontPathDraft = settings.FontPath;
+                        shouldSave = true;
+                    }
+                }
+            }
+
+            ImGui.EndCombo();
+        }
+
+        ImGui.SameLine(0f, UiTheme.Scaled(8f));
+        if (ImGui.Button("重新扫描字体###StockMateScanFonts"u8))
+        {
+            fontService.RefreshPresets();
+        }
+
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextUnformatted("字体路径：");
+        ImGui.SameLine(0f, UiTheme.Scaled(4f));
+        ImGui.SetNextItemWidth(UiTheme.Scaled(320f));
+        var draft = this.fontPathDraft ?? settings.FontPath;
+        var enterPressed = ImGui.InputTextWithHint(
+            "##StockMateUiFontPath"u8,
+            "留空使用默认，或粘贴本地 .ttf / .otf / .ttc 路径后回车"u8,
+            ref draft,
+            512,
+            ImGuiInputTextFlags.EnterReturnsTrue);
+        var pathCommitted = enterPressed || ImGui.IsItemDeactivatedAfterEdit();
+        if (ImGui.IsItemActive())
+        {
+            this.fontPathDraft = draft;
+        }
+        else if (pathCommitted)
+        {
+            var next = (settings with { FontPath = draft }).Normalize();
+            if (next != settings)
+            {
+                settings = next;
+                shouldSave = true;
+            }
+
+            this.fontPathDraft = settings.FontPath;
+        }
+        else
+        {
+            this.fontPathDraft = settings.FontPath;
+        }
+
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextUnformatted("字体大小：");
+        ImGui.SameLine(0f, UiTheme.Scaled(4f));
+        ImGui.SetNextItemWidth(UiTheme.Scaled(220f));
+        var percent = settings.ScalePercent;
+        if (ImGui.SliderInt("##StockMateUiFontScale"u8, ref percent, UiFontSettings.MinScalePercent, UiFontSettings.MaxScalePercent, "%d%%"u8))
+        {
+            settings = (settings with { ScalePercent = percent }).Normalize();
+        }
+
+        if (ImGui.IsItemDeactivatedAfterEdit())
+        {
+            shouldSave = true;
+        }
+
+        ImGui.SameLine(0f, UiTheme.Scaled(8f));
+        ImGui.BeginDisabled(settings.IsDefault);
+        if (ImGui.Button("恢复默认###StockMateResetFont"u8))
+        {
+            settings = settings.Reset();
+            this.fontPathDraft = settings.FontPath;
+            shouldSave = true;
+        }
+
+        ImGui.EndDisabled();
+
+        if (fontService.IsBuilding)
+        {
+            ImGui.SameLine(0f, UiTheme.Scaled(10f));
+            UiFormat.DrawColoredText(UiFormat.ColorAccent, "正在更新字体…");
+        }
+
+        if (!string.IsNullOrEmpty(fontService.StatusMessage))
+        {
+            UiFormat.DrawColoredTextWrapped(
+                fontService.HasWarning ? UiFormat.ColorWarning : UiFormat.ColorMuted,
+                fontService.StatusMessage);
+        }
+
+        UiFormat.DrawColoredTextWrapped(
+            UiFormat.ColorMuted,
+            "自定义字体与大小百分比作用于主窗口、弹窗及经典界面，游戏原生界面继续跟随游戏系统字体与缩放。");
+
+        config.UiFont = settings;
+        return shouldSave;
     }
 
     private static bool DrawBellQuickBarSettings(Configuration config)

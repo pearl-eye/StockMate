@@ -19,9 +19,15 @@ internal readonly record struct UiBezelPalette(
     uint CardTopLeft, uint CardTopRight, uint CardBottomLeft, uint CardBottomRight,
     bool IsLight);
 
-internal readonly struct UiThemeScope(int colors, int vars, UiPalette previous, int previousThemeIndex) : IDisposable
+internal readonly struct UiThemeScope(
+    int colors,
+    int vars,
+    UiPalette previous,
+    int previousThemeIndex,
+    float previousUserScale,
+    IDisposable? fontScope) : IDisposable
 {
-    public void Dispose() => UiTheme.Restore(colors, vars, previous, previousThemeIndex);
+    public void Dispose() => UiTheme.Restore(colors, vars, previous, previousThemeIndex, previousUserScale, fontScope);
 }
 
 internal static unsafe class UiTheme
@@ -46,7 +52,11 @@ internal static unsafe class UiTheme
         new(0x5B7E96, 0x243B4D, 0x183245, 0x0D1E2B, 0x07121A, 0x040B11, 0x685736, 0xB89F65, 0xF5E7BA, 0x152B3D, 0x1A364C, 0x1E3D54, 0x162E40, 0x152C3D, 0x0D1E2B, false),
     ];
 
-    public static float Scale => MathF.Max(0.75f, ImGuiHelpers.GlobalScale);
+    private static float activeUserScale = 1f;
+
+    public static float GlobalScale => MathF.Max(0.75f, ImGuiHelpers.GlobalScale);
+
+    public static float Scale => GlobalScale * activeUserScale;
 
     public static float Scaled(float px) => px * Scale;
 
@@ -96,10 +106,15 @@ internal static unsafe class UiTheme
         return index is >= 0 and <= 3 ? index : detectedGameTheme;
     }
 
-    public static UiThemeScope Push(UiThemeMode mode)
+    public static UiThemeScope Push(UiThemeMode mode, StockMate.Ui.UiFontService? fontService = null)
     {
         var previous = Current;
         var previousThemeIndex = ActiveThemeIndex;
+        var previousUserScale = activeUserScale;
+        var userScale = fontService is null
+            ? 1f
+            : Math.Clamp(fontService.EffectiveScalePercent, StockMate.Presentation.UiFontSettings.MinScalePercent, StockMate.Presentation.UiFontSettings.MaxScalePercent) / 100f;
+        activeUserScale = userScale;
         var resolvedIndex = ResolveThemeIndex(mode, out var detected);
         ActiveThemeIndex = resolvedIndex;
         var p = Current = Palettes[resolvedIndex];
@@ -177,17 +192,42 @@ internal static unsafe class UiTheme
         Padding(ImGuiStyleVar.WindowPadding, 14, 12);
         Padding(ImGuiStyleVar.ItemSpacing, 7, 6);
         Padding(ImGuiStyleVar.FramePadding, 9, 6);
-        return new UiThemeScope(colors, vars, previous, previousThemeIndex);
+        IDisposable? fontScope = null;
+        try
+        {
+            fontScope = fontService?.PushFont();
+        }
+        catch
+        {
+            Restore(colors, vars, previous, previousThemeIndex, previousUserScale, null);
+            throw;
+        }
+
+        return new UiThemeScope(colors, vars, previous, previousThemeIndex, previousUserScale, fontScope);
     }
 
-    internal static void Restore(int colors, int vars, UiPalette previous, int previousThemeIndex)
+    internal static void Restore(
+        int colors,
+        int vars,
+        UiPalette previous,
+        int previousThemeIndex,
+        float previousUserScale,
+        IDisposable? fontScope)
     {
-        if (vars > 0)
+        try
         {
-            ImGui.PopStyleVar(vars);
-            ImGui.PopStyleColor(colors);
-            Current = previous;
-            ActiveThemeIndex = previousThemeIndex;
+            fontScope?.Dispose();
+        }
+        finally
+        {
+            if (vars > 0)
+            {
+                ImGui.PopStyleVar(vars);
+                ImGui.PopStyleColor(colors);
+                Current = previous;
+                ActiveThemeIndex = previousThemeIndex;
+                activeUserScale = previousUserScale;
+            }
         }
     }
 }
