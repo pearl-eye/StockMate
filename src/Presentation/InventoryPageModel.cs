@@ -706,8 +706,10 @@ internal sealed partial class InventoryPageModel
     public void ResetAllFilters()
     {
         this.searchText = string.Empty;
-        this.ResetRowFilters();
         this.onlyCraftingMaterials = true;
+        this.sortField = InventorySortField.RetainerOrPageOrder;
+        this.sortDescending = false;
+        this.ResetRowFilters();
     }
 
     public void SelectSortField(InventorySortField field)

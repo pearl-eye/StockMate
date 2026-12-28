@@ -225,6 +225,12 @@ public sealed class InventoryUiTests
         Assert.True(sync.TryConsumeTableDirty(specsDirty: true, specsCount: 1, columnUserId: 4u, isDescending: true, out var nextField, out var nextDesc));
         Assert.Equal(3, nextField);
         Assert.True(nextDesc);
+
+        // 重置筛选将模型恢复默认排序 (0, false) 时，表头同步回到默认第 4 列并吸收同步脏标记
+        Assert.True(sync.TryConsumeModelChange(fieldCode: 0, descending: false, showPriceColumn: true, out var defaultCol, out var clearDefault));
+        Assert.Equal(4, defaultCol);
+        Assert.False(clearDefault);
+        Assert.False(sync.TryConsumeTableDirty(specsDirty: true, specsCount: 1, columnUserId: 1u, isDescending: false, out _, out _));
     }
 
     [Theory]
