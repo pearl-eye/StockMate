@@ -90,17 +90,17 @@ internal sealed class IntroView
         var drawSize = new Vector2(IconSize, IconSize);
         var max = pos + drawSize;
 
-        // 图标背后的柔和底座阴影与极淡暖金描边
+        // 图标背后的柔和底座阴影与极淡暖金描边（贴合徽章圆角弧度）
         drawList.AddRectFilled(
             pos + new Vector2(0f, UiTheme.Scaled(5f)),
             max + new Vector2(0f, UiTheme.Scaled(7f)),
             UiTheme.RgbU32(0, 0.42f),
-            UiTheme.Scaled(15f));
+            UiTheme.Scaled(23f));
         drawList.AddRect(
             pos - new Vector2(UiTheme.Scaled(2f), UiTheme.Scaled(2f)),
             max + new Vector2(UiTheme.Scaled(2f), UiTheme.Scaled(2f)),
             UiTheme.RgbU32(UiTheme.Current.Accent, 0.22f),
-            UiTheme.Scaled(15f),
+            UiTheme.Scaled(24f),
             ImDrawFlags.None,
             UiTheme.Scaled(1.2f));
 

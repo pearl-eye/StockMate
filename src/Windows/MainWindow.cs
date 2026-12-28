@@ -15,7 +15,8 @@ public sealed class MainWindow : Window
 {
     private const string WindowId = "StockMate###StockMateMainWindow";
     private const string IconResourceName = "StockMate.icon.png";
-    private static float SidebarWidth => UiTheme.Scaled(174f);
+    private static float SidebarWidth => UiTheme.Scaled(196f);
+    private readonly string brandVersionText = SidebarUiHelpers.FormatBrandVersion(typeof(Plugin).Assembly.GetName().Version);
     private UiThemeScope activeThemeScope;
     private readonly SettingsView settingsView;
 
@@ -145,223 +146,331 @@ public sealed class MainWindow : Window
         if (ImGui.BeginChild("StockMateSidebar"u8, new Vector2(SidebarWidth, 0f), true, ImGuiWindowFlags.None))
         {
             this.DrawSidebarBrand();
-            ImGui.Spacing();
+            ImGui.Dummy(new Vector2(0f, UiTheme.Scaled(3f)));
             ImGui.Separator();
-            ImGui.Spacing();
-
-            this.DrawNavButton(NavPage.Intro, "介绍", 0);
-
-            ImGui.Dummy(new Vector2(0f, UiTheme.Scaled(6f)));
-            UiFormat.DrawColoredText(UiFormat.ColorMuted, "查看库存");
-            ImGui.Dummy(new Vector2(0f, UiTheme.Scaled(2f)));
-            this.DrawNavButton(NavPage.RetainerInventory, "雇员库存", this.retainerView.SelectedCount);
-            this.DrawNavButton(NavPage.PlayerBag, "背包", this.playerBagView.SelectedCount);
-            this.DrawNavButton(NavPage.SaddleBag, "陆行鸟鞍囊", this.saddleBagView.SelectedCount);
-            this.DrawNavButton(NavPage.PremiumSaddleBag, "高级陆行鸟鞍囊", this.premiumSaddleBagView.SelectedCount);
-
-            ImGui.Dummy(new Vector2(0f, UiTheme.Scaled(6f)));
-            UiFormat.DrawColoredText(UiFormat.ColorMuted, "整理工具");
-            ImGui.Dummy(new Vector2(0f, UiTheme.Scaled(2f)));
-            this.DrawNavButton(NavPage.Features, "功能", 0);
-            this.DrawNavButton(NavPage.Whitelist, "白名单", this.plugin.ManualOverrides.Count);
-            this.DrawNavButton(NavPage.Organization, "分仓整理", 0);
-            this.DrawNavButton(
-                NavPage.AchievementArmoire,
-                "成就收藏柜",
-                this.plugin.AchievementArmoire.GetReport().ActionableCount);
-            this.DrawNavButton(NavPage.SpecialWeapons, "特殊武器", 0);
-            this.DrawNavButton(NavPage.Settings, "设置", 0);
-            this.DrawNavButton(NavPage.Commands, "指令", 0);
-
-            // 底部简要角色与任务状态（按实际渲染高度贴底，避免内容未溢出时出现多余滚动条）
-            var autoScan = this.plugin.RetainerAutoScan;
-            var disposal = this.plugin.BatchDisposal;
-            var stackMerge = this.plugin.StackMerge;
-            var restock = this.plugin.RecipeRestock;
-            var orgExec = this.plugin.RetainerOrganization;
-            var swapExec = this.plugin.RetainerSwap;
+            ImGui.Dummy(new Vector2(0f, UiTheme.Scaled(3f)));
 
             var style = ImGui.GetStyle();
-            var navBottomY = ImGui.GetCursorPosY();
-            var safeBottomY = ImGui.GetWindowContentRegionMax().Y - style.ChildBorderSize - 2f;
-            var estimatedFooterHeight = this.sidebarFooterHeight > 0f
-                ? this.sidebarFooterHeight
-                : MathF.Ceiling((ImGui.GetTextLineHeightWithSpacing() * 3f) + ImGui.GetFrameHeight() + UiTheme.Scaled(12f));
-            var targetFooterTopY = MathF.Floor(safeBottomY - estimatedFooterHeight);
-            if (targetFooterTopY > navBottomY)
-            {
-                ImGui.SetCursorPosY(targetFooterTopY);
-            }
+            ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new Vector2(style.ItemSpacing.X, UiTheme.Scaled(2f)));
 
-            var footerStartY = ImGui.GetCursorPosY();
-            ImGui.Separator();
-            var snapshot = this.plugin.Inventory.CurrentSnapshot;
-            if (snapshot is not null)
-            {
-                ImGui.TextUnformatted($"角色：{snapshot.CharacterName}");
-            }
-            else
-            {
-                UiFormat.DrawColoredText(UiFormat.ColorMuted, "角色：未登录");
-            }
+            DrawNavGroupHeader("查看库存", firstGroup: true);
+            this.DrawNavButton(NavPage.RetainerInventory, "雇员库存");
+            this.DrawNavButton(NavPage.PlayerBag, "背包");
+            this.DrawNavButton(NavPage.SaddleBag, "陆行鸟鞍囊");
+            this.DrawNavButton(NavPage.PremiumSaddleBag, "高级陆行鸟鞍囊");
 
-            if (!string.IsNullOrEmpty(this.plugin.Inventory.ActiveRetainerName))
-            {
-                UiFormat.DrawColoredText(UiFormat.ColorSuccess, $"雇员：{this.plugin.Inventory.ActiveRetainerName}");
-            }
-            else
-            {
-                UiFormat.DrawColoredText(
-                    UiFormat.ColorMuted,
-                    this.plugin.Inventory.IsRetainerListOpen ? "传唤铃：已打开" : "传唤铃：未打开");
-            }
+            DrawNavGroupHeader("整理与收藏", firstGroup: false);
+            this.DrawNavButton(NavPage.Features, "功能");
+            this.DrawNavButton(NavPage.Whitelist, "白名单");
+            this.DrawNavButton(NavPage.Organization, "分仓整理");
+            this.DrawNavButton(NavPage.AchievementArmoire, "成就收藏柜");
+            this.DrawNavButton(NavPage.SpecialWeapons, "特殊武器");
 
-            if (disposal.IsRunning)
-            {
-                var label = disposal.ActiveAction == StockMate.Automation.BatchDisposalAction.SellToNpcForGil
-                    ? "npc商店售卖"
-                    : "批量丢弃";
-                UiFormat.DrawColoredText(
-                    UiFormat.ColorWarning,
-                    $"{label}：{disposal.ProcessedSlots}/{disposal.TotalPlannedSlots}");
-                if (ImGui.Button("停止处理###SidebarStopDisposal"u8, new Vector2(-1f, 0f)))
-                {
-                    disposal.Stop();
-                }
-            }
-            else if (stackMerge.IsRunning)
-            {
-                UiFormat.DrawColoredText(
-                    UiFormat.ColorGold,
-                    $"已移动 {stackMerge.CompletedMoves} 次\n节省 {stackMerge.ActualSlotsSaved} 格");
-                if (ImGui.Button("停止合并###SidebarStopMerge"u8, new Vector2(-1f, 0f)))
-                {
-                    stackMerge.Stop();
-                }
-            }
-            else if (restock.IsRunning)
-            {
-                UiFormat.DrawColoredText(UiFormat.ColorGold, $"提取材料：{restock.CompletedMoves}/{restock.TotalPlannedMoves}");
-                if (ImGui.Button("停止提取###SidebarStopRestock"u8, new Vector2(-1f, 0f)))
-                {
-                    restock.Stop();
-                }
-            }
-            else if (orgExec.IsRunning)
-            {
-                UiFormat.DrawColoredText(
-                    UiFormat.ColorGold,
-                    $"分仓整理：已移动 {orgExec.CompletedMoves} 次");
-                if (ImGui.Button("停止整理###SidebarStopOrg"u8, new Vector2(-1f, 0f)))
-                {
-                    orgExec.Stop();
-                }
-            }
-            else if (swapExec.IsRunning)
-            {
-                UiFormat.DrawColoredText(UiFormat.ColorGold, $"仓库互换：{swapExec.CompletedMoves}/{swapExec.TotalPlannedMoves}");
-                if (ImGui.Button("停止互换###SidebarStopSwap"u8, new Vector2(-1f, 0f)))
-                {
-                    swapExec.Stop();
-                }
-            }
-            else if (autoScan.IsRunning)
-            {
-                UiFormat.DrawColoredText(
-                    UiFormat.ColorAccent,
-                    $"自动扫描：{autoScan.ProcessedCount}/{autoScan.TotalCount}");
-                if (ImGui.Button("停止扫描###SidebarStop"u8, new Vector2(-1f, 0f)))
-                {
-                    autoScan.Stop();
-                }
-            }
-            else if (this.plugin.BellInteract.IsPending)
-            {
-                UiFormat.DrawColoredTextWrapped(UiFormat.ColorGold, this.plugin.BellInteract.StatusMessage);
-                if (ImGui.Button("停止打开传唤铃###SidebarStopBell"u8, new Vector2(-1f, 0f)))
-                {
-                    this.plugin.BellInteract.Stop();
-                }
-            }
-            else if (this.plugin.Configuration.EnableAutoBellInteract && !this.plugin.BellInteract.IsBellEngaged)
-            {
-                if (ImGui.Button("自动打开传唤铃###SidebarOpenBell"u8, new Vector2(-1f, 0f))
-                    && !this.plugin.BellInteract.TryStartAutoOpen(out var reason))
-                {
-                    this.plugin.PrintNotice(reason);
-                }
+            DrawNavGroupHeader("帮助与设置", firstGroup: false);
+            this.DrawNavButton(NavPage.Settings, "设置");
+            this.DrawNavButton(NavPage.Commands, "指令");
+            this.DrawNavButton(NavPage.Intro, "介绍");
 
-                if (this.plugin.BellInteract.StatusMessage.Length > 0)
-                {
-                    UiFormat.DrawColoredTextWrapped(UiFormat.ColorWarning, this.plugin.BellInteract.StatusMessage);
-                }
-            }
-            else
-            {
-                UiFormat.DrawColoredText(UiFormat.ColorMuted, "自动任务：空闲");
-            }
+            ImGui.PopStyleVar();
 
-            var footerEndY = ImGui.GetItemRectMax().Y - ImGui.GetWindowPos().Y + ImGui.GetScrollY();
-            this.sidebarFooterHeight = MathF.Max(0f, MathF.Ceiling(footerEndY - footerStartY));
+            this.DrawSidebarFooter();
         }
 
         ImGui.EndChild();
     }
 
-    private void DrawSidebarBrand()
+    private void DrawSidebarFooter()
     {
-        var miniIconSize = UiTheme.Scaled(22f);
-        var drawSize = new Vector2(miniIconSize, miniIconSize);
-        if (this.pluginIcon.TryGetWrap(out var wrap, out _))
+        var autoScan = this.plugin.RetainerAutoScan;
+        var disposal = this.plugin.BatchDisposal;
+        var stackMerge = this.plugin.StackMerge;
+        var restock = this.plugin.RecipeRestock;
+        var orgExec = this.plugin.RetainerOrganization;
+        var swapExec = this.plugin.RetainerSwap;
+
+        var style = ImGui.GetStyle();
+        var navBottomY = ImGui.GetCursorPosY();
+        var safeBottomY = ImGui.GetWindowContentRegionMax().Y - style.ChildBorderSize - 2f;
+        var estimatedFooterHeight = this.sidebarFooterHeight > 0f
+            ? this.sidebarFooterHeight
+            : MathF.Ceiling((ImGui.GetTextLineHeightWithSpacing() * 3f) + ImGui.GetFrameHeight() + UiTheme.Scaled(22f));
+        var targetFooterTopY = SidebarUiHelpers.ComputeFooterTopY(navBottomY, safeBottomY, estimatedFooterHeight, UiTheme.Scaled(8f));
+        ImGui.SetCursorPosY(targetFooterTopY);
+
+        var footerStartY = ImGui.GetCursorPosY();
+        var draw = ImGui.GetWindowDrawList();
+        var cardMin = ImGui.GetCursorScreenPos();
+        var cardWidth = MathF.Max(1f, ImGui.GetContentRegionAvail().X);
+        var padX = UiTheme.Scaled(8f);
+        var padY = UiTheme.Scaled(7f);
+        Action? pendingAction = null;
+
+        draw.ChannelsSplit(2);
+        draw.ChannelsSetCurrent(1);
+        ImGui.BeginGroup();
+        ImGui.Dummy(new Vector2(cardWidth, padY));
+        ImGui.Indent(padX);
+        var innerWidth = MathF.Max(UiTheme.Scaled(48f), cardWidth - (padX * 2f));
+        var wrapX = ImGui.GetCursorPosX() + innerWidth;
+        ImGui.PushTextWrapPos(wrapX);
+
+        var snapshot = this.plugin.Inventory.CurrentSnapshot;
+        if (snapshot is not null)
         {
-            ImGui.Image(wrap.Handle, drawSize);
+            UiFormat.DrawColoredTextWrapped(UiFormat.ColorTextSoft, $"角色：{snapshot.CharacterName}");
         }
         else
         {
-            var pos = ImGui.GetCursorScreenPos();
-            ImGui.Dummy(drawSize);
-            ImGui.GetWindowDrawList().AddRectFilled(
-                pos,
-                pos + drawSize,
-                UiTheme.RgbU32(UiTheme.Current.Field),
-                UiTheme.Scaled(4f));
+            UiFormat.DrawColoredText(UiFormat.ColorMuted, "角色：未登录");
         }
 
-        ImGui.SameLine(0f, UiTheme.Scaled(8f));
-        var textOffsetY = MathF.Max(0f, (miniIconSize - ImGui.GetTextLineHeight()) * 0.5f);
-        ImGui.SetCursorPosY(ImGui.GetCursorPosY() + textOffsetY);
-        UiFormat.DrawColoredText(UiFormat.ColorGold, "StockMate");
+        var bellStatus = SidebarUiHelpers.ResolveBellStatus(
+            this.plugin.Inventory.ActiveRetainerName,
+            this.plugin.Inventory.IsRetainerListOpen);
+        var bellDotColor = bellStatus.Indicator == SidebarBellIndicator.Closed
+            ? UiFormat.ColorMuted
+            : UiFormat.ColorSuccess;
+        var bellTextColor = bellStatus.Indicator == SidebarBellIndicator.RetainerActive
+            ? UiFormat.ColorSuccess
+            : bellStatus.Indicator == SidebarBellIndicator.BellOpen
+                ? UiFormat.ColorTextSoft
+                : UiFormat.ColorMuted;
+        DrawStatusDotLine(bellStatus.Text, bellDotColor, bellTextColor, wrapX);
+
+        ImGui.Dummy(new Vector2(0f, UiTheme.Scaled(2f)));
+        var btnSize = new Vector2(innerWidth, 0f);
+        if (disposal.IsRunning)
+        {
+            var label = disposal.ActiveAction == StockMate.Automation.BatchDisposalAction.SellToNpcForGil
+                ? "npc商店售卖"
+                : "批量丢弃";
+            DrawStatusDotLine($"{label}：{disposal.ProcessedSlots}/{disposal.TotalPlannedSlots}", UiFormat.ColorWarning, UiFormat.ColorWarning, wrapX);
+            if (ImGui.Button("停止处理###SidebarStopDisposal"u8, btnSize))
+            {
+                pendingAction = () => disposal.Stop();
+            }
+        }
+        else if (stackMerge.IsRunning)
+        {
+            DrawStatusDotLine($"合并：{stackMerge.CompletedMoves} 次 / 省 {stackMerge.ActualSlotsSaved} 格", UiFormat.ColorGold, UiFormat.ColorGold, wrapX);
+            if (ImGui.Button("停止合并###SidebarStopMerge"u8, btnSize))
+            {
+                pendingAction = () => stackMerge.Stop();
+            }
+        }
+        else if (restock.IsRunning)
+        {
+            DrawStatusDotLine($"提取材料：{restock.CompletedMoves}/{restock.TotalPlannedMoves}", UiFormat.ColorGold, UiFormat.ColorGold, wrapX);
+            if (ImGui.Button("停止提取###SidebarStopRestock"u8, btnSize))
+            {
+                pendingAction = () => restock.Stop();
+            }
+        }
+        else if (orgExec.IsRunning)
+        {
+            DrawStatusDotLine($"分仓整理：已移 {orgExec.CompletedMoves} 次", UiFormat.ColorGold, UiFormat.ColorGold, wrapX);
+            if (ImGui.Button("停止整理###SidebarStopOrg"u8, btnSize))
+            {
+                pendingAction = () => orgExec.Stop();
+            }
+        }
+        else if (swapExec.IsRunning)
+        {
+            DrawStatusDotLine($"仓库互换：{swapExec.CompletedMoves}/{swapExec.TotalPlannedMoves}", UiFormat.ColorGold, UiFormat.ColorGold, wrapX);
+            if (ImGui.Button("停止互换###SidebarStopSwap"u8, btnSize))
+            {
+                pendingAction = () => swapExec.Stop();
+            }
+        }
+        else if (autoScan.IsRunning)
+        {
+            DrawStatusDotLine($"自动扫描：{autoScan.ProcessedCount}/{autoScan.TotalCount}", UiFormat.ColorAccent, UiFormat.ColorAccent, wrapX);
+            if (ImGui.Button("停止扫描###SidebarStop"u8, btnSize))
+            {
+                pendingAction = () => autoScan.Stop();
+            }
+        }
+        else if (this.plugin.BellInteract.IsPending)
+        {
+            UiFormat.DrawColoredTextWrapped(UiFormat.ColorGold, this.plugin.BellInteract.StatusMessage);
+            if (ImGui.Button("停止打开传唤铃###SidebarStopBell"u8, btnSize))
+            {
+                pendingAction = () => this.plugin.BellInteract.Stop();
+            }
+        }
+        else if (this.plugin.Configuration.EnableAutoBellInteract && !this.plugin.BellInteract.IsBellEngaged)
+        {
+            if (ImGui.Button("自动打开传唤铃###SidebarOpenBell"u8, btnSize))
+            {
+                pendingAction = () =>
+                {
+                    if (!this.plugin.BellInteract.TryStartAutoOpen(out var reason))
+                    {
+                        this.plugin.PrintNotice(reason);
+                    }
+                };
+            }
+
+            if (this.plugin.BellInteract.StatusMessage.Length > 0)
+            {
+                UiFormat.DrawColoredTextWrapped(UiFormat.ColorWarning, this.plugin.BellInteract.StatusMessage);
+            }
+        }
+        else
+        {
+            DrawStatusDotLine("自动任务：空闲", UiFormat.ColorMuted, UiFormat.ColorMuted, wrapX);
+        }
+
+        ImGui.PopTextWrapPos();
+        ImGui.Unindent(padX);
+        ImGui.Dummy(new Vector2(0f, padY));
+        ImGui.EndGroup();
+
+        var cardMax = new Vector2(cardMin.X + cardWidth, ImGui.GetItemRectMax().Y);
+        draw.ChannelsSetCurrent(0);
+        var p = UiTheme.Current;
+        var cardBg = Vector4.Lerp(UiTheme.Rgb(p.Base), UiTheme.Rgb(p.Field), 0.55f);
+        draw.AddRectFilled(cardMin, cardMax, ImGui.ColorConvertFloat4ToU32(cardBg), UiTheme.Scaled(6f));
+        draw.AddRect(cardMin, cardMax, UiTheme.RgbU32(p.Edge, 0.55f), UiTheme.Scaled(6f));
+        draw.ChannelsMerge();
+
+        var footerEndY = cardMax.Y - ImGui.GetWindowPos().Y + ImGui.GetScrollY();
+        this.sidebarFooterHeight = MathF.Max(0f, MathF.Ceiling(footerEndY - footerStartY));
+
+        pendingAction?.Invoke();
     }
 
-    private void DrawNavButton(NavPage page, string label, int selectedBadgeCount)
+    private static void DrawStatusDotLine(string text, Vector4 dotColor, Vector4 textColor, float wrapX)
+    {
+        var pos = ImGui.GetCursorScreenPos();
+        var lineH = ImGui.GetTextLineHeight();
+        var radius = UiTheme.Scaled(3.2f);
+        var dotSlot = UiTheme.Scaled(11f);
+        var draw = ImGui.GetWindowDrawList();
+        var center = new Vector2(pos.X + radius + UiTheme.Scaled(0.5f), pos.Y + (lineH * 0.5f));
+        draw.AddCircleFilled(center, radius, ImGui.ColorConvertFloat4ToU32(dotColor));
+        ImGui.SetCursorPosX(ImGui.GetCursorPosX() + dotSlot);
+        ImGui.PushTextWrapPos(wrapX);
+        UiFormat.DrawColoredTextWrapped(textColor, text);
+        ImGui.PopTextWrapPos();
+    }
+
+    private void DrawSidebarBrand()
+    {
+        var iconSize = UiTheme.Scaled(28f);
+        var titleHeight = ImGui.GetTextLineHeight();
+        var font = ImGui.GetFont();
+        var verFontSize = MathF.Max(10f, ImGui.GetFontSize() * 0.80f);
+        var gap = UiTheme.Scaled(1f);
+        var hasVersion = !string.IsNullOrEmpty(this.brandVersionText);
+        var blockH = hasVersion ? titleHeight + gap + verFontSize : titleHeight;
+        var headerH = MathF.Max(iconSize, MathF.Ceiling(blockH));
+        var availW = MathF.Max(1f, ImGui.GetContentRegionAvail().X);
+        var startPos = ImGui.GetCursorScreenPos();
+        ImGui.Dummy(new Vector2(availW, headerH));
+
+        var draw = ImGui.GetWindowDrawList();
+        var iconMin = new Vector2(startPos.X, startPos.Y + MathF.Max(0f, (headerH - iconSize) * 0.5f));
+        var iconMax = iconMin + new Vector2(iconSize, iconSize);
+        if (this.pluginIcon.TryGetWrap(out var wrap, out _))
+        {
+            draw.AddImageRounded(wrap.Handle, iconMin, iconMax, Vector2.Zero, Vector2.One, 0xFFFFFFFFu, UiTheme.Scaled(4f));
+        }
+        else
+        {
+            draw.AddRectFilled(iconMin, iconMax, UiTheme.RgbU32(UiTheme.Current.Field), UiTheme.Scaled(4f));
+        }
+
+        var textX = startPos.X + iconSize + UiTheme.Scaled(9f);
+        var blockTop = startPos.Y + MathF.Max(0f, (headerH - blockH) * 0.5f);
+        draw.AddText(new Vector2(textX, blockTop), ImGui.ColorConvertFloat4ToU32(UiFormat.ColorGold), "StockMate");
+        if (hasVersion)
+        {
+            draw.AddText(font, verFontSize, new Vector2(textX, blockTop + titleHeight + gap), ImGui.ColorConvertFloat4ToU32(UiFormat.ColorMuted), this.brandVersionText);
+        }
+    }
+
+    private static void DrawNavGroupHeader(string title, bool firstGroup)
+    {
+        var availW = MathF.Max(1f, ImGui.GetContentRegionAvail().X);
+        if (!firstGroup)
+        {
+            var sepPos = ImGui.GetCursorScreenPos();
+            var sepH = UiTheme.Scaled(10f);
+            ImGui.Dummy(new Vector2(availW, sepH));
+            var midY = sepPos.Y + (sepH * 0.5f);
+            ImGui.GetWindowDrawList().AddLine(
+                new Vector2(sepPos.X + UiTheme.Scaled(4f), midY),
+                new Vector2(sepPos.X + availW - UiTheme.Scaled(4f), midY),
+                UiTheme.RgbU32(UiTheme.Current.Edge, 0.35f),
+                1f);
+        }
+
+        var font = ImGui.GetFont();
+        var fontSize = MathF.Max(11f, ImGui.GetFontSize() * 0.90f);
+        var pos = ImGui.GetCursorScreenPos();
+        var height = MathF.Ceiling(fontSize + UiTheme.Scaled(3f));
+        ImGui.Dummy(new Vector2(availW, height));
+        ImGui.GetWindowDrawList().AddText(
+            font,
+            fontSize,
+            new Vector2(pos.X + UiTheme.Scaled(8f), pos.Y + UiTheme.Scaled(1f)),
+            ImGui.ColorConvertFloat4ToU32(UiFormat.ColorMuted),
+            title);
+    }
+
+    private void DrawNavButton(NavPage page, string label)
     {
         var isSelected = this.activePage == page;
-        var display = selectedBadgeCount > 0 ? $"{label} ({selectedBadgeCount})" : label;
-
-        ImGui.PushStyleVar(ImGuiStyleVar.SelectableTextAlign, new Vector2(0.10f, 0.5f));
-        ImGui.PushStyleColor(ImGuiCol.Header, UiTheme.Rgb(UiTheme.Current.Accent, 0.16f));
-        ImGui.PushStyleColor(ImGuiCol.HeaderHovered, UiTheme.Rgb(UiTheme.Current.Accent, 0.24f));
-        ImGui.PushStyleColor(ImGuiCol.HeaderActive, UiTheme.Rgb(UiTheme.Current.Accent, 0.32f));
-        ImGui.PushStyleColor(ImGuiCol.Text, isSelected ? UiFormat.ColorGold : UiFormat.ColorTextSoft);
-
-        if (ImGui.Selectable($"{display}###nav_{(int)page}", isSelected, ImGuiSelectableFlags.None, new Vector2(0f, UiTheme.Scaled(30f))))
+        var buttonSize = new Vector2(MathF.Max(1f, ImGui.GetContentRegionAvail().X), UiTheme.Scaled(27f));
+        if (ImGui.InvisibleButton($"###nav_{(int)page}", buttonSize))
         {
             this.activePage = page;
         }
 
+        var hovered = ImGui.IsItemHovered();
+        var held = ImGui.IsItemActive();
+        if (hovered)
+        {
+            ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+        }
+
+        var min = ImGui.GetItemRectMin();
+        var max = ImGui.GetItemRectMax();
+        var draw = ImGui.GetWindowDrawList();
+        var rounding = UiTheme.Scaled(5f);
+
         if (isSelected)
         {
-            var min = ImGui.GetItemRectMin();
-            var max = ImGui.GetItemRectMax();
-            ImGui.GetWindowDrawList().AddRectFilled(
-                new Vector2(min.X, min.Y + UiTheme.Scaled(4f)),
-                new Vector2(min.X + UiTheme.Scaled(3f), max.Y - UiTheme.Scaled(4f)),
+            var bgAlpha = held ? 0.28f : hovered ? 0.22f : 0.16f;
+            draw.AddRectFilled(min, max, UiTheme.RgbU32(UiTheme.Current.Accent, bgAlpha), rounding);
+            draw.AddRectFilled(
+                new Vector2(min.X + UiTheme.Scaled(1.5f), min.Y + UiTheme.Scaled(4.5f)),
+                new Vector2(min.X + UiTheme.Scaled(4.5f), max.Y - UiTheme.Scaled(4.5f)),
                 ImGui.ColorConvertFloat4ToU32(UiFormat.ColorGold),
                 UiTheme.Scaled(1.5f));
         }
+        else if (hovered || held)
+        {
+            draw.AddRectFilled(min, max, UiTheme.RgbU32(UiTheme.Current.Accent, held ? 0.16f : 0.10f), rounding);
+        }
 
-        ImGui.PopStyleColor(4);
-        ImGui.PopStyleVar();
+        var fgColorVec = isSelected
+            ? UiFormat.ColorGold
+            : hovered
+                ? UiTheme.Rgb(UiTheme.Current.Ink)
+                : UiFormat.ColorTextSoft;
+        var fgCol = ImGui.ColorConvertFloat4ToU32(fgColorVec);
+        var iconSize = UiTheme.Scaled(14f);
+        var iconOrigin = new Vector2(
+            min.X + UiTheme.Scaled(10f),
+            min.Y + MathF.Max(0f, (max.Y - min.Y - iconSize) * 0.5f));
+        draw.PushClipRect(min, max, true);
+        SidebarIcons.Draw(draw, page, iconOrigin, iconSize, fgCol);
+
+        var textY = min.Y + MathF.Max(0f, (max.Y - min.Y - ImGui.GetTextLineHeight()) * 0.5f);
+        draw.AddText(new Vector2(min.X + UiTheme.Scaled(30f), textY), fgCol, label);
+        draw.PopClipRect();
     }
 
     private void DrawContentPane()
