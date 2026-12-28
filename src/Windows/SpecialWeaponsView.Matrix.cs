@@ -5,6 +5,7 @@ using System.Linq;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface.Textures;
+using StockMate.Presentation;
 using StockMate.SpecialWeapons;
 
 namespace StockMate.Windows;
@@ -15,49 +16,35 @@ internal sealed partial class SpecialWeaponsView
     {
         var series = seriesProgress.Series;
         var stageCount = series.Stages.Count;
-        var term = this.searchText.Trim();
 
-        // 按搜索与状态过滤可见职业行
+        // 按状态筛选可见职业行
         var visibleJobIndices = new List<int>(series.JobIds.Count);
         for (var j = 0; j < series.JobIds.Count; j++)
         {
-            var jobInfo = service.GetJobDisplay(series.JobIds[j]);
             var rowSlots = seriesProgress.SlotsByJobAndStage[j];
-            var rowHasMatch = false;
-
             for (var s = 0; s < stageCount; s++)
             {
                 var slot = rowSlots[s];
-                if (!slot.IsAvailable || !this.MatchesCollectFilter(slot))
+                if (slot.IsAvailable && this.MatchesCollectFilter(slot))
                 {
-                    continue;
-                }
-
-                if (term.Length == 0 || this.MatchesSearch(term, jobInfo, series.Stages[s], slot))
-                {
-                    rowHasMatch = true;
+                    visibleJobIndices.Add(j);
                     break;
                 }
-            }
-
-            if (rowHasMatch)
-            {
-                visibleJobIndices.Add(j);
             }
         }
 
         if (visibleJobIndices.Count == 0)
         {
-            UiFormat.DrawColoredTextWrapped(UiFormat.ColorMuted, "请调整筛选条件，查看更多特殊武器。");
+            UiFormat.DrawColoredTextWrapped(UiFormat.ColorMuted, "当前筛选状态下没有匹配的特殊武器。");
             return;
         }
 
-        var tableHeight = MathF.Max(UiTheme.Scaled(220f), ImGui.GetContentRegionAvail().Y);
-        var stageColWidth = UiTheme.Scaled(stageCount >= 12 ? 78f : stageCount >= 8 ? 88f : 102f);
-        var jobColWidth = UiTheme.Scaled(128f);
+        var avail = ImGui.GetContentRegionAvail();
+        var tableHeight = MathF.Max(UiTheme.Scaled(240f), avail.Y);
+        var metrics = SpecialWeaponUiLayout.ComputeMatrixMetrics(stageCount, UiTheme.Scale, avail.X);
 
         if (!ImGui.BeginTable(
-                $"StockMateSwMatrix_{series.Code}",
+                $"StockMateSwMatrixV2_{series.Code}",
                 stageCount + 1,
                 ImGuiTableFlags.BordersOuter
                     | ImGuiTableFlags.BordersInnerV
@@ -66,34 +53,40 @@ internal sealed partial class SpecialWeaponsView
                     | ImGuiTableFlags.ScrollX
                     | ImGuiTableFlags.ScrollY
                     | ImGuiTableFlags.SizingFixedFit,
-                new Vector2(0f, tableHeight)))
+                new Vector2(0f, tableHeight),
+                metrics.InnerWidth))
         {
             return;
         }
 
         ImGui.TableSetupScrollFreeze(1, 1);
-        ImGui.TableSetupColumn("职业"u8, ImGuiTableColumnFlags.WidthFixed, jobColWidth);
+        ImGui.TableSetupColumn("职业"u8, ImGuiTableColumnFlags.WidthFixed, metrics.JobColumnWidth);
         for (var s = 0; s < stageCount; s++)
         {
-            var sp = seriesProgress.StageProgress[s];
-            var headerLabel = sp.Stage.TotemItemId != 0 && sp.TotemQuantity > 0
-                ? $"{sp.Stage.Name} ({sp.TotemQuantity})###st_{s}"
-                : $"{sp.Stage.Name}###st_{s}";
-            ImGui.TableSetupColumn(headerLabel, ImGuiTableColumnFlags.WidthFixed, stageColWidth);
+            ImGui.TableSetupColumn($"###st_{s}", ImGuiTableColumnFlags.WidthStretch, 1f);
         }
 
-        // 自定义表头行以附带完整悬停提示（如绝本全称与图腾存放位置）
+        // 自定义表头行：阶段名称居中显示，悬停提供完整阶段与图腾信息
         ImGui.TableNextRow(ImGuiTableRowFlags.Headers);
         ImGui.TableSetColumnIndex(0);
         ImGui.TableHeader("职业"u8);
+        var headerDraw = ImGui.GetWindowDrawList();
+        var headerTextCol = ImGui.ColorConvertFloat4ToU32(UiFormat.ColorTextSoft);
         for (var s = 0; s < stageCount; s++)
         {
             ImGui.TableSetColumnIndex(s + 1);
             var sp = seriesProgress.StageProgress[s];
-            var headerLabel = sp.Stage.TotemItemId != 0 && sp.TotemQuantity > 0
-                ? $"{sp.Stage.Name} ({sp.TotemQuantity})###hdr_{s}"
-                : $"{sp.Stage.Name}###hdr_{s}";
-            ImGui.TableHeader(headerLabel);
+            var headerDisplay = sp.Stage.TotemItemId != 0 && sp.TotemQuantity > 0
+                ? $"{sp.Stage.Name} ({sp.TotemQuantity})"
+                : sp.Stage.Name;
+            ImGui.TableHeader($"###hdr_{s}");
+            var hdrMin = ImGui.GetItemRectMin();
+            var hdrMax = ImGui.GetItemRectMax();
+            var hdrTextSize = ImGui.CalcTextSize(headerDisplay);
+            var hdrX = hdrMin.X + MathF.Max(UiTheme.Scaled(2f), (hdrMax.X - hdrMin.X - hdrTextSize.X) * 0.5f);
+            var hdrY = hdrMin.Y + MathF.Max(0f, (hdrMax.Y - hdrMin.Y - hdrTextSize.Y) * 0.5f);
+            headerDraw.AddText(new Vector2(hdrX, hdrY), headerTextCol, headerDisplay);
+
             if (ImGui.IsItemHovered())
             {
                 var tip = $"{sp.Stage.FullName}\n本阶段已收录：{sp.CollectedCount} / {sp.TotalAvailableCount}";
@@ -115,8 +108,15 @@ internal sealed partial class SpecialWeaponsView
             }
         }
 
-        var tileSize = UiTheme.Scaled(36f);
-        var rowMinHeight = tileSize + UiTheme.Scaled(10f);
+        var tileSize = metrics.TileSize;
+        var cellTopPad = UiTheme.Scaled(6f);
+        var subGap = UiTheme.Scaled(3f);
+        var subFontSize = MathF.Max(11f, ImGui.GetFontSize() * 0.84f);
+        var subHeight = MathF.Ceiling(subFontSize);
+        var tileBlockHeight = tileSize + subGap + subHeight;
+        var rowMinHeight = tileBlockHeight + (cellTopPad * 2f);
+        var jobIconSize = 22f;
+        var textLineHeight = ImGui.GetTextLineHeight();
 
         for (var rowIdx = 0; rowIdx < visibleJobIndices.Count; rowIdx++)
         {
@@ -129,39 +129,44 @@ internal sealed partial class SpecialWeaponsView
             ImGui.TableNextRow(ImGuiTableRowFlags.None, rowMinHeight);
             ImGui.PushID(j);
 
-            // 第 0 列：职业图标 + 名称 + 收录进度
+            // 第 0 列：职业图标 + 名称 + 收录进度（垂直居中于整行内容区）
             ImGui.TableSetColumnIndex(0);
-            var cellCenterOffsetY = MathF.Max(0f, (tileSize - UiTheme.Scaled(20f)) * 0.5f);
-            ImGui.SetCursorPosY(ImGui.GetCursorPosY() + cellCenterOffsetY);
-            UiFormat.DrawGameIcon(this.plugin.TextureProvider, jobInfo.IconId, false, 20f);
-            ImGui.SameLine(0f, UiTheme.Scaled(5f));
+            var colTopY = ImGui.GetCursorPosY() + cellTopPad;
+            var iconOffsetY = MathF.Max(0f, (tileBlockHeight - UiTheme.Scaled(jobIconSize)) * 0.5f);
+            var textOffsetY = MathF.Max(0f, (tileBlockHeight - textLineHeight) * 0.5f);
+            ImGui.SetCursorPosY(colTopY + iconOffsetY);
+            UiFormat.DrawGameIcon(this.plugin.TextureProvider, jobInfo.IconId, false, jobIconSize);
+            ImGui.SameLine(0f, UiTheme.Scaled(6f));
+            ImGui.SetCursorPosY(colTopY + textOffsetY);
             var jobDone = jobAvailable > 0 && jobCollected == jobAvailable;
             UiFormat.DrawColoredText(jobDone ? UiFormat.ColorSuccess : UiFormat.ColorTextSoft, jobInfo.Name);
-            ImGui.SameLine(0f, UiTheme.Scaled(4f));
+            ImGui.SameLine(0f, UiTheme.Scaled(5f));
+            ImGui.SetCursorPosY(colTopY + textOffsetY);
             UiFormat.DrawColoredText(
                 jobDone ? UiFormat.ColorSuccess : UiFormat.ColorMuted,
                 $"{jobCollected}/{jobAvailable}");
 
-            // 第 1..N 列：各阶段武器格子
+            // 第 1..N 列：大图标与下方状态标签居中排布
             for (var s = 0; s < stageCount; s++)
             {
                 ImGui.TableSetColumnIndex(s + 1);
                 var slot = rowSlots[s];
                 var availW = ImGui.GetContentRegionAvail().X;
+                var cellStartY = ImGui.GetCursorPosY() + cellTopPad;
 
                 if (!slot.IsAvailable)
                 {
                     var dashSize = ImGui.CalcTextSize("—");
                     ImGui.SetCursorPosX(ImGui.GetCursorPosX() + MathF.Max(0f, (availW - dashSize.X) * 0.5f));
-                    ImGui.SetCursorPosY(ImGui.GetCursorPosY() + MathF.Max(0f, (tileSize - dashSize.Y) * 0.5f));
+                    ImGui.SetCursorPosY(cellStartY + MathF.Max(0f, (tileBlockHeight - dashSize.Y) * 0.5f));
                     UiFormat.DrawColoredText(UiFormat.ColorMuted, "—");
                     continue;
                 }
 
-                var matched = this.MatchesCollectFilter(slot)
-                    && (term.Length == 0 || this.MatchesSearch(term, jobInfo, series.Stages[s], slot));
-
+                var matched = this.MatchesCollectFilter(slot);
                 ImGui.SetCursorPosX(ImGui.GetCursorPosX() + MathF.Max(0f, (availW - tileSize) * 0.5f));
+                ImGui.SetCursorPosY(cellStartY);
+                var tileScreenPos = ImGui.GetCursorScreenPos();
                 this.DrawWeaponTile(
                     $"##tile_{j}_{s}",
                     tileSize,
@@ -171,6 +176,10 @@ internal sealed partial class SpecialWeaponsView
                     slot,
                     dimByFilter: !matched,
                     service);
+
+                DrawTileSubLabel(tileScreenPos, tileSize, subGap, subFontSize, slot, dimByFilter: !matched);
+                ImGui.SetCursorPosY(cellStartY + tileBlockHeight);
+                ImGui.Dummy(new Vector2(0f, cellTopPad));
             }
 
             ImGui.PopID();
@@ -188,7 +197,6 @@ internal sealed partial class SpecialWeaponsView
         }
 
         var stage = series.Stages[0];
-        var term = this.searchText.Trim();
         var entries = new List<(SpecialWeaponJobDisplay Job, SpecialWeaponSlotStatus Slot)>();
 
         for (var j = 0; j < series.JobIds.Count; j++)
@@ -199,35 +207,31 @@ internal sealed partial class SpecialWeaponsView
                 continue;
             }
 
-            var jobInfo = service.GetJobDisplay(series.JobIds[j]);
-            if (term.Length > 0 && !this.MatchesSearch(term, jobInfo, stage, slot))
-            {
-                continue;
-            }
-
-            entries.Add((jobInfo, slot));
+            entries.Add((service.GetJobDisplay(series.JobIds[j]), slot));
         }
 
         if (entries.Count == 0)
         {
-            UiFormat.DrawColoredTextWrapped(UiFormat.ColorMuted, "请调整筛选条件，查看更多特殊武器。");
+            UiFormat.DrawColoredTextWrapped(UiFormat.ColorMuted, "当前筛选状态下没有匹配的特殊武器。");
             return;
         }
 
         var availX = ImGui.GetContentRegionAvail().X;
-        var columns = Math.Clamp((int)(availX / UiTheme.Scaled(252f)), 1, 4);
-        var tableHeight = MathF.Max(UiTheme.Scaled(220f), ImGui.GetContentRegionAvail().Y);
+        var columns = SpecialWeaponUiLayout.ComputeGridColumns(availX, UiTheme.Scale);
+        var tableHeight = MathF.Max(UiTheme.Scaled(240f), ImGui.GetContentRegionAvail().Y);
 
         if (!ImGui.BeginTable(
-                $"StockMateSwGrid_{series.Code}",
+                $"StockMateSwGridV2_{series.Code}_{columns}",
                 columns,
-                ImGuiTableFlags.ScrollY | ImGuiTableFlags.SizingStretchSame,
+                ImGuiTableFlags.ScrollY | ImGuiTableFlags.SizingStretchSame | ImGuiTableFlags.NoSavedSettings,
                 new Vector2(0f, tableHeight)))
         {
             return;
         }
 
-        var tileSize = UiTheme.Scaled(38f);
+        var tileSize = UiTheme.Scaled(48f);
+        var twoLinesHeight = (ImGui.GetTextLineHeight() * 2f) + ImGui.GetStyle().ItemSpacing.Y;
+        var textTopOffsetY = MathF.Max(0f, (tileSize - twoLinesHeight) * 0.5f);
         for (var i = 0; i < entries.Count; i++)
         {
             if (i % columns == 0)
@@ -249,11 +253,13 @@ internal sealed partial class SpecialWeaponsView
             draw.ChannelsSplit(2);
             draw.ChannelsSetCurrent(1);
             ImGui.BeginGroup();
-            ImGui.Dummy(new Vector2(cardWidth, UiTheme.Scaled(3f)));
-            ImGui.Indent(UiTheme.Scaled(10f));
+            ImGui.Dummy(new Vector2(cardWidth, UiTheme.Scaled(8f)));
+            ImGui.Indent(UiTheme.Scaled(12f));
 
+            var tileStartY = ImGui.GetCursorPosY();
             this.DrawWeaponTile($"##cardTile_{i}", tileSize, series, stage, jobInfo, slot, dimByFilter: false, service);
-            ImGui.SameLine(0f, UiTheme.Scaled(8f));
+            ImGui.SameLine(0f, UiTheme.Scaled(12f));
+            ImGui.SetCursorPosY(tileStartY + textTopOffsetY);
             ImGui.BeginGroup();
             UiFormat.DrawCopyableItemName(
                 itemName,
@@ -270,12 +276,18 @@ internal sealed partial class SpecialWeaponsView
             }
 
             UiFormat.DrawColoredText(UiFormat.ColorMuted, jobInfo.Name);
-            ImGui.SameLine(0f, UiTheme.Scaled(6f));
+            ImGui.SameLine(0f, UiTheme.Scaled(8f));
             UiFormat.DrawColoredText(statusColor, statusText);
+            if (slot.ShieldItemId != 0)
+            {
+                ImGui.SameLine(0f, UiTheme.Scaled(6f));
+                UiFormat.DrawColoredText(slot.HasShieldDirectly ? UiFormat.ColorSuccess : UiFormat.ColorMuted, "· 副盾");
+            }
+
             ImGui.EndGroup();
 
-            ImGui.Unindent(UiTheme.Scaled(10f));
-            ImGui.Dummy(new Vector2(0f, UiTheme.Scaled(4f)));
+            ImGui.Unindent(UiTheme.Scaled(12f));
+            ImGui.Dummy(new Vector2(0f, UiTheme.Scaled(8f)));
             ImGui.EndGroup();
 
             var cardMax = new Vector2(cardMin.X + cardWidth, ImGui.GetItemRectMax().Y);
@@ -326,15 +338,15 @@ internal sealed partial class SpecialWeaponsView
         }
 
         var draw = ImGui.GetWindowDrawList();
-        var rounding = UiTheme.Scaled(5f);
+        var rounding = UiTheme.Scaled(6f);
         var s = UiTheme.Scale;
 
         // 槽位底板
-        var bgAlpha = dimByFilter ? 0.25f : (slot.IsCollected ? 0.92f : 0.58f);
+        var bgAlpha = dimByFilter ? 0.25f : (slot.IsCollected ? 0.94f : 0.58f);
         draw.AddRectFilled(pos, max, UiTheme.RgbU32(UiTheme.Current.Field, bgAlpha), rounding);
 
-        // 游戏武器图标
-        var iconPad = 2f * s;
+        // 游戏武器图标（不叠压角标，完整露出武器外形）
+        var iconPad = 2.5f * s;
         var iconMin = pos + new Vector2(iconPad);
         var iconMax = max - new Vector2(iconPad);
         var tintAlpha = dimByFilter
@@ -342,51 +354,27 @@ internal sealed partial class SpecialWeaponsView
             : slot.Method switch
             {
                 SpecialWeaponCollectMethod.OwnedDirectly => 1.0f,
-                SpecialWeaponCollectMethod.OwnedReplica => 0.95f,
-                SpecialWeaponCollectMethod.AchievementUnlocked => 0.84f,
-                SpecialWeaponCollectMethod.InferredFromLaterStage => 0.72f,
-                _ => 0.24f,
+                SpecialWeaponCollectMethod.OwnedReplica => 0.96f,
+                SpecialWeaponCollectMethod.AchievementUnlocked => 0.88f,
+                SpecialWeaponCollectMethod.InferredFromLaterStage => 0.78f,
+                _ => 0.28f,
             };
         var tint = slot.IsCollected
             ? ImGui.ColorConvertFloat4ToU32(new Vector4(1f, 1f, 1f, tintAlpha))
-            : ImGui.ColorConvertFloat4ToU32(new Vector4(0.75f, 0.78f, 0.84f, tintAlpha));
+            : ImGui.ColorConvertFloat4ToU32(new Vector4(0.76f, 0.80f, 0.86f, tintAlpha));
 
         if (meta.IconId > 0
             && this.plugin.TextureProvider.GetFromGameIcon(new GameIconLookup(meta.IconId, false)).TryGetWrap(out var wrap, out _))
         {
-            draw.AddImageRounded(wrap.Handle, iconMin, iconMax, Vector2.Zero, Vector2.One, tint, MathF.Max(1f, rounding - iconPad));
+            draw.AddImageRounded(wrap.Handle, iconMin, iconMax, Vector2.Zero, Vector2.One, tint, MathF.Max(1.5f, rounding - iconPad));
         }
 
         // 状态边框
         var (_, borderColorVec) = GetMethodBadge(slot.Method);
         var borderCol = slot.IsCollected
-            ? ImGui.ColorConvertFloat4ToU32(borderColorVec with { W = dimByFilter ? 0.25f : (hovered ? 1.0f : 0.86f) })
-            : UiTheme.RgbU32(UiTheme.Current.Edge, hovered ? 0.78f : (dimByFilter ? 0.15f : 0.35f));
-        draw.AddRect(pos, max, borderCol, rounding, ImDrawFlags.None, (slot.IsCollected ? 1.6f : 1.0f) * s);
-
-        // 右上角微型状态角标
-        if (slot.IsCollected && !dimByFilter)
-        {
-            var badge = slot.Method switch
-            {
-                SpecialWeaponCollectMethod.OwnedDirectly => "持有",
-                SpecialWeaponCollectMethod.OwnedReplica => "复刻",
-                SpecialWeaponCollectMethod.AchievementUnlocked => "成就",
-                SpecialWeaponCollectMethod.InferredFromLaterStage => "推演",
-                _ => string.Empty,
-            };
-            if (badge.Length > 0)
-            {
-                DrawMicroBadge(draw, max.X, pos.Y, badge, borderColorVec, alignRight: true, alignBottom: false);
-            }
-        }
-
-        // 骑士副手盾角标（左下角）
-        if (slot.ShieldItemId != 0 && !dimByFilter)
-        {
-            var shieldColor = slot.HasShieldDirectly ? UiFormat.ColorSuccess : UiFormat.ColorMuted;
-            DrawMicroBadge(draw, pos.X, max.Y, "副盾", shieldColor, alignRight: false, alignBottom: true);
-        }
+            ? ImGui.ColorConvertFloat4ToU32(borderColorVec with { W = dimByFilter ? 0.25f : (hovered ? 1.0f : 0.88f) })
+            : UiTheme.RgbU32(UiTheme.Current.Edge, hovered ? 0.82f : (dimByFilter ? 0.15f : 0.36f));
+        draw.AddRect(pos, max, borderCol, rounding, ImDrawFlags.None, (slot.IsCollected ? 2.0f : 1.0f) * s);
 
         if (hovered)
         {
@@ -394,28 +382,56 @@ internal sealed partial class SpecialWeaponsView
         }
     }
 
-    private static void DrawMicroBadge(
-        ImDrawListPtr draw,
-        float anchorX,
-        float anchorY,
-        string text,
-        Vector4 accentColor,
-        bool alignRight,
-        bool alignBottom)
+    private static void DrawTileSubLabel(
+        Vector2 tileScreenPos,
+        float tileSize,
+        float subGap,
+        float fontSize,
+        SpecialWeaponSlotStatus slot,
+        bool dimByFilter)
     {
-        var font = ImGui.GetFont();
-        var baseFontSize = MathF.Max(1f, ImGui.GetFontSize());
-        var fontSize = MathF.Max(10f, baseFontSize * 0.72f);
-        var textSize = ImGui.CalcTextSize(text) * (fontSize / baseFontSize);
-        var pad = new Vector2(2.5f, 0.5f) * UiTheme.Scale;
-        var boxSize = textSize + (pad * 2f);
-        var min = new Vector2(
-            alignRight ? anchorX - boxSize.X : anchorX,
-            alignBottom ? anchorY - boxSize.Y : anchorY);
-        var max = min + boxSize;
+        var shortLabel = slot.Method switch
+        {
+            SpecialWeaponCollectMethod.OwnedDirectly => "持有",
+            SpecialWeaponCollectMethod.OwnedReplica => "复刻",
+            SpecialWeaponCollectMethod.AchievementUnlocked => "成就",
+            SpecialWeaponCollectMethod.InferredFromLaterStage => "推演",
+            _ => null,
+        };
+        var (statusText, showShieldTag) = SpecialWeaponUiLayout.ComputeSubLabel(
+            slot.IsCollected,
+            slot.ShieldItemId != 0,
+            dimByFilter,
+            shortLabel);
+        if (statusText is null && !showShieldTag)
+        {
+            return;
+        }
 
-        draw.AddRectFilled(min, max, UiTheme.RgbU32(0x10141Bu, 0.88f), UiTheme.Scaled(3f));
-        draw.AddText(font, fontSize, min + pad, ImGui.ColorConvertFloat4ToU32(accentColor), text);
+        var font = ImGui.GetFont();
+        var scaleRatio = fontSize / MathF.Max(1f, ImGui.GetFontSize());
+        var (_, statusColor) = GetMethodBadge(slot.Method);
+        var shieldColor = slot.HasShieldDirectly ? UiFormat.ColorSuccess : UiFormat.ColorMuted;
+        var draw = ImGui.GetWindowDrawList();
+        var centerX = tileScreenPos.X + (tileSize * 0.5f);
+        var y = tileScreenPos.Y + tileSize + subGap;
+
+        if (statusText is not null && showShieldTag)
+        {
+            var statusW = ImGui.CalcTextSize(statusText).X * scaleRatio;
+            var dotW = ImGui.CalcTextSize("·").X * scaleRatio;
+            var shieldW = ImGui.CalcTextSize("盾").X * scaleRatio;
+            var x = centerX - ((statusW + dotW + shieldW) * 0.5f);
+            draw.AddText(font, fontSize, new Vector2(x, y), ImGui.ColorConvertFloat4ToU32(statusColor), statusText);
+            draw.AddText(font, fontSize, new Vector2(x + statusW, y), ImGui.ColorConvertFloat4ToU32(UiFormat.ColorMuted), "·");
+            draw.AddText(font, fontSize, new Vector2(x + statusW + dotW, y), ImGui.ColorConvertFloat4ToU32(shieldColor), "盾");
+            return;
+        }
+
+        var singleText = statusText ?? "副盾";
+        var singleColor = statusText is not null ? statusColor : shieldColor;
+        var singleW = ImGui.CalcTextSize(singleText).X * scaleRatio;
+        draw.AddText(font, fontSize, new Vector2(centerX - (singleW * 0.5f), y), ImGui.ColorConvertFloat4ToU32(singleColor), singleText);
     }
 
     private string BuildSlotTooltip(
@@ -581,25 +597,6 @@ internal sealed partial class SpecialWeaponsView
         CollectFilterMode.UncollectedOnly => !slot.IsCollected,
         _ => true,
     };
-
-    private bool MatchesSearch(
-        string term,
-        SpecialWeaponJobDisplay jobInfo,
-        SpecialWeaponStageDefinition stage,
-        SpecialWeaponSlotStatus slot)
-    {
-        if (jobInfo.Name.Contains(term, StringComparison.OrdinalIgnoreCase)
-            || jobInfo.Abbreviation.Contains(term, StringComparison.OrdinalIgnoreCase)
-            || stage.Name.Contains(term, StringComparison.OrdinalIgnoreCase)
-            || stage.FullName.Contains(term, StringComparison.OrdinalIgnoreCase)
-            || slot.ItemId.ToString(CultureInfo.InvariantCulture).Contains(term, StringComparison.Ordinal))
-        {
-            return true;
-        }
-
-        var meta = this.plugin.Inventory.GetItemMetadata(slot.ItemId);
-        return meta.Name.Contains(term, StringComparison.OrdinalIgnoreCase);
-    }
 
     private static (string Label, Vector4 Color) GetMethodBadge(SpecialWeaponCollectMethod method) => method switch
     {

@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Linq;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
+using StockMate.Presentation;
 using StockMate.SpecialWeapons;
 
 namespace StockMate.Windows;
@@ -36,8 +37,8 @@ internal sealed partial class SpecialWeaponsView
 
     private readonly Plugin plugin;
     private SpecialWeaponSeriesGroup activeGroup = SpecialWeaponSeriesGroup.Ultimate;
+    private int? pendingGroupTabSelection;
     private string selectedSeriesCode = "Ultimate";
-    private string searchText = string.Empty;
     private CollectFilterMode collectFilter = CollectFilterMode.All;
 
     private string? toastMessage;
@@ -59,7 +60,9 @@ internal sealed partial class SpecialWeaponsView
     public SpecialWeaponsView(Plugin plugin)
     {
         this.plugin = plugin;
-        this.activeGroup = plugin.Configuration.SpecialWeaponActiveGroup;
+        var savedGroup = plugin.Configuration.SpecialWeaponActiveGroup;
+        this.activeGroup = Array.IndexOf(AllGroups, savedGroup) >= 0 ? savedGroup : AllGroups[0];
+        this.pendingGroupTabSelection = (int)this.activeGroup;
         this.selectedSeriesCode = string.IsNullOrWhiteSpace(plugin.Configuration.SpecialWeaponSelectedSeriesCode)
             ? "Ultimate"
             : plugin.Configuration.SpecialWeaponSelectedSeriesCode;
@@ -81,10 +84,12 @@ internal sealed partial class SpecialWeaponsView
         }
 
         this.DrawSyncStatusBar(report, service);
-        ImGui.Separator();
+        ImGui.Spacing();
 
         var activeSeries = this.DrawSeriesNavigation(report);
+        ImGui.Spacing();
         ImGui.Separator();
+        ImGui.Spacing();
 
         this.DrawToolbarAndLegend(activeSeries, config);
         this.DrawToast();
@@ -104,23 +109,29 @@ internal sealed partial class SpecialWeaponsView
 
     private void DrawHeader(SpecialWeaponReport report)
     {
+        var rowTopY = ImGui.GetCursorPosY();
+        var textY = rowTopY + UiTheme.Scaled(3f);
+        ImGui.SetCursorPosY(textY);
         UiFormat.DrawColoredText(UiFormat.ColorGold, "特殊武器");
         ImGui.SameLine(0f, UiTheme.Scaled(12f));
 
         if (report.CatalogReady && report.TotalAvailableSlots > 0)
         {
             var pct = report.TotalCollectedSlots * 100f / report.TotalAvailableSlots;
+            ImGui.SetCursorPosY(rowTopY);
             UiFormat.DrawStatusPill(
-                $"已收录 {report.TotalCollectedSlots} / {report.TotalAvailableSlots}（{pct:0.0}%）",
+                $"已收录 {InventoryUiHelpers.FormatCount(report.TotalCollectedSlots)} / {InventoryUiHelpers.FormatCount(report.TotalAvailableSlots)}（{pct:0.0}%）",
                 UiFormat.ColorGold);
-            ImGui.SameLine(0f, UiTheme.Scaled(8f));
+            ImGui.SameLine(0f, UiTheme.Scaled(12f));
+            ImGui.SetCursorPosY(textY);
             UiFormat.DrawColoredText(
                 UiFormat.ColorMuted,
-                $"共 {report.SeriesProgress.Count} 个系列 · 实际持有 {report.TotalDirectOwnedSlots} 把 · 左键点击图标或名称可复制武器全称");
+                $"共 {report.SeriesProgress.Count} 个系列  |  实际持有 {InventoryUiHelpers.FormatCount(report.TotalDirectOwnedSlots)} 把");
         }
         else
         {
-            UiFormat.DrawColoredText(UiFormat.ColorMuted, "按系列、职业和名称查找特殊武器");
+            ImGui.SetCursorPosY(textY);
+            UiFormat.DrawColoredText(UiFormat.ColorMuted, "按系列与职业查看特殊武器收录进度");
         }
 
         ImGui.Spacing();
@@ -129,7 +140,7 @@ internal sealed partial class SpecialWeaponsView
     private void DrawSyncStatusBar(SpecialWeaponReport report, SpecialWeaponService service)
     {
         UiFormat.DrawColoredText(UiFormat.ColorMuted, "查询范围：");
-        ImGui.SameLine(0f, UiTheme.Scaled(6f));
+        ImGui.SameLine(0f, UiTheme.Scaled(4f));
 
         // 1. 成就状态
         if (report.AchievementDataLive)
@@ -183,9 +194,7 @@ internal sealed partial class SpecialWeaponsView
             }
         }
 
-        ImGui.SameLine(0f, UiTheme.Scaled(12f));
-        UiFormat.DrawColoredText(UiFormat.ColorMuted, "|");
-        ImGui.SameLine(0f, UiTheme.Scaled(12f));
+        DrawPipeSeparator();
 
         // 2. 收藏柜
         if (report.CabinetDataLive)
@@ -201,7 +210,7 @@ internal sealed partial class SpecialWeaponsView
             UiFormat.DrawColoredText(UiFormat.ColorMuted, "收藏柜（未同步）");
         }
 
-        ImGui.SameLine(0f, UiTheme.Scaled(10f));
+        DrawPipeSeparator();
 
         // 3. 投影台
         if (report.GlamourDresserDataLive)
@@ -217,7 +226,7 @@ internal sealed partial class SpecialWeaponsView
             UiFormat.DrawColoredText(UiFormat.ColorMuted, "投影台（未同步）");
         }
 
-        ImGui.SameLine(0f, UiTheme.Scaled(10f));
+        DrawPipeSeparator();
 
         // 4. 雇员缓存
         var retainerColor = report.CachedRetainerCount > 0 ? UiFormat.ColorTextSoft : UiFormat.ColorMuted;
@@ -237,53 +246,57 @@ internal sealed partial class SpecialWeaponsView
         {
             ImGui.SetTooltip("查询范围包括已装备的物品、兵装库、背包、陆行鸟包、高级陆行鸟包、已扫描的雇员库存和装备、收藏柜、投影台及角色成就。");
         }
+
+        static void DrawPipeSeparator()
+        {
+            ImGui.SameLine(0f, UiTheme.Scaled(8f));
+            UiFormat.DrawColoredText(UiFormat.ColorMuted, "|");
+            ImGui.SameLine(0f, UiTheme.Scaled(8f));
+        }
     }
 
     private SpecialWeaponSeriesProgress DrawSeriesNavigation(SpecialWeaponReport report)
     {
-        // 第一排：5 个大类分组按钮
-        for (var i = 0; i < AllGroups.Length; i++)
+        // 第一排：5 个大类使用标准页签栏，与子系列按钮拉开视觉主次
+        if (ImGui.BeginTabBar("##StockMateSwGroups"u8))
         {
-            var group = AllGroups[i];
-            if (i > 0)
+            for (var i = 0; i < AllGroups.Length; i++)
             {
-                ImGui.SameLine(0f, UiTheme.Scaled(6f));
-            }
-
-            var groupCollected = 0;
-            var groupTotal = 0;
-            foreach (var sp in report.SeriesProgress)
-            {
-                if (sp.Series.Group == group)
+                var group = AllGroups[i];
+                var groupCollected = 0;
+                var groupTotal = 0;
+                foreach (var sp in report.SeriesProgress)
                 {
-                    groupCollected += sp.CollectedCount;
-                    groupTotal += sp.TotalAvailableCount;
+                    if (sp.Series.Group == group)
+                    {
+                        groupCollected += sp.CollectedCount;
+                        groupTotal += sp.TotalAvailableCount;
+                    }
+                }
+
+                var flags = this.pendingGroupTabSelection == (int)group
+                    ? ImGuiTabItemFlags.SetSelected
+                    : ImGuiTabItemFlags.None;
+                var label = $"{SpecialWeaponClassification.GetGroupDisplayName(group)} ({groupCollected}/{groupTotal})###swGrp_{(int)group}";
+                if (ImGui.BeginTabItem(label, flags))
+                {
+                    if (SpecialWeaponUiLayout.TryAcceptGroupTabSelection((int)this.activeGroup, (int)group, ref this.pendingGroupTabSelection))
+                    {
+                        this.activeGroup = group;
+                        var firstInGroup = report.SeriesProgress.FirstOrDefault(sp => sp.Series.Group == group);
+                        if (firstInGroup is not null)
+                        {
+                            this.selectedSeriesCode = firstInGroup.Series.Code;
+                        }
+
+                        this.SaveBrowseSelection();
+                    }
+
+                    ImGui.EndTabItem();
                 }
             }
 
-            var isActive = this.activeGroup == group;
-            if (isActive)
-            {
-                UiFormat.PushGoldButtonStyle();
-            }
-
-            var label = $"{SpecialWeaponClassification.GetGroupDisplayName(group)} ({groupCollected}/{groupTotal})###swGrp_{(int)group}";
-            if (ImGui.Button(label))
-            {
-                this.activeGroup = group;
-                var firstInGroup = report.SeriesProgress.FirstOrDefault(sp => sp.Series.Group == group);
-                if (firstInGroup is not null)
-                {
-                    this.selectedSeriesCode = firstInGroup.Series.Code;
-                }
-
-                this.SaveBrowseSelection();
-            }
-
-            if (isActive)
-            {
-                UiFormat.PopButtonStyle();
-            }
+            ImGui.EndTabBar();
         }
 
         var groupSeries = report.SeriesProgress.Where(sp => sp.Series.Group == this.activeGroup).ToList();
@@ -296,27 +309,26 @@ internal sealed partial class SpecialWeaponsView
             ?? groupSeries[0];
         this.selectedSeriesCode = selected.Series.Code;
 
-        // 第二排：同组下的系列按钮（绝境战只有 1 个系列，改为直接展示各绝本低保图腾汇总条）
+        // 第二排：同组下的子系列按钮（绝境战只有 1 个系列，直接展示兑换图腾汇总）
         if (groupSeries.Count > 1)
         {
             ImGui.Spacing();
-            var availX = ImGui.GetContentRegionAvail().X;
-            var lineUsed = 0f;
-            var spacingX = UiTheme.Scaled(6f);
+            var rowRightEdge = ImGui.GetWindowPos().X + ImGui.GetWindowContentRegionMax().X;
+            var spacingX = UiTheme.Scaled(8f);
+            var padX = ImGui.GetStyle().FramePadding.X * 2f;
+            var firstInRow = true;
             for (var i = 0; i < groupSeries.Count; i++)
             {
                 var sp = groupSeries[i];
-                var btnLabel = $"{sp.Series.Name} ({sp.CollectedCount}/{sp.TotalAvailableCount})###swSer_{sp.Series.Code}";
-                var textW = ImGui.CalcTextSize($"{sp.Series.Name} ({sp.CollectedCount}/{sp.TotalAvailableCount})").X
-                    + (ImGui.GetStyle().FramePadding.X * 2f) + UiTheme.Scaled(4f);
-                if (i > 0 && lineUsed + spacingX + textW <= availX)
+                var displayText = $"{sp.Series.Name} ({sp.CollectedCount}/{sp.TotalAvailableCount})";
+                var btnWidth = ImGui.CalcTextSize(displayText).X + padX + UiTheme.Scaled(4f);
+                if (firstInRow)
+                {
+                    firstInRow = false;
+                }
+                else if (!InventoryUiHelpers.ShouldWrapFlowItem(ImGui.GetItemRectMax().X, btnWidth, rowRightEdge, isFirstInRow: false, spacingX))
                 {
                     ImGui.SameLine(0f, spacingX);
-                    lineUsed += spacingX + textW;
-                }
-                else
-                {
-                    lineUsed = textW;
                 }
 
                 var isSel = ReferenceEquals(sp, selected);
@@ -325,16 +337,17 @@ internal sealed partial class SpecialWeaponsView
                     UiFormat.PushGoldButtonStyle();
                 }
 
-                if (ImGui.SmallButton(btnLabel))
+                var clicked = ImGui.Button($"{displayText}###swSer_{sp.Series.Code}");
+                if (isSel)
+                {
+                    UiFormat.PopButtonStyle();
+                }
+
+                if (clicked)
                 {
                     this.selectedSeriesCode = sp.Series.Code;
                     selected = sp;
                     this.SaveBrowseSelection();
-                }
-
-                if (isSel)
-                {
-                    UiFormat.PopButtonStyle();
                 }
 
                 if (ImGui.IsItemHovered())
@@ -357,7 +370,7 @@ internal sealed partial class SpecialWeaponsView
                     continue;
                 }
 
-                ImGui.SameLine(0f, UiTheme.Scaled(8f));
+                ImGui.SameLine(0f, UiTheme.Scaled(10f));
                 var totemMeta = this.plugin.Inventory.GetItemMetadata(sp.Stage.TotemItemId);
                 var totemColor = sp.TotemQuantity > 0 ? UiFormat.ColorGold : UiFormat.ColorMuted;
                 UiFormat.DrawColoredText(totemColor, $"{sp.Stage.Name}×{sp.TotemQuantity}");
@@ -382,17 +395,14 @@ internal sealed partial class SpecialWeaponsView
 
     private void DrawToolbarAndLegend(SpecialWeaponSeriesProgress activeSeries, Configuration config)
     {
-        ImGui.AlignTextToFramePadding();
-        ImGui.TextUnformatted("搜索：");
-        ImGui.SameLine(0f, UiTheme.Scaled(4f));
-        ImGui.SetNextItemWidth(UiTheme.Scaled(186f));
-        ImGui.InputTextWithHint("##swSearch"u8, "武器名称、职业或编号"u8, ref this.searchText, 96);
+        var rowRightEdge = ImGui.GetWindowPos().X + ImGui.GetWindowContentRegionMax().X;
+        var rowTopY = ImGui.GetCursorPosY();
+        var frameTextOffsetY = ImGui.GetStyle().FramePadding.Y;
 
-        ImGui.SameLine(0f, UiTheme.Scaled(10f));
         ImGui.AlignTextToFramePadding();
         ImGui.TextUnformatted("状态：");
         ImGui.SameLine(0f, UiTheme.Scaled(4f));
-        ImGui.SetNextItemWidth(UiTheme.Scaled(104f));
+        ImGui.SetNextItemWidth(UiTheme.Scaled(108f));
         var filterLabel = this.collectFilter switch
         {
             CollectFilterMode.CollectedOnly => "仅看已收录",
@@ -436,34 +446,55 @@ internal sealed partial class SpecialWeaponsView
             }
         }
 
-        if (!string.IsNullOrEmpty(this.searchText) || this.collectFilter != CollectFilterMode.All)
+        if (this.collectFilter != CollectFilterMode.All)
         {
             ImGui.SameLine(0f, UiTheme.Scaled(10f));
-            if (ImGui.SmallButton("重置筛选###swResetFilter"u8))
+            if (ImGui.Button("重置筛选###swResetFilter"u8))
             {
-                this.searchText = string.Empty;
                 this.collectFilter = CollectFilterMode.All;
             }
         }
 
-        // 图例说明条
-        ImGui.Spacing();
+        // 系列进度与轻量色点图例：宽屏与左侧控制同行，窄窗自动整组折行
         var pct = activeSeries.TotalAvailableCount > 0
             ? activeSeries.CollectedCount * 100f / activeSeries.TotalAvailableCount
             : 0f;
-        UiFormat.DrawColoredText(
-            UiFormat.ColorTextSoft,
-            $"【{activeSeries.Series.Name}】已收录 {activeSeries.CollectedCount} / {activeSeries.TotalAvailableCount}（{pct:0.0}%）");
+        var summaryText = $"【{activeSeries.Series.Name}】{activeSeries.CollectedCount} / {activeSeries.TotalAvailableCount}（{pct:0.0}%）";
+        var dotItemCount = activeSeries.Series.IsLinearProgression ? 4 : 3;
+        var legendWidth = ImGui.CalcTextSize(summaryText).X
+            + UiTheme.Scaled(14f)
+            + (dotItemCount * (UiTheme.Scaled(12f) + ImGui.CalcTextSize("实际持有").X + UiTheme.Scaled(12f)));
+        var gapToLegend = UiTheme.Scaled(18f);
+        var wrapLegend = InventoryUiHelpers.ShouldWrapFlowItem(ImGui.GetItemRectMax().X, legendWidth, rowRightEdge, isFirstInRow: false, gapToLegend);
+
+        float legendY;
+        if (wrapLegend)
+        {
+            ImGui.Spacing();
+            legendY = ImGui.GetCursorPosY();
+        }
+        else
+        {
+            UiFormat.DrawInlineVerticalDivider(UiTheme.Scaled(12f));
+            legendY = rowTopY + frameTextOffsetY;
+            ImGui.SetCursorPosY(legendY);
+        }
+
+        UiFormat.DrawColoredText(UiFormat.ColorGold, summaryText);
         ImGui.SameLine(0f, UiTheme.Scaled(14f));
-        UiFormat.DrawStatusPill("实际持有", UiFormat.ColorSuccess);
-        ImGui.SameLine(0f, UiTheme.Scaled(6f));
-        UiFormat.DrawStatusPill("持有复刻", UiFormat.ColorGold);
-        ImGui.SameLine(0f, UiTheme.Scaled(6f));
-        UiFormat.DrawStatusPill("成就已得", UiFormat.ColorAccent);
+        ImGui.SetCursorPosY(legendY);
+        UiFormat.DrawColorDotLegend("实际持有", UiFormat.ColorSuccess);
+        ImGui.SameLine(0f, UiTheme.Scaled(12f));
+        ImGui.SetCursorPosY(legendY);
+        UiFormat.DrawColorDotLegend("持有复刻", UiFormat.ColorGold);
+        ImGui.SameLine(0f, UiTheme.Scaled(12f));
+        ImGui.SetCursorPosY(legendY);
+        UiFormat.DrawColorDotLegend("成就已得", UiFormat.ColorAccent);
         if (activeSeries.Series.IsLinearProgression)
         {
-            ImGui.SameLine(0f, UiTheme.Scaled(6f));
-            UiFormat.DrawStatusPill("前置推演", UiFormat.ColorWarning);
+            ImGui.SameLine(0f, UiTheme.Scaled(12f));
+            ImGui.SetCursorPosY(legendY);
+            UiFormat.DrawColorDotLegend("前置推演", UiFormat.ColorWarning);
         }
     }
 
