@@ -1,3 +1,4 @@
+using StockMate.Presentation;
 using StockMate.Ui;
 using System;
 using System.Collections.Generic;
@@ -20,42 +21,123 @@ internal sealed partial class InventoryView
         var showPrice = config.Enabled && config.ShowMarketPriceColumn;
         var fetchVisible = config.Enabled && config.AutoFetchVisibleItems;
         this.visibleIds.Clear();
-        var tableHeight = MathF.Max(UiTheme.Scaled(180f), ImGui.GetContentRegionAvail().Y);
+        var avail = ImGui.GetContentRegionAvail();
+        var tableHeight = MathF.Max(UiTheme.Scaled(180f), avail.Y);
+        var fixedColumnsWidth = UiTheme.Scaled(52f + 186f + 50f + 68f + 176f + 92f + (showPrice ? 108f : 0f) + 130f);
+        var minInnerWidth = fixedColumnsWidth + UiTheme.Scaled(config.Enabled ? 230f : 196f);
+        var columnCount = showPrice ? 9 : 8;
+        var innerWidth = avail.X < minInnerWidth ? minInnerWidth : 0f;
         if (!ImGui.BeginTable(
-                "StockMateScopeTableV3"u8,
-                showPrice ? 9 : 8,
+                showPrice ? "StockMateScopeTableV5_P"u8 : "StockMateScopeTableV5"u8,
+                columnCount,
                 ImGuiTableFlags.BordersOuter
                     | ImGuiTableFlags.BordersInnerV
                     | ImGuiTableFlags.PadOuterX
                     | ImGuiTableFlags.RowBg
                     | ImGuiTableFlags.Resizable
+                    | ImGuiTableFlags.Sortable
+                    | ImGuiTableFlags.SortTristate
                     | ImGuiTableFlags.ScrollX
                     | ImGuiTableFlags.ScrollY
                     | ImGuiTableFlags.SizingFixedFit,
-                new Vector2(0f, tableHeight)))
+                new Vector2(0f, tableHeight),
+                innerWidth))
         {
             return;
         }
 
         ImGui.TableSetupScrollFreeze(0, 1);
-        ImGui.TableSetupColumn("勾选"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(56f));
-        ImGui.TableSetupColumn("物品"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(206f));
-        ImGui.TableSetupColumn("品质"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(52f));
-        ImGui.TableSetupColumn("数量"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(62f));
+        ImGui.TableSetupColumn("勾选"u8, ImGuiTableColumnFlags.WidthFixed | ImGuiTableColumnFlags.NoSort, UiTheme.Scaled(52f));
+        ImGui.TableSetupColumn(
+            "物品"u8,
+            ImGuiTableColumnFlags.WidthFixed | ImGuiTableColumnFlags.PreferSortAscending,
+            UiTheme.Scaled(186f),
+            InventoryUiHelpers.EncodeSortColumnUserId((int)InventorySortField.ItemName));
+        ImGui.TableSetupColumn("品质"u8, ImGuiTableColumnFlags.WidthFixed | ImGuiTableColumnFlags.NoSort, UiTheme.Scaled(50f));
+        ImGui.TableSetupColumn(
+            "数量"u8,
+            ImGuiTableColumnFlags.WidthFixed | ImGuiTableColumnFlags.PreferSortDescending,
+            UiTheme.Scaled(68f),
+            InventoryUiHelpers.EncodeSortColumnUserId((int)InventorySortField.Quantity));
         ImGui.TableSetupColumn(
             this.scope == InventoryScope.Retainer ? "雇员 / 页码"u8 : "所在页码"u8,
-            ImGuiTableColumnFlags.WidthFixed,
-            UiTheme.Scaled(196f));
-        ImGui.TableSetupColumn("回收单价"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(82f));
+            ImGuiTableColumnFlags.WidthFixed | ImGuiTableColumnFlags.PreferSortAscending,
+            UiTheme.Scaled(176f),
+            InventoryUiHelpers.EncodeSortColumnUserId((int)InventorySortField.RetainerOrPageOrder));
+        ImGui.TableSetupColumn(
+            "回收单价 (Gil)"u8,
+            ImGuiTableColumnFlags.WidthFixed | ImGuiTableColumnFlags.PreferSortDescending,
+            UiTheme.Scaled(92f),
+            InventoryUiHelpers.EncodeSortColumnUserId((int)InventorySortField.NpcSellPrice));
         if (showPrice)
         {
-            ImGui.TableSetupColumn("市场最低价"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(112f));
+            ImGui.TableSetupColumn(
+                "市场最低价 (Gil)"u8,
+                ImGuiTableColumnFlags.WidthFixed | ImGuiTableColumnFlags.PreferSortDescending,
+                UiTheme.Scaled(108f),
+                InventoryUiHelpers.EncodeSortColumnUserId((int)InventorySortField.MarketUnitPrice));
         }
 
-        ImGui.TableSetupColumn("用途 / 版本"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(136f));
-        ImGui.TableSetupColumn("重要程度 / 整理建议"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(config.Enabled ? 310f : 244f));
+        ImGui.TableSetupColumn(
+            "用途 / 版本"u8,
+            ImGuiTableColumnFlags.WidthFixed | ImGuiTableColumnFlags.PreferSortDescending,
+            UiTheme.Scaled(130f),
+            InventoryUiHelpers.EncodeSortColumnUserId((int)InventorySortField.MaxUsageLevel));
+        ImGui.TableSetupColumn(
+            "重要程度 / 整理建议"u8,
+            ImGuiTableColumnFlags.WidthStretch | ImGuiTableColumnFlags.PreferSortDescending,
+            1f,
+            InventoryUiHelpers.EncodeSortColumnUserId((int)InventorySortField.Importance));
+
+        if (this.tableSortSync.TryConsumeModelChange(
+                (int)this.model.SortField,
+                this.model.SortDescending,
+                showPrice,
+                out var sortCol,
+                out var clearSort))
+        {
+            if ((uint)sortCol < (uint)columnCount)
+            {
+                ImGuiP.TableSetColumnSortDirection(
+                    sortCol,
+                    this.model.SortDescending ? ImGuiSortDirection.Descending : ImGuiSortDirection.Ascending,
+                    false);
+            }
+            else if (clearSort)
+            {
+                var currentSpecs = ImGui.TableGetSortSpecs();
+                if (!currentSpecs.IsNull && currentSpecs.SpecsCount > 0 && !currentSpecs.Specs.IsNull
+                    && (uint)currentSpecs.Specs.ColumnIndex < (uint)columnCount)
+                {
+                    ImGuiP.TableSetColumnSortDirection(currentSpecs.Specs.ColumnIndex, ImGuiSortDirection.None, false);
+                }
+            }
+        }
+
         ImGui.TableHeadersRow();
 
+        var sortSpecs = ImGui.TableGetSortSpecs();
+        if (!sortSpecs.IsNull)
+        {
+            var dirty = sortSpecs.SpecsDirty;
+            var hasSpec = dirty && sortSpecs.SpecsCount > 0 && !sortSpecs.Specs.IsNull;
+            var count = hasSpec ? sortSpecs.SpecsCount : 0;
+            var userId = hasSpec ? sortSpecs.Specs.ColumnUserID : 0u;
+            var isDesc = hasSpec && sortSpecs.Specs.SortDirection == ImGuiSortDirection.Descending;
+            if (this.tableSortSync.TryConsumeTableDirty(dirty, count, userId, isDesc, out var nextFieldCode, out var nextDesc))
+            {
+                this.model.SortField = (InventorySortField)nextFieldCode;
+                this.model.SortDescending = nextDesc;
+                rows = this.model.GetVisibleRows();
+            }
+
+            if (dirty)
+            {
+                sortSpecs.SpecsDirty = false;
+            }
+        }
+
+        var rowHeight = ImGui.GetFrameHeight();
         var clipper = ImGui.ImGuiListClipper();
         try
         {
@@ -108,11 +190,19 @@ internal sealed partial class InventoryView
 
                     // 2. 物品图标 + 名称（支持右键快捷设置白名单/覆盖）
                     ImGui.TableNextColumn();
+                    var cellTopY = ImGui.GetCursorPosY();
+                    var iconOffsetY = MathF.Max(0f, (rowHeight - UiTheme.Scaled(20f)) * 0.5f);
+                    if (iconOffsetY > 0f)
+                    {
+                        ImGui.SetCursorPosY(cellTopY + iconOffsetY);
+                    }
+
                     UiFormat.DrawGameIcon(this.plugin.TextureProvider, row.IconId, row.IsHq, 20f);
                     UiFormat.TryCopyItemNameOnClick(row.DisplayName);
                     var iconHovered = ImGui.IsItemHovered();
                     var iconRightClicked = ImGui.IsItemClicked(ImGuiMouseButton.Right);
                     ImGui.SameLine(0f, UiTheme.Scaled(6f));
+                    ImGui.SetCursorPosY(cellTopY);
                     ImGui.AlignTextToFramePadding();
                     if (row.IsProtected)
                     {
@@ -122,6 +212,7 @@ internal sealed partial class InventoryView
                     {
                         ImGui.TextUnformatted(row.DisplayName);
                     }
+
                     UiFormat.TryCopyItemNameOnClick(row.DisplayName);
 
                     if (iconRightClicked || ImGui.IsItemClicked(ImGuiMouseButton.Right))
@@ -146,11 +237,12 @@ internal sealed partial class InventoryView
 
                     // 3. 品质 NQ / HQ
                     ImGui.TableNextColumn();
+                    ImGui.AlignTextToFramePadding();
                     UiFormat.DrawColoredText(row.IsHq ? UiFormat.ColorHq : UiFormat.ColorMuted, row.QualityLabel);
 
-                    // 4. 数量
+                    // 4. 数量（千分位，靠右排列）
                     ImGui.TableNextColumn();
-                    ImGui.TextUnformatted(row.TotalQuantity.ToString(CultureInfo.InvariantCulture));
+                    DrawRightAlignedText(InventoryUiHelpers.FormatCount(row.TotalQuantity));
                     if (row.Slots.Count > 1 && ImGui.IsItemHovered())
                     {
                         ImGui.SetTooltip($"分布在 {row.Slots.Count} 个格子：{row.FormatPageSummary()}");
@@ -158,12 +250,14 @@ internal sealed partial class InventoryView
 
                     // 5. 来源（雇员 / 页）+ 分散堆叠省格角标
                     ImGui.TableNextColumn();
+                    ImGui.AlignTextToFramePadding();
                     var locationText = row.FormatLocation();
                     ImGui.TextUnformatted(locationText);
                     var locationHovered = ImGui.IsItemHovered();
                     if (row.MergeGroup is { SaveableSlots: > 0 } mg)
                     {
                         ImGui.SameLine(0f, UiTheme.Scaled(6f));
+                        ImGui.AlignTextToFramePadding();
                         var badgeText = mg.IssueKind == StackAuditIssueKind.CrossLocationFragmented
                             ? $"[{mg.DistinctLocationCount} 处存放，可节省 {mg.SaveableSlots} 格]"
                             : $"[合并可节省 {mg.SaveableSlots} 格]";
@@ -176,6 +270,7 @@ internal sealed partial class InventoryView
                     else if (row.MixedQualityGroup is not null)
                     {
                         ImGui.SameLine(0f, UiTheme.Scaled(6f));
+                        ImGui.AlignTextToFramePadding();
                         UiFormat.DrawColoredText(UiFormat.ColorGoldMuted, "[NQ 和 HQ]");
                         locationHovered |= ImGui.IsItemHovered();
                     }
@@ -197,42 +292,63 @@ internal sealed partial class InventoryView
                         ImGui.SetTooltip(tip);
                     }
 
-                    // npc商店售卖单价
+                    // 6. npc商店售卖单价（千分位，靠右排列）
                     ImGui.TableNextColumn();
-                    if (row.CanSellToNpc)
-                    {
-                        ImGui.TextUnformatted(row.FormatNpcPriceLabel());
-                    }
-                    else
-                    {
-                        UiFormat.DrawColoredText(UiFormat.ColorMuted, "无法售卖");
-                    }
+                    DrawRightAlignedText(
+                        InventoryUiHelpers.FormatNpcUnitPrice(row.NpcSellPrice),
+                        row.CanSellToNpc ? null : UiFormat.ColorMuted);
 
+                    // 7. 市场最低价（千分位，靠右排列，点击打开各服比价）
                     if (showPrice)
                     {
                         ImGui.TableNextColumn();
-                        UiFormat.DrawColoredText(row.Market?.IsPriceStale == true || row.MarketUnitPrice == null
-                            ? UiFormat.ColorMuted : UiFormat.ColorGold, row.MarketPriceText);
-                        if (ImGui.IsItemHovered())
+                        var priceColor = row.Market?.IsPriceStale == true || row.MarketUnitPrice == null
+                            ? UiFormat.ColorMuted
+                            : UiFormat.ColorGold;
+                        if (row.IsMarketable)
                         {
-                            ImGui.SetTooltip(InventoryPageModelBinder.PriceTooltip(row, this.plugin));
+                            ImGui.PushStyleVar(ImGuiStyleVar.SelectableTextAlign, new Vector2(1f, 0.5f));
+                            ImGui.PushStyleColor(ImGuiCol.Text, priceColor);
+                            var mktClicked = ImGui.Selectable($"{row.MarketPriceText}##mktBtn", false, ImGuiSelectableFlags.None, new Vector2(0f, rowHeight));
+                            ImGui.PopStyleColor();
+                            ImGui.PopStyleVar();
+                            if (mktClicked)
+                            {
+                                this.marketModal.Open(row);
+                            }
+                            if (ImGui.IsItemHovered())
+                            {
+                                ImGui.SetTooltip(InventoryPageModelBinder.PriceTooltip(row, this.plugin) + "\n点击查看各服务器市场板价格。");
+                            }
+                        }
+                        else
+                        {
+                            DrawRightAlignedText(row.MarketPriceText, UiFormat.ColorMuted);
+                            if (ImGui.IsItemHovered())
+                            {
+                                ImGui.SetTooltip(InventoryPageModelBinder.PriceTooltip(row, this.plugin));
+                            }
                         }
                     }
 
+                    // 8. 用途 / 版本
                     ImGui.TableNextColumn();
                     var usageLabel = row.Usage.FormatCompactLabel();
                     if (row.Usage.HasUsage)
                     {
+                        ImGui.PushStyleVar(ImGuiStyleVar.SelectableTextAlign, new Vector2(0f, 0.5f));
                         ImGui.PushStyleColor(ImGuiCol.Text, UiFormat.GetExpansionColor(row.Usage.MaxExpansionBand));
-                        if (ImGui.Selectable($"{usageLabel}##usageBtn", false, ImGuiSelectableFlags.None))
+                        var usageClicked = ImGui.Selectable($"{usageLabel}##usageBtn", false, ImGuiSelectableFlags.None, new Vector2(0f, rowHeight));
+                        ImGui.PopStyleColor();
+                        ImGui.PopStyleVar();
+                        if (usageClicked)
                         {
                             this.usageModal.Open(row.ItemId, row.IconId, row.IsHq, row.DisplayName, row.Usage);
                         }
-
-                        ImGui.PopStyleColor();
                     }
                     else
                     {
+                        ImGui.AlignTextToFramePadding();
                         UiFormat.DrawColoredText(UiFormat.ColorMuted, usageLabel);
                     }
 
@@ -241,8 +357,9 @@ internal sealed partial class InventoryView
                         ImGui.SetTooltip(row.UsageTooltip);
                     }
 
-                    // 8. 重要度 / 结论（支持右键快捷设置白名单/覆盖）
+                    // 9. 重要程度 / 整理建议（支持右键快捷设置白名单/覆盖）
                     ImGui.TableNextColumn();
+                    ImGui.AlignTextToFramePadding();
                     var verdictColor = row.IsProtected
                         ? UiFormat.ColorGold
                         : UiFormat.GetVerdictColor(row.Verdict.Verdict);
@@ -260,7 +377,8 @@ internal sealed partial class InventoryView
 
                     if (row.IsCheapMarketAlternative)
                     {
-                        ImGui.SameLine();
+                        ImGui.SameLine(0f, UiTheme.Scaled(4f));
+                        ImGui.AlignTextToFramePadding();
                         UiFormat.DrawColoredText(UiFormat.ColorSuccess, "· 市场廉价");
                         if (ImGui.IsItemHovered())
                         {
@@ -290,6 +408,25 @@ internal sealed partial class InventoryView
         }
 
         this.DrawRowContextMenu();
+    }
+
+    private static void DrawRightAlignedText(string text, Vector4? color = null)
+    {
+        ImGui.AlignTextToFramePadding();
+        var offset = MathF.Max(0f, ImGui.GetColumnWidth() - ImGui.CalcTextSize(text).X);
+        if (offset > 0f)
+        {
+            ImGui.SetCursorPosX(ImGui.GetCursorPosX() + offset);
+        }
+
+        if (color.HasValue)
+        {
+            UiFormat.DrawColoredText(color.Value, text);
+        }
+        else
+        {
+            ImGui.TextUnformatted(text);
+        }
     }
 
     private void DrawRowContextMenu()

@@ -24,6 +24,7 @@ internal sealed partial class InventoryView
     private readonly DisposalConfirmModal confirmModal;
     private readonly UsageDetailModal usageModal;
     private readonly ManualOverrideNoteModal manualNoteModal;
+    private readonly InventoryTableSortSync tableSortSync = new();
 
     private string? actionToastMessage;
     private long actionToastTick;
@@ -128,7 +129,7 @@ internal sealed partial class InventoryView
         ImGui.SameLine(0f, UiTheme.Scaled(14f));
         UiFormat.DrawColoredText(
             UiFormat.ColorMuted,
-            $"共 {stats.ContainerCount} 页（本次登录已读取 {stats.FreshContainers} 页，沿用上次记录 {stats.StaleContainers} 页）  |  占用 {stats.TotalStacks} 格，共 {stats.TotalQuantity} 件");
+            $"共 {InventoryUiHelpers.FormatCount(stats.ContainerCount)} 页  |  本次登录已读取 {InventoryUiHelpers.FormatCount(stats.FreshContainers)} 页  |  沿用上次记录 {InventoryUiHelpers.FormatCount(stats.StaleContainers)} 页  |  占用 {InventoryUiHelpers.FormatCount(stats.TotalStacks)} 格  |  共 {InventoryUiHelpers.FormatCount(stats.TotalQuantity)} 件");
 
         ImGui.SameLine();
         if (ImGui.SmallButton("重新扫描"u8))
@@ -150,20 +151,64 @@ internal sealed partial class InventoryView
                 $"当前雇员：{inventory.ActiveRetainerName}（仓库变动时自动更新库存）");
         }
 
-        var scopeLabel = this.model.OnlyCraftingMaterials
-            ? $"显示 {stats.MaterialCount} 项制作材料，已隐藏 {stats.NonMaterialCount} 项其他物品"
-            : $"共 {stats.TotalRows} 项物品（制作材料 {stats.MaterialCount} 项，其他物品 {stats.NonMaterialCount} 项）";
-        UiFormat.DrawColoredText(UiFormat.ColorTextSoft, scopeLabel);
-        UiFormat.DrawStatusPill($"可精简 {lowCount}", UiFormat.ColorSuccess);
+        var rowTopY = ImGui.GetCursorPosY();
+        this.DrawVerdictFilterPill("##verdictLow", $"可精简 {InventoryUiHelpers.FormatCount(lowCount)}", "可精简", VerdictFilter.LowDifficulty, UiFormat.ColorSuccess);
         ImGui.SameLine();
-        UiFormat.DrawStatusPill($"建议保留 {highCount}", UiFormat.GetVerdictColor(RuleVerdict.HighDifficulty));
+        this.DrawVerdictFilterPill("##verdictHigh", $"建议保留 {InventoryUiHelpers.FormatCount(highCount)}", "建议保留", VerdictFilter.HighDifficulty, UiFormat.GetVerdictColor(RuleVerdict.HighDifficulty));
         ImGui.SameLine();
         var priority = this.model.OnlyCraftingMaterials ? this.model.MaterialPriorityKeepCount : this.model.PriorityKeepCount;
-        UiFormat.DrawStatusPill($"优先保留 {priority}", UiFormat.GetVerdictColor(RuleVerdict.PriorityKeep));
+        this.DrawVerdictFilterPill("##verdictPriority", $"优先保留 {InventoryUiHelpers.FormatCount(priority)}", "优先保留", VerdictFilter.PriorityKeep, UiFormat.GetVerdictColor(RuleVerdict.PriorityKeep));
         ImGui.SameLine();
-        UiFormat.DrawStatusPill($"待确认 {pendingCount}", UiFormat.GetVerdictColor(RuleVerdict.PendingReview));
-        ImGui.SameLine();
-        UiFormat.DrawColoredText(UiFormat.ColorMuted, "右键点击物品可修改建议或设置保护。");
+        this.DrawVerdictFilterPill("##verdictPending", $"待确认 {InventoryUiHelpers.FormatCount(pendingCount)}", "待确认", VerdictFilter.PendingReview, UiFormat.GetVerdictColor(RuleVerdict.PendingReview));
+
+        var (visibleCount, hiddenCount) = InventoryUiHelpers.ComputeVisibilityCounts(stats.TotalRows, this.model.GetVisibleRows().Count);
+        var visibleText = InventoryUiHelpers.FormatCount(visibleCount);
+        var hiddenText = InventoryUiHelpers.FormatCount(hiddenCount);
+        var summaryWidth = ImGui.CalcTextSize($"当前显示 {visibleText} 项，已隐藏 {hiddenText} 项").X;
+        var summaryGap = UiTheme.Scaled(14f);
+        var rowRightEdge = ImGui.GetWindowPos().X + ImGui.GetWindowContentRegionMax().X;
+        var wrapSummary = InventoryUiHelpers.ShouldWrapFlowItem(ImGui.GetItemRectMax().X, summaryWidth, rowRightEdge, isFirstInRow: false, summaryGap);
+        float textY;
+        if (wrapSummary)
+        {
+            textY = ImGui.GetCursorPosY();
+        }
+        else
+        {
+            ImGui.SameLine(0f, summaryGap);
+            textY = rowTopY + UiTheme.Scaled(3f);
+            ImGui.SetCursorPosY(textY);
+        }
+
+        UiFormat.DrawColoredText(UiFormat.ColorTextSoft, "当前显示 ");
+        ImGui.SameLine(0f, 0f);
+        ImGui.SetCursorPosY(textY);
+        UiFormat.DrawColoredText(UiFormat.ColorAccent, visibleText);
+        ImGui.SameLine(0f, 0f);
+        ImGui.SetCursorPosY(textY);
+        UiFormat.DrawColoredText(UiFormat.ColorTextSoft, " 项，已隐藏 ");
+        ImGui.SameLine(0f, 0f);
+        ImGui.SetCursorPosY(textY);
+        UiFormat.DrawColoredText(UiFormat.ColorAccent, hiddenText);
+        ImGui.SameLine(0f, 0f);
+        ImGui.SetCursorPosY(textY);
+        UiFormat.DrawColoredText(UiFormat.ColorTextSoft, " 项");
+    }
+
+    private void DrawVerdictFilterPill(string id, string label, string shortName, VerdictFilter filter, Vector4 color)
+    {
+        var active = this.model.VerdictFilter == filter;
+        if (UiFormat.DrawFilterPill(id, label, color, active))
+        {
+            this.model.VerdictFilter = InventoryUiHelpers.ToggleFilter(this.model.VerdictFilter, filter, VerdictFilter.All);
+        }
+
+        if (ImGui.IsItemHovered())
+        {
+            ImGui.SetTooltip(active
+                ? $"当前已按“{shortName}”筛选，点击恢复显示全部。"
+                : $"点击快速筛选“{shortName}”物品，再次点击恢复显示全部。");
+        }
     }
 
     private void DrawCoverageHeader(IReadOnlyList<ContainerSnapshot> containers, InventoryScanService inventory)
@@ -199,61 +244,26 @@ internal sealed partial class InventoryView
 
     private void DrawSelectionAndActionBar(IReadOnlyList<InventoryRowViewModel> visibleRows)
     {
-        this.DrawMarketActions(visibleRows);
-        if (ImGui.SmallButton("全选当前列表"u8))
-        {
-            this.model.SelectAllVisible(visibleRows);
-            this.RequestSelected();
-        }
+        // 第 1 行：市场板价格查询
+        this.DrawMarketActions();
 
-        ImGui.SameLine();
-        if (ImGui.SmallButton("勾选可精简物品"u8))
-        {
-            this.model.SelectLowDifficultyVisible(visibleRows);
-            this.RequestSelected();
-        }
-
-        if (ImGui.IsItemHovered())
-        {
-            ImGui.SetTooltip("勾选当前列表中所有可精简的物品，自动跳过受保护的物品。");
-        }
-
-        ImGui.SameLine();
-        if (ImGui.SmallButton("反向选择"u8))
-        {
-            this.model.InvertVisibleSelection(visibleRows);
-            this.RequestSelected();
-        }
-
-        ImGui.SameLine();
-        if (ImGui.SmallButton("取消全部勾选"u8))
-        {
-            this.model.ClearSelection();
-        }
-
+        // 第 2 行：物品处置（与市价刷新分开，未勾选物品时减弱按钮视觉存在感）
         var selection = this.model.GetSelectionSummary();
         var selectedRows = selection.Rows;
+        var hasSelection = selectedRows.Count > 0;
+        var anyAutomationRunning = this.plugin.IsAnyAutomationRunning;
 
-        ImGui.SameLine(0f, UiTheme.Scaled(16f));
-        if (this.scope == InventoryScope.Retainer)
+        ImGui.BeginDisabled(!hasSelection);
+        if (hasSelection)
         {
-            UiFormat.DrawColoredText(
-                selectedRows.Count > 0 ? UiFormat.ColorAccent : UiFormat.ColorMuted,
-                $"已选 {selectedRows.Count} 项（共 {selection.TotalQuantity} 件，涉及 {selection.RetainerCount} 名雇员，npc商店售卖预计获得 {UiFormat.FormatGil(selection.EstimatedNpcGil)}）");
+            UiFormat.PushGoldButtonStyle();
         }
         else
         {
-            UiFormat.DrawColoredText(
-                selectedRows.Count > 0 ? UiFormat.ColorAccent : UiFormat.ColorMuted,
-                $"已选 {selectedRows.Count} 项（共 {selection.TotalQuantity} 件）");
+            UiFormat.PushMutedButtonStyle();
         }
 
-        // 操作按钮行：左侧暖金安全区（一键加白名单） | 右侧不可逆处置区（售卖NPC / 丢弃选中项）
-        var anyAutomationRunning = this.plugin.IsAnyAutomationRunning;
-
-        ImGui.BeginDisabled(selectedRows.Count == 0);
-        UiFormat.PushGoldButtonStyle();
-        if (ImGui.Button("加入白名单（永久保护）"u8))
+        if (ImGui.Button("加入白名单"u8))
         {
             var uniqueItemIds = selectedRows.Select(static r => r.ItemId).Distinct().ToList();
             var added = this.plugin.ManualOverrides.AddProtectedRange(uniqueItemIds);
@@ -274,7 +284,7 @@ internal sealed partial class InventoryView
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
         {
             ImGui.SetTooltip(
-                "将所选材料加入白名单，保护所有雇员仓库、背包和陆行鸟鞍囊中的同种材料。\n"
+                "将所选材料加入白名单，永久保护所有雇员仓库、背包和陆行鸟鞍囊中的同种材料。\n"
                 + "受保护的材料无法勾选、售卖或丢弃。可在“白名单”页批量移除保护。");
         }
 
@@ -282,12 +292,20 @@ internal sealed partial class InventoryView
 
         UiFormat.DrawInlineVerticalDivider(UiTheme.Scaled(12f));
 
-        var disableDisposalButtons = selectedRows.Count == 0 || anyAutomationRunning;
+        var disableDisposalButtons = !hasSelection || anyAutomationRunning;
         ImGui.BeginDisabled(disableDisposalButtons);
 
         if (this.scope == InventoryScope.Retainer)
         {
-            UiFormat.PushAmberButtonStyle();
+            if (hasSelection)
+            {
+                UiFormat.PushAmberButtonStyle();
+            }
+            else
+            {
+                UiFormat.PushMutedButtonStyle();
+            }
+
             if (ImGui.Button("npc商店售卖"u8))
             {
                 this.OpenConfirmation(DisposalActionKind.SellToNpcForGil);
@@ -304,7 +322,15 @@ internal sealed partial class InventoryView
             ImGui.SameLine(0f, UiTheme.Scaled(8f));
         }
 
-        UiFormat.PushDangerButtonStyle();
+        if (hasSelection)
+        {
+            UiFormat.PushDangerButtonStyle();
+        }
+        else
+        {
+            UiFormat.PushMutedButtonStyle();
+        }
+
         if (ImGui.Button("丢弃所选物品"u8))
         {
             this.OpenConfirmation(DisposalActionKind.Discard);
@@ -349,6 +375,53 @@ internal sealed partial class InventoryView
             {
                 this.actionToastMessage = null;
             }
+        }
+
+        // 第 3 行：批量勾选（紧贴表头“勾选”列）
+        if (ImGui.SmallButton("全选当前列表"u8))
+        {
+            this.model.SelectAllVisible(visibleRows);
+            this.RequestSelected();
+        }
+
+        ImGui.SameLine();
+        if (ImGui.SmallButton("勾选可精简物品"u8))
+        {
+            this.model.SelectLowDifficultyVisible(visibleRows);
+            this.RequestSelected();
+        }
+
+        if (ImGui.IsItemHovered())
+        {
+            ImGui.SetTooltip("勾选当前列表中所有可精简的物品，自动跳过受保护的物品。");
+        }
+
+        ImGui.SameLine();
+        if (ImGui.SmallButton("反向选择"u8))
+        {
+            this.model.InvertVisibleSelection(visibleRows);
+            this.RequestSelected();
+        }
+
+        ImGui.SameLine();
+        if (ImGui.SmallButton("取消全部勾选"u8))
+        {
+            this.model.ClearSelection();
+        }
+
+        var latestSelection = this.model.GetSelectionSummary();
+        ImGui.SameLine(0f, UiTheme.Scaled(16f));
+        if (this.scope == InventoryScope.Retainer)
+        {
+            UiFormat.DrawColoredText(
+                latestSelection.Rows.Count > 0 ? UiFormat.ColorAccent : UiFormat.ColorMuted,
+                $"已选 {InventoryUiHelpers.FormatCount(latestSelection.Rows.Count)} 项（共 {InventoryUiHelpers.FormatCount(latestSelection.TotalQuantity)} 件，涉及 {latestSelection.RetainerCount} 名雇员，npc商店售卖预计获得 {UiFormat.FormatGil(latestSelection.EstimatedNpcGil)}）");
+        }
+        else
+        {
+            UiFormat.DrawColoredText(
+                latestSelection.Rows.Count > 0 ? UiFormat.ColorAccent : UiFormat.ColorMuted,
+                $"已选 {InventoryUiHelpers.FormatCount(latestSelection.Rows.Count)} 项（共 {InventoryUiHelpers.FormatCount(latestSelection.TotalQuantity)} 件）");
         }
     }
 }

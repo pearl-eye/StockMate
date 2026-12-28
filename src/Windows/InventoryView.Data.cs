@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Dalamud.Bindings.ImGui;
+using StockMate.Presentation;
 
 namespace StockMate.Windows;
 
@@ -13,25 +14,40 @@ internal sealed partial class InventoryView
     private uint requestedWorld;
     private int requestedRevision = -1;
 
-    private void DrawMarketActions(IReadOnlyList<InventoryRowViewModel> rows)
+    private void DrawMarketActions()
     {
         if (!this.plugin.Configuration.Market.Enabled)
         {
             return;
         }
 
-        if (ImGui.SmallButton("刷新当前筛选市价"))
+        if (ImGui.SmallButton("获取Universal市场板价格"u8))
         {
-            this.plugin.Market.RequestFullRefresh(rows.Where(r => r.IsMarketable).Select(r => r.ItemId).Distinct(),
-                this.plugin.Inventory.CurrentHomeWorldId, true);
+            var inventory = this.plugin.Inventory;
+            var snapshot = inventory.CurrentSnapshot;
+            var snapshotItems = snapshot is null
+                ? Enumerable.Empty<(uint ItemId, int Quantity)>()
+                : snapshot.Containers.SelectMany(static c => c.Items).Select(static item => (item.ItemId, item.Quantity));
+            var fallbackItems = this.model.AllRows.Select(static r => (r.ItemId, r.IsMarketable));
+            var ids = InventoryUiHelpers.CollectDistinctMarketableIds(
+                snapshotItems,
+                fallbackItems,
+                hasSnapshot: snapshot is not null,
+                id => inventory.GetItemMetadata(id).IsMarketable);
+            this.plugin.Market.RequestFullRefresh(ids, inventory.CurrentHomeWorldId, true);
+        }
+
+        if (ImGui.IsItemHovered())
+        {
+            ImGui.SetTooltip("在后台分批获取当前角色全库存（雇员、背包、陆行鸟鞍囊）所有可交易物品的 Universalis 市场板价格。");
         }
 
         var status = this.plugin.Market.GetStatus();
         var count = status.PendingCount + status.InFlightCount;
-        ImGui.SameLine();
+        ImGui.SameLine(0f, UiTheme.Scaled(10f));
         UiFormat.DrawColoredText(UiFormat.ColorMuted, status.IsCircuitOpen || status.IsRateLimited
             ? $"市价查询暂停，等待 {count} 项" : count > 0 ? $"市价查询中，剩余 {count} 项"
-            : $"高价升档 {this.model.PromotedByMarketCount} 项    市场廉价 {this.model.CheapMarketCount} 项");
+            : $"高价升档 {this.model.PromotedByMarketCount} · 市场廉价 {this.model.CheapMarketCount}");
     }
 
     private void RequestSelected()

@@ -16,56 +16,125 @@ internal sealed partial class InventoryView
     {
         ImGui.BeginGroup();
         ImGui.Spacing();
-        // 第 1 行：基础筛选（统一带中文标签）
+        var rowRightEdge = ImGui.GetWindowPos().X + ImGui.GetWindowContentRegionMax().X;
+        var itemGap = UiTheme.Scaled(10f);
+
+        // 第 1 行：基础定位（搜索、雇员、品质、来源、整理建议、重要值）
+        var firstInRow = true;
+        this.DrawSearchFilter(ref firstInRow, rowRightEdge, itemGap);
+        if (this.scope == InventoryScope.Retainer)
+        {
+            this.DrawRetainerFilter(ref firstInRow, rowRightEdge, itemGap);
+        }
+
+        this.DrawQualityFilter(ref firstInRow, rowRightEdge, itemGap);
+        this.DrawSourceFilter(ref firstInRow, rowRightEdge, itemGap);
+        this.DrawVerdictFilter(ref firstInRow, rowRightEdge, itemGap);
+        this.DrawImportanceScoreFilter(ref firstInRow, rowRightEdge, itemGap);
+
+        // 第 2 行：配方与状态（版本、配方等级、配方特征、个人标记、堆叠、市场特征）
+        ImGui.Spacing();
+        firstInRow = true;
+        this.DrawExpansionFilter(ref firstInRow, rowRightEdge, itemGap);
+        this.DrawRecipeLevelFilter(ref firstInRow, rowRightEdge, itemGap);
+        this.DrawRecipeFeatureFilter(ref firstInRow, rowRightEdge, itemGap);
+        this.DrawManualMarkFilter(ref firstInRow, rowRightEdge, itemGap);
+        this.DrawStackStatusFilter(ref firstInRow, rowRightEdge, itemGap);
+        if (this.plugin.Configuration.Market.Enabled)
+        {
+            this.DrawMarketFeatureFilter(ref firstInRow, rowRightEdge, itemGap);
+        }
+
+        // 第 3 行：排序、范围开关与重置筛选
+        ImGui.Spacing();
+        firstInRow = true;
+        this.DrawSortControls(ref firstInRow, rowRightEdge, itemGap);
+        this.DrawFilterSwitches(ref firstInRow, rowRightEdge);
+
+        ImGui.EndGroup();
+        ImGui.Spacing();
+        ImGui.Separator();
+    }
+
+    private static void BeginFlowGroup(ref bool firstInRow, float groupWidth, float rowRightEdge, float spacing)
+    {
+        if (firstInRow)
+        {
+            firstInRow = false;
+            return;
+        }
+
+        var prevRight = ImGui.GetItemRectMax().X;
+        if (!InventoryUiHelpers.ShouldWrapFlowItem(prevRight, groupWidth, rowRightEdge, isFirstInRow: false, spacing))
+        {
+            ImGui.SameLine(0f, spacing);
+        }
+    }
+
+    private static float MeasureLabeledControl(string label, float controlWidth) =>
+        ImGui.CalcTextSize(label).X + UiTheme.Scaled(4f) + controlWidth;
+
+    private static float MeasureRangeControl(string label, float boxWidth) =>
+        ImGui.CalcTextSize(label).X + UiTheme.Scaled(12f) + ImGui.CalcTextSize("~").X + (boxWidth * 2f);
+
+    private void DrawSearchFilter(ref bool firstInRow, float rowRightEdge, float gap)
+    {
+        var width = UiTheme.Scaled(138f);
+        BeginFlowGroup(ref firstInRow, MeasureLabeledControl("搜索：", width), rowRightEdge, gap);
         ImGui.AlignTextToFramePadding();
         ImGui.TextUnformatted("搜索：");
         ImGui.SameLine(0f, UiTheme.Scaled(4f));
-        ImGui.SetNextItemWidth(UiTheme.Scaled(164f));
+        ImGui.SetNextItemWidth(width);
         var search = this.model.SearchText;
         if (ImGui.InputTextWithHint("##search"u8, "输入物品名称或 ID…"u8, ref search, 128))
         {
             this.model.SearchText = search;
         }
+    }
 
-        if (this.scope == InventoryScope.Retainer)
+    private void DrawRetainerFilter(ref bool firstInRow, float rowRightEdge, float gap)
+    {
+        var retainers = this.model.RetainerOptions;
+        var currentRetainerKey = this.model.SelectedRetainerKey;
+        var currentRetainerLabel = string.IsNullOrEmpty(currentRetainerKey)
+            ? "全部雇员"
+            : retainers.FirstOrDefault(r => string.Equals(r.Key, currentRetainerKey, StringComparison.Ordinal)).Name
+                ?? "全部雇员";
+
+        var width = UiTheme.Scaled(100f);
+        BeginFlowGroup(ref firstInRow, MeasureLabeledControl("雇员：", width), rowRightEdge, gap);
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextUnformatted("雇员：");
+        ImGui.SameLine(0f, UiTheme.Scaled(4f));
+        ImGui.SetNextItemWidth(width);
+        if (ImGui.BeginCombo("##retainerFilter"u8, currentRetainerLabel))
         {
-            var retainers = this.model.RetainerOptions;
-            var currentRetainerKey = this.model.SelectedRetainerKey;
-            var currentRetainerLabel = string.IsNullOrEmpty(currentRetainerKey)
-                ? "全部雇员"
-                : retainers.FirstOrDefault(r => string.Equals(r.Key, currentRetainerKey, StringComparison.Ordinal)).Name
-                    ?? "全部雇员";
-
-            ImGui.SameLine(0f, UiTheme.Scaled(10f));
-            ImGui.AlignTextToFramePadding();
-            ImGui.TextUnformatted("雇员：");
-            ImGui.SameLine(0f, UiTheme.Scaled(4f));
-            ImGui.SetNextItemWidth(UiTheme.Scaled(120f));
-            if (ImGui.BeginCombo("##retainerFilter"u8, currentRetainerLabel))
+            if (ImGui.Selectable("全部雇员"u8, string.IsNullOrEmpty(currentRetainerKey)))
             {
-                if (ImGui.Selectable("全部雇员"u8, string.IsNullOrEmpty(currentRetainerKey)))
-                {
-                    this.model.SelectedRetainerKey = string.Empty;
-                }
-
-                foreach (var retainer in retainers)
-                {
-                    var selected = string.Equals(currentRetainerKey, retainer.Key, StringComparison.Ordinal);
-                    if (ImGui.Selectable($"{retainer.Name}###ret_{retainer.Key}", selected))
-                    {
-                        this.model.SelectedRetainerKey = retainer.Key;
-                    }
-                }
-
-                ImGui.EndCombo();
+                this.model.SelectedRetainerKey = string.Empty;
             }
-        }
 
-        ImGui.SameLine(0f, UiTheme.Scaled(10f));
+            foreach (var retainer in retainers)
+            {
+                var selected = string.Equals(currentRetainerKey, retainer.Key, StringComparison.Ordinal);
+                if (ImGui.Selectable($"{retainer.Name}###ret_{retainer.Key}", selected))
+                {
+                    this.model.SelectedRetainerKey = retainer.Key;
+                }
+            }
+
+            ImGui.EndCombo();
+        }
+    }
+
+    private void DrawQualityFilter(ref bool firstInRow, float rowRightEdge, float gap)
+    {
+        var width = UiTheme.Scaled(70f);
+        BeginFlowGroup(ref firstInRow, MeasureLabeledControl("品质：", width), rowRightEdge, gap);
         ImGui.AlignTextToFramePadding();
         ImGui.TextUnformatted("品质：");
         ImGui.SameLine(0f, UiTheme.Scaled(4f));
-        ImGui.SetNextItemWidth(UiTheme.Scaled(80f));
+        ImGui.SetNextItemWidth(width);
         var qualityLabel = this.model.QualityFilter switch
         {
             QualityFilter.NormalOnly => "仅看 NQ",
@@ -91,48 +160,16 @@ internal sealed partial class InventoryView
 
             ImGui.EndCombo();
         }
+    }
 
-        ImGui.SameLine(0f, UiTheme.Scaled(10f));
-        ImGui.AlignTextToFramePadding();
-        ImGui.TextUnformatted("整理建议：");
-        ImGui.SameLine(0f, UiTheme.Scaled(4f));
-        ImGui.SetNextItemWidth(UiTheme.Scaled(104f));
-        var verdictLabel = UiFormat.GetVerdictFilterLabel(this.model.VerdictFilter);
-        if (ImGui.BeginCombo("##verdict"u8, verdictLabel))
-        {
-            if (ImGui.Selectable("全部"u8, this.model.VerdictFilter == VerdictFilter.All))
-            {
-                this.model.VerdictFilter = VerdictFilter.All;
-            }
-
-            if (ImGui.Selectable("可精简"u8, this.model.VerdictFilter == VerdictFilter.LowDifficulty))
-            {
-                this.model.VerdictFilter = VerdictFilter.LowDifficulty;
-            }
-
-            if (ImGui.Selectable("建议保留"u8, this.model.VerdictFilter == VerdictFilter.HighDifficulty))
-            {
-                this.model.VerdictFilter = VerdictFilter.HighDifficulty;
-            }
-
-            if (ImGui.Selectable("优先保留"u8, this.model.VerdictFilter == VerdictFilter.PriorityKeep))
-            {
-                this.model.VerdictFilter = VerdictFilter.PriorityKeep;
-            }
-
-            if (ImGui.Selectable("待确认"u8, this.model.VerdictFilter == VerdictFilter.PendingReview))
-            {
-                this.model.VerdictFilter = VerdictFilter.PendingReview;
-            }
-
-            ImGui.EndCombo();
-        }
-
-        ImGui.SameLine(0f, UiTheme.Scaled(10f));
+    private void DrawSourceFilter(ref bool firstInRow, float rowRightEdge, float gap)
+    {
+        var width = UiTheme.Scaled(104f);
+        BeginFlowGroup(ref firstInRow, MeasureLabeledControl("来源：", width), rowRightEdge, gap);
         ImGui.AlignTextToFramePadding();
         ImGui.TextUnformatted("来源：");
         ImGui.SameLine(0f, UiTheme.Scaled(4f));
-        ImGui.SetNextItemWidth(UiTheme.Scaled(132f));
+        ImGui.SetNextItemWidth(width);
         if (ImGui.BeginCombo("##sourceFilter"u8, InventoryPageModel.GetSourceFilterLabel(this.model.SourceFilterCode)))
         {
             if (ImGui.Selectable("全部来源"u8, this.model.SourceFilterCode == -1))
@@ -167,13 +204,112 @@ internal sealed partial class InventoryView
 
             ImGui.EndCombo();
         }
+    }
 
-        // 第 2 行：逐项独立筛选（版本多选 / 用途等级上下限 / 配方特征 / 人工标记）
-        ImGui.Spacing();
+    private void DrawVerdictFilter(ref bool firstInRow, float rowRightEdge, float gap)
+    {
+        var width = UiTheme.Scaled(90f);
+        BeginFlowGroup(ref firstInRow, MeasureLabeledControl("整理建议：", width), rowRightEdge, gap);
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextUnformatted("整理建议：");
+        ImGui.SameLine(0f, UiTheme.Scaled(4f));
+        ImGui.SetNextItemWidth(width);
+        var verdictLabel = UiFormat.GetVerdictFilterLabel(this.model.VerdictFilter);
+        if (ImGui.BeginCombo("##verdict"u8, verdictLabel))
+        {
+            if (ImGui.Selectable("全部"u8, this.model.VerdictFilter == VerdictFilter.All))
+            {
+                this.model.VerdictFilter = VerdictFilter.All;
+            }
+
+            if (ImGui.Selectable("可精简"u8, this.model.VerdictFilter == VerdictFilter.LowDifficulty))
+            {
+                this.model.VerdictFilter = VerdictFilter.LowDifficulty;
+            }
+
+            if (ImGui.Selectable("建议保留"u8, this.model.VerdictFilter == VerdictFilter.HighDifficulty))
+            {
+                this.model.VerdictFilter = VerdictFilter.HighDifficulty;
+            }
+
+            if (ImGui.Selectable("优先保留"u8, this.model.VerdictFilter == VerdictFilter.PriorityKeep))
+            {
+                this.model.VerdictFilter = VerdictFilter.PriorityKeep;
+            }
+
+            if (ImGui.Selectable("待确认"u8, this.model.VerdictFilter == VerdictFilter.PendingReview))
+            {
+                this.model.VerdictFilter = VerdictFilter.PendingReview;
+            }
+
+            ImGui.EndCombo();
+        }
+    }
+
+    private void DrawImportanceScoreFilter(ref bool firstInRow, float rowRightEdge, float gap)
+    {
+        var boxWidth = UiTheme.Scaled(42f);
+        BeginFlowGroup(ref firstInRow, MeasureRangeControl("重要值：", boxWidth), rowRightEdge, gap);
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextUnformatted("重要值：");
+        ImGui.SameLine(0f, UiTheme.Scaled(4f));
+
+        var min = this.model.MinDifficultyScoreText;
+        var max = this.model.MaxDifficultyScoreText;
+        var range = InventoryUiHelpers.ParseScoreRange(min, max);
+        if (range.IsInvalid)
+        {
+            ImGui.PushStyleColor(ImGuiCol.Text, UiFormat.ColorDanger);
+        }
+
+        ImGui.SetNextItemWidth(boxWidth);
+        if (ImGui.InputTextWithHint("##minDifficulty"u8, "下限"u8, ref min, 16, ImGuiInputTextFlags.CharsDecimal))
+        {
+            this.model.MinDifficultyScoreText = min;
+        }
+
+        if (ImGui.IsItemHovered())
+        {
+            ImGui.SetTooltip("按物品重要值筛选（例如 1 到 5），留空则不限。");
+        }
+
+        ImGui.SameLine(0f, UiTheme.Scaled(4f));
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextUnformatted("~");
+        ImGui.SameLine(0f, UiTheme.Scaled(4f));
+
+        ImGui.SetNextItemWidth(boxWidth);
+        if (ImGui.InputTextWithHint("##maxDifficulty"u8, "上限"u8, ref max, 16, ImGuiInputTextFlags.CharsDecimal))
+        {
+            this.model.MaxDifficultyScoreText = max;
+        }
+
+        if (ImGui.IsItemHovered())
+        {
+            ImGui.SetTooltip("按物品重要值筛选（例如 1 到 5），留空则不限。");
+        }
+
+        if (range.IsInvalid)
+        {
+            ImGui.PopStyleColor();
+            ImGui.SameLine(0f, UiTheme.Scaled(4f));
+            ImGui.AlignTextToFramePadding();
+            UiFormat.DrawColoredText(UiFormat.ColorDanger, "!");
+            if (ImGui.IsItemHovered())
+            {
+                ImGui.SetTooltip($"重要值下限（{range.Min}）超过上限（{range.Max}），请调整范围。");
+            }
+        }
+    }
+
+    private void DrawExpansionFilter(ref bool firstInRow, float rowRightEdge, float gap)
+    {
+        var width = UiTheme.Scaled(94f);
+        BeginFlowGroup(ref firstInRow, MeasureLabeledControl("版本：", width), rowRightEdge, gap);
         ImGui.AlignTextToFramePadding();
         ImGui.TextUnformatted("版本：");
         ImGui.SameLine(0f, UiTheme.Scaled(4f));
-        ImGui.SetNextItemWidth(UiTheme.Scaled(122f));
+        ImGui.SetNextItemWidth(width);
         var expansionPreview = InventoryRowViewModel.FormatSelectedExpansionsLabel(this.model.SelectedExpansions);
         if (ImGui.BeginCombo("##expansionFilter"u8, expansionPreview))
         {
@@ -203,8 +339,12 @@ internal sealed partial class InventoryView
         {
             ImGui.SetTooltip("按直接使用该材料的最高等级配方所属版本筛选。可以选择多个版本，全部勾选或全部留空可查看所有版本。");
         }
+    }
 
-        ImGui.SameLine(0f, UiTheme.Scaled(12f));
+    private void DrawRecipeLevelFilter(ref bool firstInRow, float rowRightEdge, float gap)
+    {
+        var boxWidth = UiTheme.Scaled(42f);
+        BeginFlowGroup(ref firstInRow, MeasureRangeControl("配方等级：", boxWidth), rowRightEdge, gap);
         ImGui.AlignTextToFramePadding();
         ImGui.TextUnformatted("配方等级：");
         ImGui.SameLine(0f, UiTheme.Scaled(4f));
@@ -219,7 +359,7 @@ internal sealed partial class InventoryView
             ImGui.PushStyleColor(ImGuiCol.Text, UiFormat.ColorDanger);
         }
 
-        ImGui.SetNextItemWidth(UiTheme.Scaled(48f));
+        ImGui.SetNextItemWidth(boxWidth);
         if (ImGui.InputTextWithHint("##usageLvMin"u8, "下限"u8, ref lvMinText, 4, ImGuiInputTextFlags.CharsDecimal))
         {
             this.model.UsageLevelMinText = lvMinText;
@@ -235,7 +375,7 @@ internal sealed partial class InventoryView
         ImGui.TextUnformatted("~");
         ImGui.SameLine(0f, UiTheme.Scaled(4f));
 
-        ImGui.SetNextItemWidth(UiTheme.Scaled(48f));
+        ImGui.SetNextItemWidth(boxWidth);
         if (ImGui.InputTextWithHint("##usageLvMax"u8, "上限"u8, ref lvMaxText, 4, ImGuiInputTextFlags.CharsDecimal))
         {
             this.model.UsageLevelMaxText = lvMaxText;
@@ -250,18 +390,23 @@ internal sealed partial class InventoryView
         {
             ImGui.PopStyleColor();
             ImGui.SameLine(0f, UiTheme.Scaled(4f));
+            ImGui.AlignTextToFramePadding();
             UiFormat.DrawColoredText(UiFormat.ColorDanger, "!");
             if (ImGui.IsItemHovered())
             {
                 ImGui.SetTooltip($"等级下限（{parsedMin}）超过上限（{parsedMax}），请调整等级范围。");
             }
         }
+    }
 
-        ImGui.SameLine(0f, UiTheme.Scaled(10f));
+    private void DrawRecipeFeatureFilter(ref bool firstInRow, float rowRightEdge, float gap)
+    {
+        var width = UiTheme.Scaled(98f);
+        BeginFlowGroup(ref firstInRow, MeasureLabeledControl("配方特征：", width), rowRightEdge, gap);
         ImGui.AlignTextToFramePadding();
         ImGui.TextUnformatted("配方特征：");
         ImGui.SameLine(0f, UiTheme.Scaled(4f));
-        ImGui.SetNextItemWidth(UiTheme.Scaled(122f));
+        ImGui.SetNextItemWidth(width);
         if (ImGui.BeginCombo("##recipeFeatureFilter"u8, InventoryRowViewModel.GetRecipeFeatureFilterLabel(this.model.RecipeFeatureFilter)))
         {
             this.DrawRecipeFeatureOption(RecipeFeatureFilter.All, "全部特征");
@@ -278,12 +423,16 @@ internal sealed partial class InventoryView
         {
             ImGui.SetTooltip("按使用该材料的配方类型筛选，可选择秘籍、高难或任务配方等。");
         }
+    }
 
-        ImGui.SameLine(0f, UiTheme.Scaled(10f));
+    private void DrawManualMarkFilter(ref bool firstInRow, float rowRightEdge, float gap)
+    {
+        var width = UiTheme.Scaled(98f);
+        BeginFlowGroup(ref firstInRow, MeasureLabeledControl("个人标记：", width), rowRightEdge, gap);
         ImGui.AlignTextToFramePadding();
         ImGui.TextUnformatted("个人标记：");
         ImGui.SameLine(0f, UiTheme.Scaled(4f));
-        ImGui.SetNextItemWidth(UiTheme.Scaled(116f));
+        ImGui.SetNextItemWidth(width);
         if (ImGui.BeginCombo("##manualMarkFilter"u8, InventoryRowViewModel.GetManualMarkFilterLabel(this.model.ManualMarkFilter)))
         {
             this.DrawManualMarkOption(ManualMarkFilter.All, "全部标记");
@@ -301,13 +450,16 @@ internal sealed partial class InventoryView
         {
             ImGui.SetTooltip("按永久保护、手动设置的整理建议或个人备注筛选。");
         }
+    }
 
-        // 第三行：堆叠体检独立筛选 + 自定义排序 + 范围与已勾选开关 + 重置筛选
-        ImGui.Spacing();
+    private void DrawStackStatusFilter(ref bool firstInRow, float rowRightEdge, float gap)
+    {
+        var width = UiTheme.Scaled(100f);
+        BeginFlowGroup(ref firstInRow, MeasureLabeledControl("堆叠：", width), rowRightEdge, gap);
         ImGui.AlignTextToFramePadding();
         ImGui.TextUnformatted("堆叠：");
         ImGui.SameLine(0f, UiTheme.Scaled(4f));
-        ImGui.SetNextItemWidth(UiTheme.Scaled(134f));
+        ImGui.SetNextItemWidth(width);
         if (ImGui.BeginCombo("##stackStatusFilter"u8, InventoryRowViewModel.GetStackStatusFilterLabel(this.model.StackStatusFilter)))
         {
             this.DrawStackStatusOption(StackStatusFilter.All, "全部物品");
@@ -322,12 +474,40 @@ internal sealed partial class InventoryView
         {
             ImGui.SetTooltip("查看分散存放或同时存有 NQ 和 HQ 的物品。可在“功能”页查看合并建议和推荐存放位置。");
         }
+    }
 
-        ImGui.SameLine(0f, UiTheme.Scaled(10f));
+    private void DrawMarketFeatureFilter(ref bool firstInRow, float rowRightEdge, float gap)
+    {
+        var width = UiTheme.Scaled(126f);
+        BeginFlowGroup(ref firstInRow, MeasureLabeledControl("市场特征：", width), rowRightEdge, gap);
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextUnformatted("市场特征：");
+        ImGui.SameLine(0f, UiTheme.Scaled(4f));
+        ImGui.SetNextItemWidth(width);
+        if (ImGui.BeginCombo("##marketFilter"u8, MarketLabels[(int)this.model.MarketFilter]))
+        {
+            for (var i = 0; i < MarketLabels.Length; i++)
+            {
+                if (ImGui.Selectable(MarketLabels[i], (int)this.model.MarketFilter == i))
+                {
+                    this.model.MarketFilter = (MarketRowFilter)i;
+                }
+            }
+
+            ImGui.EndCombo();
+        }
+    }
+
+    private void DrawSortControls(ref bool firstInRow, float rowRightEdge, float gap)
+    {
+        var comboWidth = UiTheme.Scaled(136f);
+        var dirLabel = this.model.SortDescending ? "降序 ▼" : "升序 ▲";
+        var dirWidth = ImGui.CalcTextSize(dirLabel).X + (ImGui.GetStyle().FramePadding.X * 2f);
+        BeginFlowGroup(ref firstInRow, MeasureLabeledControl("排序：", comboWidth) + UiTheme.Scaled(6f) + dirWidth, rowRightEdge, gap);
         ImGui.AlignTextToFramePadding();
         ImGui.TextUnformatted("排序：");
         ImGui.SameLine(0f, UiTheme.Scaled(4f));
-        ImGui.SetNextItemWidth(UiTheme.Scaled(140f));
+        ImGui.SetNextItemWidth(comboWidth);
         if (ImGui.BeginCombo("##sortField"u8, this.GetSortFieldLabel(this.model.SortField)))
         {
             this.DrawSortOption(InventorySortField.RetainerOrPageOrder);
@@ -345,10 +525,11 @@ internal sealed partial class InventoryView
                 this.DrawSortOption(InventorySortField.MarketOverNpcDiff);
                 this.DrawSortOption(InventorySortField.DailySaleVelocity);
             }
+
             ImGui.EndCombo();
         }
 
-        ImGui.SameLine();
+        ImGui.SameLine(0f, UiTheme.Scaled(6f));
         if (ImGui.Button(this.model.SortDescending ? "降序 ▼"u8 : "升序 ▲"u8))
         {
             this.model.SortDescending = !this.model.SortDescending;
@@ -358,8 +539,14 @@ internal sealed partial class InventoryView
         {
             ImGui.SetTooltip("点击切换升序或降序");
         }
+    }
 
-        ImGui.SameLine(0f, UiTheme.Scaled(16f));
+    private void DrawFilterSwitches(ref bool firstInRow, float rowRightEdge)
+    {
+        var frameHeight = ImGui.GetFrameHeight();
+        var innerSpacing = ImGui.GetStyle().ItemInnerSpacing.X;
+        var onlyMatWidth = frameHeight + innerSpacing + ImGui.CalcTextSize("仅显示制作材料").X;
+        BeginFlowGroup(ref firstInRow, onlyMatWidth, rowRightEdge, UiTheme.Scaled(14f));
         var onlyMat = this.model.OnlyCraftingMaterials;
         if (ImGui.Checkbox("仅显示制作材料##onlyMaterials"u8, ref onlyMat))
         {
@@ -371,9 +558,11 @@ internal sealed partial class InventoryView
             ImGui.SetTooltip("默认显示制作材料，包括可用于制作的水产品。取消勾选可查看全部物品。");
         }
 
-        ImGui.SameLine(0f, UiTheme.Scaled(12f));
+        var onlySelLabel = $"仅看已勾选 ({this.model.SelectedCount})";
+        var onlySelWidth = frameHeight + innerSpacing + ImGui.CalcTextSize(onlySelLabel).X;
+        BeginFlowGroup(ref firstInRow, onlySelWidth, rowRightEdge, UiTheme.Scaled(12f));
         var onlySel = this.model.OnlySelected;
-        if (ImGui.Checkbox($"仅看已勾选 ({this.model.SelectedCount})##onlySelected", ref onlySel))
+        if (ImGui.Checkbox($"{onlySelLabel}##onlySelected", ref onlySel))
         {
             this.model.OnlySelected = onlySel;
         }
@@ -383,52 +572,12 @@ internal sealed partial class InventoryView
             ImGui.SetTooltip("只显示本页已勾选的物品，方便核对清单。");
         }
 
-        ImGui.SameLine(0f, UiTheme.Scaled(16f));
+        var resetWidth = ImGui.CalcTextSize("重置筛选").X + (ImGui.GetStyle().FramePadding.X * 2f);
+        BeginFlowGroup(ref firstInRow, resetWidth, rowRightEdge, UiTheme.Scaled(14f));
         if (ImGui.Button("重置筛选"u8))
         {
             this.model.ResetAllFilters();
         }
-
-        ImGui.TextUnformatted("难度范围");
-        ImGui.SameLine();
-        var min = this.model.MinDifficultyScoreText;
-        var max = this.model.MaxDifficultyScoreText;
-        ImGui.SetNextItemWidth(UiTheme.Scaled(80f));
-        if (ImGui.InputTextWithHint("##minDifficulty", "下限", ref min, 16, ImGuiInputTextFlags.CharsDecimal))
-        {
-            this.model.MinDifficultyScoreText = min;
-        }
-
-        ImGui.SameLine();
-        ImGui.TextUnformatted("–");
-        ImGui.SameLine();
-        ImGui.SetNextItemWidth(UiTheme.Scaled(80f));
-        if (ImGui.InputTextWithHint("##maxDifficulty", "上限", ref max, 16, ImGuiInputTextFlags.CharsDecimal))
-        {
-            this.model.MaxDifficultyScoreText = max;
-        }
-
-        if (this.plugin.Configuration.Market.Enabled)
-        {
-            ImGui.SameLine();
-            ImGui.SetNextItemWidth(UiTheme.Scaled(170f));
-            if (ImGui.BeginCombo("市场特征", MarketLabels[(int)this.model.MarketFilter]))
-            {
-                for (var i = 0; i < MarketLabels.Length; i++)
-                {
-                    if (ImGui.Selectable(MarketLabels[i], (int)this.model.MarketFilter == i))
-                    {
-                        this.model.MarketFilter = (MarketRowFilter)i;
-                    }
-                }
-
-                ImGui.EndCombo();
-            }
-        }
-
-        ImGui.EndGroup();
-        ImGui.Spacing();
-        ImGui.Separator();
     }
 
     private void DrawExpansionCheckbox(UsageExpansionBand band, string label)

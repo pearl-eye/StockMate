@@ -259,6 +259,17 @@ internal static class UiFormat
 
     public static void PushDangerButtonStyle() => PushButtonStyle(ColorDanger);
 
+    public static void PushMutedButtonStyle()
+    {
+        var p = UiTheme.Current;
+        var baseColor = UiTheme.Rgb(p.Field);
+        var hoverColor = Vector4.Lerp(baseColor, UiTheme.Rgb(p.Edge), 0.25f);
+        ImGui.PushStyleColor(ImGuiCol.Button, baseColor);
+        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, hoverColor);
+        ImGui.PushStyleColor(ImGuiCol.ButtonActive, baseColor);
+        ImGui.PushStyleColor(ImGuiCol.Text, UiTheme.Rgb(p.Muted));
+    }
+
     private static void PushButtonStyle(Vector4 tint)
     {
         var surface = UiTheme.Rgb(UiTheme.Current.Base);
@@ -345,6 +356,49 @@ internal static class UiFormat
         tint.W *= 0.12f;
         draw.AddRectFilled(pos, pos + size, ImGui.ColorConvertFloat4ToU32(tint), size.Y / 2);
         draw.AddText(pos + pad, ImGui.ColorConvertFloat4ToU32(accentColor), label);
+    }
+
+    public static bool DrawFilterPill(string id, string label, Vector4 accentColor, bool active)
+    {
+        var pos = ImGui.GetCursorScreenPos();
+        var pad = new Vector2(8, 3) * UiTheme.Scale;
+        var size = ImGui.CalcTextSize(label) + 2 * pad;
+        var clicked = ImGui.InvisibleButton(id, size);
+        var hovered = ImGui.IsItemHovered();
+        if (hovered)
+        {
+            ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+        }
+
+        var draw = ImGui.GetWindowDrawList();
+        var tint = accentColor;
+        tint.W *= active ? 0.26f : hovered ? 0.20f : 0.12f;
+        var radius = size.Y / 2;
+        draw.AddRectFilled(pos, pos + size, ImGui.ColorConvertFloat4ToU32(tint), radius);
+        if (active)
+        {
+            var border = accentColor;
+            border.W *= 0.85f;
+            draw.AddRect(pos, pos + size, ImGui.ColorConvertFloat4ToU32(border), radius, ImDrawFlags.None, 1.2f * UiTheme.Scale);
+        }
+
+        draw.AddText(pos + pad, ImGui.ColorConvertFloat4ToU32(accentColor), label);
+        return clicked;
+    }
+
+    public static void DrawColorDotLegend(string label, Vector4 dotColor)
+    {
+        var pos = ImGui.GetCursorScreenPos();
+        var radius = UiTheme.Scaled(3.5f);
+        var dotSlot = UiTheme.Scaled(12f);
+        var lineHeight = ImGui.GetTextLineHeight();
+        var textSize = ImGui.CalcTextSize(label);
+        var totalSize = new Vector2(dotSlot + textSize.X, lineHeight);
+        ImGui.Dummy(totalSize);
+        var draw = ImGui.GetWindowDrawList();
+        var center = new Vector2(pos.X + radius + UiTheme.Scaled(1f), pos.Y + (lineHeight * 0.5f));
+        draw.AddCircleFilled(center, radius, ImGui.ColorConvertFloat4ToU32(dotColor));
+        draw.AddText(new Vector2(pos.X + dotSlot, pos.Y), ImGui.ColorConvertFloat4ToU32(ColorTextSoft), label);
     }
 
     public static void DrawStripeCardFrame(Vector2 min, Vector2 max, Vector4 stripeColor, Vector4? borderOverride = null)
