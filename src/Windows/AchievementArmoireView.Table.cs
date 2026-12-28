@@ -1,14 +1,169 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using StockMate.Achievements;
+using StockMate.Presentation;
 
 namespace StockMate.Windows;
 
 internal sealed partial class AchievementArmoireView
 {
+    private AchievementArmoireReport? cachedVisibleReport;
+    private string cachedSearchText = string.Empty;
+    private int cachedScopeFilter = -1;
+    private AchievementArmoireStatusFilter cachedStatusFilter;
+    private uint cachedKindFilter;
+    private string cachedRepurchaseShopFilter = string.Empty;
+    private int cachedSortMode = -1;
+    private List<AchievementRewardStatus> cachedVisibleEntries = [];
+    private List<(string Title, string Summary, List<AchievementRewardStatus> Items)> cachedShopGroups = [];
+    private List<AchievementRewardStatus> cachedNonRepurchasable = [];
+    private bool cachedShopGroupsBuilt;
+
+    private List<AchievementRewardStatus> GetVisibleEntries(AchievementArmoireReport report)
+    {
+        if (ReferenceEquals(this.cachedVisibleReport, report)
+            && this.cachedScopeFilter == this.scopeFilter
+            && this.cachedStatusFilter == this.statusFilter
+            && this.cachedKindFilter == this.kindFilter
+            && this.cachedSortMode == this.sortMode
+            && string.Equals(this.cachedSearchText, this.searchText, StringComparison.Ordinal)
+            && string.Equals(this.cachedRepurchaseShopFilter, this.repurchaseShopFilter, StringComparison.Ordinal))
+        {
+            return this.cachedVisibleEntries;
+        }
+
+        // 仅纳入当前角色已达成的成就（未达成成就不展示）
+        IEnumerable<AchievementRewardStatus> query = report.Entries.Where(static s => s.Completed);
+
+        query = this.scopeFilter switch
+        {
+            ScopeFilterArmoireOnly => query.Where(static s => s.Entry.CanStoreInArmoire),
+            ScopeFilterNonArmoireOnly => query.Where(static s => !s.Entry.CanStoreInArmoire),
+            _ => query,
+        };
+
+        var term = this.searchText.Trim();
+        if (term.Length > 0)
+        {
+            query = query.Where(s =>
+                s.Entry.AchievementName.Contains(term, StringComparison.OrdinalIgnoreCase)
+                || s.Entry.ItemName.Contains(term, StringComparison.OrdinalIgnoreCase)
+                || s.Entry.ItemUiCategoryName.Contains(term, StringComparison.OrdinalIgnoreCase)
+                || s.Entry.AchievementId.ToString(CultureInfo.InvariantCulture).Contains(term, StringComparison.Ordinal)
+                || s.Entry.ItemId.ToString(CultureInfo.InvariantCulture).Contains(term, StringComparison.Ordinal)
+                || (s.Entry.RepurchaseShopName?.Contains(term, StringComparison.OrdinalIgnoreCase) ?? false)
+                || s.HeldLocations.Any(loc => loc.Contains(term, StringComparison.OrdinalIgnoreCase)));
+        }
+
+        query = this.statusFilter switch
+        {
+            AchievementArmoireStatusFilter.Unclaimed => query.Where(static s => s.State == AchievementRewardState.Unclaimed),
+            AchievementArmoireStatusFilter.PendingStore => query.Where(static s => s.State == AchievementRewardState.ClaimedPendingStore),
+            AchievementArmoireStatusFilter.Unused => query.Where(static s => s.State == AchievementRewardState.ClaimedUnused),
+            AchievementArmoireStatusFilter.Missing => query.Where(static s => s.State == AchievementRewardState.ClaimedMissing),
+            AchievementArmoireStatusFilter.CabinetUnknown => query.Where(static s => s.State == AchievementRewardState.ClaimedCabinetUnknown),
+            AchievementArmoireStatusFilter.InArmoire => query.Where(static s => s.State == AchievementRewardState.InArmoire),
+            AchievementArmoireStatusFilter.CompletedResolved => query.Where(static s => s.State == AchievementRewardState.CompletedResolved),
+            AchievementArmoireStatusFilter.AllCompleted => query,
+            _ => query.Where(static s => s.State is AchievementRewardState.Unclaimed
+                or AchievementRewardState.ClaimedPendingStore
+                or AchievementRewardState.ClaimedUnused
+                or AchievementRewardState.ClaimedMissing
+                or AchievementRewardState.ClaimedCabinetUnknown),
+        };
+
+        if (this.kindFilter != 0)
+        {
+            var kindId = this.kindFilter;
+            query = query.Where(s => s.Entry.KindId == kindId);
+        }
+
+        if (this.repurchaseShopFilter == ShopFilterRepurchasableOnly)
+        {
+            query = query.Where(static s => s.Entry.CanRepurchase);
+        }
+        else if (!string.IsNullOrEmpty(this.repurchaseShopFilter))
+        {
+            var targetShop = this.repurchaseShopFilter;
+            query = query.Where(s => string.Equals(s.Entry.RepurchaseShopName, targetShop, StringComparison.Ordinal));
+        }
+
+        this.cachedVisibleEntries = this.sortMode switch
+        {
+            SortByCatalogOrder => query.ToList(),
+            SortByItemName => query
+                .OrderBy(static s => s.Entry.ItemName, StringComparer.CurrentCultureIgnoreCase)
+                .ThenBy(static s => s.Entry.AchievementId)
+                .ToList(),
+            SortByRepurchasePrice => query
+                .OrderByDescending(static s => s.Entry.CanRepurchase ? s.Entry.RepurchasePrice : 0u)
+                .ThenBy(static s => GetStatePriority(s.State))
+                .ToList(),
+            SortByRepurchaseShop => query
+                .OrderByDescending(static s => s.Entry.CanRepurchase)
+                .ThenBy(static s => s.Entry.RepurchaseShopName ?? string.Empty, StringComparer.CurrentCulture)
+                .ThenBy(static s => GetStatePriority(s.State))
+                .ThenByDescending(static s => s.Entry.RepurchasePrice)
+                .ThenBy(static s => s.Entry.ItemName, StringComparer.CurrentCultureIgnoreCase)
+                .ToList(),
+            _ => query
+                .OrderBy(static s => GetStatePriority(s.State))
+                .ThenByDescending(static s => s.Entry.CanStoreInArmoire)
+                .ToList(),
+        };
+
+        this.cachedVisibleReport = report;
+        this.cachedSearchText = this.searchText;
+        this.cachedScopeFilter = this.scopeFilter;
+        this.cachedStatusFilter = this.statusFilter;
+        this.cachedKindFilter = this.kindFilter;
+        this.cachedRepurchaseShopFilter = this.repurchaseShopFilter;
+        this.cachedSortMode = this.sortMode;
+        this.cachedShopGroupsBuilt = false;
+        return this.cachedVisibleEntries;
+    }
+
+    private void EnsureShopGroupsBuilt(List<AchievementRewardStatus> visible)
+    {
+        if (this.cachedShopGroupsBuilt)
+        {
+            return;
+        }
+
+        this.cachedShopGroups = visible
+            .Where(static s => s.Entry.CanRepurchase)
+            .GroupBy(static s => s.Entry.RepurchaseShopName!, StringComparer.Ordinal)
+            .OrderBy(static g => g.Key, StringComparer.CurrentCulture)
+            .Select(static g =>
+            {
+                var groupItems = g.ToList();
+                var missingCount = 0;
+                var missingGil = 0L;
+                var totalGil = 0L;
+                for (var i = 0; i < groupItems.Count; i++)
+                {
+                    var item = groupItems[i];
+                    totalGil += item.Entry.RepurchasePrice;
+                    if (item.State == AchievementRewardState.ClaimedMissing)
+                    {
+                        missingCount++;
+                        missingGil += item.Entry.RepurchasePrice;
+                    }
+                }
+
+                var summary = missingCount > 0
+                    ? $"待回购 {missingCount} 项（小计 {UiFormat.FormatGil(missingGil)}） / 共 {groupItems.Count} 项"
+                    : $"共 {groupItems.Count} 项（回购参考总价 {UiFormat.FormatGil(totalGil)}）";
+                return ($"失物管理人 · {g.Key}", summary, groupItems);
+            })
+            .ToList();
+        this.cachedNonRepurchasable = visible.Where(static s => !s.Entry.CanRepurchase).ToList();
+        this.cachedShopGroupsBuilt = true;
+    }
     private void DrawTable(
         List<AchievementRewardStatus> visible,
         AchievementArmoireReport report,
@@ -16,23 +171,15 @@ internal sealed partial class AchievementArmoireView
     {
         if (visible.Count == 0)
         {
-            var emptyText = report.CompletedCount == 0
-                ? "达成带有道具奖励的成就后，可在这里查看奖励。"
-                : report.ActionableCount == 0
-                    && this.statusFilter == StatusFilterAllActionable
-                    && this.scopeFilter == ScopeFilterAll
-                    && this.kindFilter == 0
-                    && string.IsNullOrEmpty(this.repurchaseShopFilter)
-                    && this.searchText.Trim().Length == 0
-                    ? "所有已达成的成就奖励均已处理完毕。"
-                    : "请调整筛选条件，查看更多成就。";
-            UiFormat.DrawColoredText(UiFormat.ColorSuccess, emptyText);
+            this.DrawEmptyState(report);
             return;
         }
 
-        var tableHeight = MathF.Max(UiTheme.Scaled(200f), ImGui.GetContentRegionAvail().Y);
+        var avail = ImGui.GetContentRegionAvail();
+        var tableHeight = MathF.Max(UiTheme.Scaled(200f), avail.Y);
+        var innerWidth = AchievementArmoireUiHelpers.ComputeTableInnerWidth(avail.X, UiTheme.Scale);
         if (!ImGui.BeginTable(
-                "StockMateAchievementArmoireTable"u8,
+                "StockMateAchievementArmoireTableV2"u8,
                 7,
                 ImGuiTableFlags.BordersOuter
                     | ImGuiTableFlags.BordersInnerV
@@ -42,7 +189,8 @@ internal sealed partial class AchievementArmoireView
                     | ImGuiTableFlags.ScrollX
                     | ImGuiTableFlags.ScrollY
                     | ImGuiTableFlags.SizingFixedFit,
-                new Vector2(0f, tableHeight)))
+                new Vector2(0f, tableHeight),
+                innerWidth))
         {
             return;
         }
@@ -53,42 +201,29 @@ internal sealed partial class AchievementArmoireView
         ImGui.TableSetupColumn("成就"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(162f));
         ImGui.TableSetupColumn("分类"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(112f));
         ImGui.TableSetupColumn("当前持有"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(132f));
-        ImGui.TableSetupColumn("处理建议 / 回购信息"u8, ImGuiTableColumnFlags.WidthStretch, 240f);
-        ImGui.TableSetupColumn("操作"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(56f));
+        ImGui.TableSetupColumn("处理建议 / 回购信息"u8, ImGuiTableColumnFlags.WidthStretch, 1f);
+        ImGui.TableSetupColumn("操作"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(60f));
         ImGui.TableHeadersRow();
 
         if (this.groupRepurchaseByShop)
         {
-            var grouped = visible
-                .Where(static s => s.Entry.CanRepurchase)
-                .GroupBy(static s => s.Entry.RepurchaseShopName!, StringComparer.Ordinal)
-                .OrderBy(static g => g.Key, StringComparer.CurrentCulture)
-                .ToList();
-            var nonRepurchasable = visible.Where(static s => !s.Entry.CanRepurchase).ToList();
-
-            foreach (var shopGroup in grouped)
+            this.EnsureShopGroupsBuilt(visible);
+            for (var i = 0; i < this.cachedShopGroups.Count; i++)
             {
-                var groupItems = shopGroup.ToList();
-                var missingItems = groupItems.Where(static s => s.State == AchievementRewardState.ClaimedMissing).ToList();
-                var missingGil = missingItems.Sum(static s => (long)s.Entry.RepurchasePrice);
-                var totalGil = groupItems.Sum(static s => (long)s.Entry.RepurchasePrice);
-                var summaryText = missingItems.Count > 0
-                    ? $"待回购 {missingItems.Count} 项（小计 {UiFormat.FormatGil(missingGil)}） / 共 {groupItems.Count} 项"
-                    : $"共 {groupItems.Count} 项（回购参考总价 {UiFormat.FormatGil(totalGil)}）";
-
-                DrawShopGroupHeaderRow($"失物管理人 · {shopGroup.Key}", summaryText);
-                foreach (var status in groupItems)
+                var shopGroup = this.cachedShopGroups[i];
+                DrawShopGroupHeaderRow(shopGroup.Title, shopGroup.Summary);
+                for (var j = 0; j < shopGroup.Items.Count; j++)
                 {
-                    this.DrawStatusRow(status, service);
+                    this.DrawStatusRow(shopGroup.Items[j], service);
                 }
             }
 
-            if (nonRepurchasable.Count > 0)
+            if (this.cachedNonRepurchasable.Count > 0)
             {
-                DrawShopGroupHeaderRow("其他奖励", $"共 {nonRepurchasable.Count} 项");
-                foreach (var status in nonRepurchasable)
+                DrawShopGroupHeaderRow("其他奖励", $"共 {this.cachedNonRepurchasable.Count} 项");
+                for (var i = 0; i < this.cachedNonRepurchasable.Count; i++)
                 {
-                    this.DrawStatusRow(status, service);
+                    this.DrawStatusRow(this.cachedNonRepurchasable[i], service);
                 }
             }
         }
@@ -103,6 +238,112 @@ internal sealed partial class AchievementArmoireView
         ImGui.EndTable();
     }
 
+    private void DrawEmptyState(AchievementArmoireReport report)
+    {
+        var hasAdditionalFilters = this.scopeFilter != ScopeFilterAll
+            || this.kindFilter != 0
+            || !string.IsNullOrEmpty(this.repurchaseShopFilter)
+            || this.searchText.Trim().Length > 0;
+        var emptyKind = AchievementArmoireUiHelpers.ResolveEmptyState(
+            report.CompletedCount,
+            report.ActionableCount,
+            this.statusFilter,
+            hasAdditionalFilters);
+
+        ImGui.Spacing();
+        if (emptyKind == AchievementArmoireEmptyKind.NoCompletedAchievements)
+        {
+            UiFormat.DrawColoredText(UiFormat.ColorMuted, "达成带有道具奖励的成就后，可在这里查看奖励。");
+            return;
+        }
+
+        if (emptyKind == AchievementArmoireEmptyKind.AllActionableResolved)
+        {
+            this.DrawCompletedSummaryCard(report);
+            return;
+        }
+
+        UiFormat.DrawColoredText(UiFormat.ColorMuted, "当前筛选条件下没有符合的成就奖励。");
+        ImGui.Spacing();
+        if (ImGui.Button("重置筛选##armoireEmptyReset"u8))
+        {
+            this.ResetFilters();
+        }
+
+        if (this.statusFilter != AchievementArmoireStatusFilter.AllCompleted && report.CompletedCount > 0)
+        {
+            ImGui.SameLine(0f, UiTheme.Scaled(8f));
+            if (ImGui.Button($"查看全部已达成奖励 ({InventoryUiHelpers.FormatCount(report.CompletedCount)})##armoireEmptyViewAll"))
+            {
+                this.ResetFilters();
+                this.statusFilter = AchievementArmoireStatusFilter.AllCompleted;
+            }
+        }
+    }
+
+    private void DrawCompletedSummaryCard(AchievementArmoireReport report)
+    {
+        var availX = ImGui.GetContentRegionAvail().X;
+        var cardWidth = availX > 0f ? MathF.Min(availX, UiTheme.Scaled(660f)) : UiTheme.Scaled(660f);
+        var padX = UiTheme.Scaled(18f);
+        var padY = UiTheme.Scaled(14f);
+        var cardTop = ImGui.GetCursorScreenPos();
+        var draw = ImGui.GetWindowDrawList();
+
+        draw.ChannelsSplit(2);
+        draw.ChannelsSetCurrent(1);
+
+        ImGui.SetCursorScreenPos(new Vector2(cardTop.X + padX, cardTop.Y + padY));
+        ImGui.BeginGroup();
+        var wrapLocalX = ImGui.GetCursorPosX() + MathF.Max(UiTheme.Scaled(120f), cardWidth - (padX * 2f));
+        ImGui.PushTextWrapPos(wrapLocalX);
+        UiFormat.DrawColoredText(UiFormat.ColorSuccess, "所有已达成的成就奖励均已处理完毕");
+        ImGui.Spacing();
+        UiFormat.DrawColoredText(
+            UiFormat.ColorMuted,
+            $"已记录 {InventoryUiHelpers.FormatCount(report.CompletedCount)} 项已达成奖励（已存入收藏柜 {InventoryUiHelpers.FormatCount(report.InArmoireCount)} 项，其他已解锁 {InventoryUiHelpers.FormatCount(report.CompletedResolvedCount)} 项）。");
+        ImGui.PopTextWrapPos();
+
+        ImGui.Spacing();
+        ImGui.Spacing();
+
+        var viewAllLabel = $"查看全部已达成奖励 ({InventoryUiHelpers.FormatCount(report.CompletedCount)})";
+        UiFormat.PushGoldButtonStyle();
+        var viewAllClicked = ImGui.Button($"{viewAllLabel}##armoireViewAllCompleted");
+        UiFormat.PopButtonStyle();
+        if (viewAllClicked)
+        {
+            this.statusFilter = AchievementArmoireStatusFilter.AllCompleted;
+        }
+
+        if (report.InArmoireCount > 0)
+        {
+            var viewArmoireLabel = $"查看已存入收藏柜 ({InventoryUiHelpers.FormatCount(report.InArmoireCount)})";
+            var buttonWidth = ImGui.CalcTextSize(viewArmoireLabel).X + (ImGui.GetStyle().FramePadding.X * 2f);
+            var buttonGap = UiTheme.Scaled(8f);
+            if (!InventoryUiHelpers.ShouldWrapFlowItem(ImGui.GetItemRectMax().X, buttonWidth, cardTop.X + cardWidth - padX, isFirstInRow: false, buttonGap))
+            {
+                ImGui.SameLine(0f, buttonGap);
+            }
+
+            if (ImGui.Button($"{viewArmoireLabel}##armoireViewInArmoire"))
+            {
+                this.statusFilter = AchievementArmoireStatusFilter.InArmoire;
+            }
+        }
+
+        ImGui.EndGroup();
+        var contentBottom = ImGui.GetItemRectMax().Y;
+        var cardBottom = new Vector2(cardTop.X + cardWidth, contentBottom + padY);
+
+        draw.ChannelsSetCurrent(0);
+        UiFormat.DrawStripeCardFrame(cardTop, cardBottom, UiFormat.ColorSuccess);
+        draw.ChannelsMerge();
+
+        ImGui.SetCursorScreenPos(new Vector2(cardTop.X, cardBottom.Y + UiTheme.Scaled(8f)));
+        ImGui.Dummy(Vector2.Zero);
+    }
+
     private static void DrawShopGroupHeaderRow(string title, string summary)
     {
         ImGui.TableNextRow();
@@ -110,13 +351,16 @@ internal sealed partial class AchievementArmoireView
             ImGuiTableBgTarget.RowBg0,
             UiTheme.RgbU32(UiTheme.Current.Active, UiTheme.Current.IsLight ? 0.25f : 0.30f));
         ImGui.TableNextColumn();
+        ImGui.AlignTextToFramePadding();
         UiFormat.DrawColoredText(UiFormat.ColorGold, "商店分组");
         ImGui.TableNextColumn();
+        ImGui.AlignTextToFramePadding();
         UiFormat.DrawColoredText(UiFormat.ColorGold, title);
         ImGui.TableNextColumn();
         ImGui.TableNextColumn();
         ImGui.TableNextColumn();
         ImGui.TableNextColumn();
+        ImGui.AlignTextToFramePadding();
         UiFormat.DrawColoredText(UiFormat.ColorGoldMuted, summary);
         ImGui.TableNextColumn();
     }
@@ -124,23 +368,33 @@ internal sealed partial class AchievementArmoireView
     private void DrawStatusRow(AchievementRewardStatus status, AchievementArmoireService service)
     {
         var entry = status.Entry;
+        var rowHeight = ImGui.GetFrameHeight();
         ImGui.TableNextRow();
         ImGui.PushID((int)entry.AchievementId);
 
         // 1. 状态
         ImGui.TableNextColumn();
+        ImGui.AlignTextToFramePadding();
         UiFormat.DrawColoredText(GetStateColor(status.State), GetStateLabel(status));
         if (ImGui.IsItemHovered())
         {
             ImGui.SetTooltip(GetStateTooltip(status));
         }
 
-        // 2. 奖励道具（图标 + 道具名 + 收藏柜/类型标注）
+        // 2. 奖励道具（20px 居中图标 + 道具名 + 收藏柜/类型标注）
         ImGui.TableNextColumn();
-        UiFormat.DrawGameIcon(this.plugin.TextureProvider, entry.ItemIconId, false, 18f);
+        var cellTopY = ImGui.GetCursorPosY();
+        var iconOffsetY = MathF.Max(0f, (rowHeight - UiTheme.Scaled(20f)) * 0.5f);
+        if (iconOffsetY > 0f)
+        {
+            ImGui.SetCursorPosY(cellTopY + iconOffsetY);
+        }
+
+        UiFormat.DrawGameIcon(this.plugin.TextureProvider, entry.ItemIconId, false, 20f);
         UiFormat.TryCopyItemNameOnClick(entry.ItemName);
         var iconHovered = ImGui.IsItemHovered();
         ImGui.SameLine(0f, UiTheme.Scaled(6f));
+        ImGui.SetCursorPosY(cellTopY);
         ImGui.AlignTextToFramePadding();
         var typeTag = entry.CanStoreInArmoire
             ? "[收藏柜]"
@@ -164,6 +418,7 @@ internal sealed partial class AchievementArmoireView
 
         // 3. 成就
         ImGui.TableNextColumn();
+        ImGui.AlignTextToFramePadding();
         ImGui.TextUnformatted(entry.AchievementName);
         if (ImGui.IsItemHovered())
         {
@@ -174,6 +429,7 @@ internal sealed partial class AchievementArmoireView
 
         // 4. 分类
         ImGui.TableNextColumn();
+        ImGui.AlignTextToFramePadding();
         if (entry.CategoryPath.Length > 0)
         {
             ImGui.TextUnformatted(entry.CategoryPath);
@@ -190,6 +446,7 @@ internal sealed partial class AchievementArmoireView
 
         // 5. 当前持有
         ImGui.TableNextColumn();
+        ImGui.AlignTextToFramePadding();
         if (status.HeldLocations.Count > 0)
         {
             var locationText = string.Join("、", status.HeldLocations);
@@ -225,21 +482,24 @@ internal sealed partial class AchievementArmoireView
 
         // 6. 处理建议 / 回购信息
         ImGui.TableNextColumn();
+        ImGui.AlignTextToFramePadding();
         this.DrawAdviceCell(status);
 
         // 7. 一键定位游戏内对应成就
         ImGui.TableNextColumn();
+        bool locateClicked;
         if (status.State == AchievementRewardState.Unclaimed)
         {
             UiFormat.PushGoldButtonStyle();
-            if (ImGui.SmallButton("定位##locateAch"u8))
-            {
-                this.LocateAchievement(service, entry);
-            }
-
+            locateClicked = ImGui.Button("定位##locateAch"u8);
             UiFormat.PopButtonStyle();
         }
-        else if (ImGui.SmallButton("定位##locateAch"u8))
+        else
+        {
+            locateClicked = ImGui.Button("定位##locateAch"u8);
+        }
+
+        if (locateClicked)
         {
             this.LocateAchievement(service, entry);
         }
