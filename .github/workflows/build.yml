@@ -158,3 +158,10 @@ jobs:
               gh api -X DELETE "repos/$REPOSITORY/releases/$rel_id" </dev/null
             fi
           done <<< "$old_releases"
+
+  release-download-badge:
+    needs: release
+    if: needs.release.result == 'success'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release-download-badge.yml

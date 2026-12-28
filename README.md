@@ -6,7 +6,7 @@
 
 <p>
   <a href="https://github.com/pearl-eye/StockMate/releases"><img alt="最新版本" src="https://img.shields.io/github/v/release/pearl-eye/StockMate?display_name=release&label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC&style=for-the-badge&color=C8A96E" /></a>
-  <a href="https://github.com/pearl-eye/StockMate/releases"><img alt="累计下载" src="https://img.shields.io/github/downloads/pearl-eye/StockMate/total?label=%E7%B4%AF%E8%AE%A1%E4%B8%8B%E8%BD%BD&style=for-the-badge&color=2EA043" /></a>
+  <a href="https://github.com/pearl-eye/StockMate/releases"><img alt="累计有效插件 ZIP 下载量（含已记录历史版本）" src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fpearl-eye%2FDalamud-Plugins-CN%2Fmain%2Fdownload-history.json&amp;query=%24.counts.StockMate&amp;label=%E7%B4%AF%E8%AE%A1%E4%B8%8B%E8%BD%BD&amp;style=for-the-badge&amp;color=2EA043" /></a>
   <a href="https://github.com/pearl-eye/Dalamud-Plugins-CN"><img alt="Dalamud CN API 15" src="https://img.shields.io/badge/Dalamud%20CN-API%2015-3B82F6?style=for-the-badge" /></a>
   <a href="https://github.com/pearl-eye/StockMate/actions/workflows/build.yml"><img alt="构建状态" src="https://img.shields.io/github/actions/workflow/status/pearl-eye/StockMate/build.yml?branch=main&label=%E6%9E%84%E5%BB%BA%E7%8A%B6%E6%80%81&style=for-the-badge" /></a>
 </p>

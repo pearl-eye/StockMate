@@ -1,0 +1,49 @@
+name: Display cumulative ZIP downloads
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/release-download-badge.yml
+  release:
+    types: [published]
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-download-badge
+  cancel-in-progress: false
+
+jobs:
+  badge:
+    if: github.repository == 'pearl-eye/StockMate'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Add the cumulative download badge to the latest release notes
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          release="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest")"
+          id="$(jq -er '.id' <<<"$release")"
+          marker='<!-- cumulative-zip-downloads -->'
+          if jq -er --arg marker "$marker" '(.body // "") | contains($marker)' <<<"$release" >/dev/null; then
+            echo 'Cumulative download badge already present.'
+            exit 0
+          fi
+          badge='[![累计 ZIP 下载](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fpearl-eye%2FDalamud-Plugins-CN%2Fmain%2Fdownload-history.json&query=%24.counts.StockMate&label=%E7%B4%AF%E8%AE%A1%E4%B8%8B%E8%BD%BD&style=for-the-badge&color=2EA043)](https://github.com/pearl-eye/Dalamud-Plugins-CN/blob/main/download-history.json)'
+          note='累计有效插件 ZIP 下载量（含已删除版本的已记录历史下载；由订阅索引同步）。'
+          current="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest")"
+          if ! jq -en --argjson prior "$release" --argjson current "$current" '$prior.id == $current.id and $prior.body == $current.body' >/dev/null; then
+            echo 'Latest release or notes changed; refusing to overwrite.'
+            exit 1
+          fi
+          jq --arg marker "$marker" --arg badge "$badge" --arg note "$note" \
+            '{body: ((.body // "") + "\n\n" + $marker + "\n" + $badge + "\n\n" + $note + "\n")}' \
+            <<<"$current" | gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$id" --input - --silent
+          echo "Cumulative download badge added to release $id."
