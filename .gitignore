@@ -5,6 +5,8 @@ src/Vendor/**/obj/
 bin/
 obj/
 artifacts/
+TestResults/
+.codegraph/
 icons/
 AGENTS.md
 git规范.md
