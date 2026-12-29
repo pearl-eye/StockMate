@@ -35,7 +35,7 @@ public sealed class UniversalisClient : IDisposable
         if (ids.Length is 0 or > 100 || ids.Contains(0u))
         {
             return Task.FromResult(new MarketFetchResult<MarketAggregatedResult>(
-                MarketFetchStatus.ClientError, Error: "每次需要提供 1 至 100 个有效物品编号。"));
+                MarketFetchStatus.ClientError, Error: "无法查询所选物品的市价，请刷新库存后重试。"));
         }
 
         var world = MarketWorldCatalog.Normalize(homeWorldId);
@@ -143,14 +143,14 @@ public sealed class UniversalisClient : IDisposable
                 var header = response.Headers.RetryAfter;
                 var delay = header?.Delta ?? (header?.Date - this.clock.GetUtcNow()) ?? TimeSpan.FromSeconds(60);
                 return new(MarketFetchStatus.RateLimited, StatusCode: code,
-                    RetryAfter: delay < TimeSpan.Zero ? TimeSpan.Zero : delay, Error: "市场查询受到频率限制。");
+                    RetryAfter: delay < TimeSpan.Zero ? TimeSpan.Zero : delay, Error: "市价查询过于频繁，请稍后重试。");
             }
 
             if (!response.IsSuccessStatusCode)
             {
                 return new((int)code >= 500 || code == HttpStatusCode.RequestTimeout
                     ? MarketFetchStatus.TransientError : MarketFetchStatus.ClientError,
-                    StatusCode: code, Error: $"市场查询失败，HTTP {(int)code}");
+                    StatusCode: code, Error: "暂时无法获取市价，请稍后重试。");
             }
 
             var body = await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
@@ -160,11 +160,11 @@ public sealed class UniversalisClient : IDisposable
         catch (OperationCanceledException)
         {
             return ct.IsCancellationRequested ? new(MarketFetchStatus.Cancelled)
-                : new(MarketFetchStatus.TransientError, Error: "市场查询超时。");
+                : new(MarketFetchStatus.TransientError, Error: "市价查询超时，请稍后重试。");
         }
         catch (Exception ex) when (ex is HttpRequestException or JsonException or OverflowException)
         {
-            return new(MarketFetchStatus.TransientError, Error: $"市场查询失败，{ex.Message}");
+            return new(MarketFetchStatus.TransientError, Error: "暂时无法获取市价，请稍后重试。");
         }
     }
 }

@@ -58,7 +58,7 @@ public sealed record SpecialWeaponClassification(
     {
         if (this.Role == SpecialWeaponItemRole.UltimateTotem)
         {
-            return $"特殊武器 · {this.StageName}低保";
+            return $"特殊武器 · {this.StageName}图腾";
         }
 
         var hasDistinctStage = !string.IsNullOrWhiteSpace(this.StageName)

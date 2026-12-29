@@ -25,7 +25,7 @@ internal enum WhitelistSortField
 /// </summary>
 internal sealed partial class WhitelistView
 {
-    private const string ClearAllPopupId = "确认清空白名单？###StockMateWhitelistClearAll";
+    private const string ClearAllPopupId = "清空白名单###StockMateWhitelistClearAll";
     private static Vector2 ModalButtonSize => new(UiTheme.Scaled(160f), 0f);
 
     private readonly Plugin plugin;
@@ -113,16 +113,16 @@ internal sealed partial class WhitelistView
     {
         var store = this.plugin.ManualOverrides;
 
-        UiFormat.DrawColoredText(UiFormat.ColorGold, "白名单与手动设置");
+        UiFormat.DrawColoredText(UiFormat.ColorGold, "白名单与手动标记");
         ImGui.SameLine(0f, UiTheme.Scaled(14f));
         UiFormat.DrawColoredText(
             UiFormat.ColorMuted,
-            $"共 {store.Groups.Count} 个自定义组 · {store.Count} 种物品  |  永久保护 {store.ProtectedCount} 种  |  手动标记 {store.VerdictOverrideCount} 种");
+            $"永久保护 {store.ProtectedCount} 种 · 手动标记 {store.VerdictOverrideCount} 种");
         if (!this.plugin.Knowledge.IsReady)
         {
             UiFormat.DrawColoredText(
                 UiFormat.ColorWarning,
-                "正在读取材料用途，完成后会自动更新用途和处理建议。");
+                "正在读取材料用途和整理建议…");
         }
 
         ImGui.Spacing();
@@ -137,7 +137,7 @@ internal sealed partial class WhitelistView
         var searchTabFlags = this.requestedSubTab == 2 ? ImGuiTabItemFlags.SetSelected : ImGuiTabItemFlags.None;
         this.requestedSubTab = -1;
 
-        if (ImGui.BeginTabItem($"白名单 ({store.Count})###WlListTab", listTabFlags))
+        if (ImGui.BeginTabItem($"物品列表 ({store.Count})###WlListTab", listTabFlags))
         {
             ImGui.Spacing();
             this.DrawExistingWhitelistTab(store);
@@ -207,8 +207,8 @@ internal sealed partial class WhitelistView
                 if (scopeCount == 0)
                 {
                     ImGui.TextWrapped(this.IsViewingCustomGroup
-                        ? "当前白名单组暂无物品。可点击上方「+ 搜索添加物品到本组」，或在「装备与爆发药预设」中按预设导入。"
-                        : "白名单为空。选择「装备与爆发药预设」可以按预设新建独立白名单组批量导入，也可以在「搜索全部物品」中按名称或 ID 添加物品。");
+                        ? "本组暂无物品。点击「+ 添加物品」可搜索并加入本组。"
+                        : "可按预设批量添加制作材料，或按名称、ID 搜索物品。");
                     ImGui.Spacing();
                     UiFormat.PushGoldButtonStyle();
                     if (ImGui.Button("查看装备与爆发药预设"u8))
@@ -231,7 +231,7 @@ internal sealed partial class WhitelistView
                 else if (visibleRows.Count == 0)
                 {
                     ImGui.TextWrapped(this.onlySelected && this.selectedItemIds.Count == 0
-                        ? "尚未勾选物品。取消「仅看已勾选」即可查看当前分组物品。"
+                        ? "尚未勾选物品。请在「更多」中取消「仅看已勾选」。"
                         : "没有符合筛选条件的物品。");
                 }
                 else
@@ -278,7 +278,7 @@ internal sealed partial class WhitelistView
 
         if (ImGui.IsItemHovered())
         {
-            ImGui.SetTooltip(this.sortDescending ? "当前降序，点击切换为升序" : "当前升序，点击切换为降序");
+            ImGui.SetTooltip(this.sortDescending ? "点击改为升序" : "点击改为降序");
         }
 
         ImGui.SameLine(0f, UiTheme.Scaled(10f));
@@ -426,7 +426,7 @@ internal sealed partial class WhitelistView
 
         ImGui.SameLine(0f, UiTheme.Scaled(10f));
         ImGui.AlignTextToFramePadding();
-        ImGui.TextUnformatted("等级：");
+        ImGui.TextUnformatted("配方等级：");
         ImGui.SameLine(0f, UiTheme.Scaled(4f));
         var parsedMin = InventoryRowViewModel.ParseOptionalLevel(this.usageLevelMinText);
         var parsedMax = InventoryRowViewModel.ParseOptionalLevel(this.usageLevelMaxText);
@@ -467,7 +467,7 @@ internal sealed partial class WhitelistView
         IReadOnlyList<WhitelistRow> visibleRows)
     {
         // 合并为清爽单行：勾选 + 常用操作 + [更多 ▼]
-        if (ImGui.SmallButton("全选##wlSelAll"u8))
+        if (ImGui.SmallButton("全选当前列表##wlSelAll"u8))
         {
             var changed = false;
             foreach (var row in visibleRows)
@@ -479,7 +479,7 @@ internal sealed partial class WhitelistView
         }
 
         ImGui.SameLine(0f, UiTheme.Scaled(4f));
-        if (ImGui.SmallButton("取消##wlSelClr"u8))
+        if (ImGui.SmallButton("取消勾选##wlSelClr"u8))
         {
             if (this.selectedItemIds.Count > 0)
             {
@@ -501,7 +501,7 @@ internal sealed partial class WhitelistView
         if (this.IsViewingCustomGroup)
         {
             UiFormat.PushAmberButtonStyle();
-            if (ImGui.SmallButton("从本组移出##wlRmFromGrp"u8))
+            if (ImGui.SmallButton("移出本组##wlRmFromGrp"u8))
             {
                 var removed = store.RemoveRangeFromGroup(this.selectedItemIds.ToList(), this.activeGroupFilterId);
                 if (removed > 0) this.plugin.SaveConfiguration();
@@ -513,13 +513,13 @@ internal sealed partial class WhitelistView
             UiFormat.PopButtonStyle();
             if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
             {
-                ImGui.SetTooltip("仅从当前白名单组移出；若同时属于其他分组将继续保留保护。");
+                ImGui.SetTooltip("移出后，仍在其他分组的物品继续受保护。");
             }
 
             ImGui.SameLine(0f, UiTheme.Scaled(6f));
         }
 
-        if (ImGui.SmallButton("加入其他组…##wlCopyToGrp"u8))
+        if (ImGui.SmallButton("加入分组…##wlCopyToGrp"u8))
         {
             ImGui.OpenPopup("##wlBatchAssignGrpPop"u8);
         }
@@ -545,16 +545,20 @@ internal sealed partial class WhitelistView
         {
             ImGui.SameLine(0f, UiTheme.Scaled(6f));
             UiFormat.PushAmberButtonStyle();
-            if (ImGui.SmallButton("移出白名单##wlClearAllSel"u8))
+            if (ImGui.SmallButton("删除所选记录##wlClearAllSel"u8))
             {
                 var removed = store.ClearRange(this.selectedItemIds.ToList());
                 if (removed > 0) this.plugin.SaveConfiguration();
                 this.selectedItemIds.Clear();
                 this.selectionRevision++;
-                this.ShowToast($"已将 {removed} 种物品移出全部白名单。");
+                this.ShowToast($"已删除 {removed} 条记录。");
             }
 
             UiFormat.PopButtonStyle();
+            if (ImGui.IsItemHovered())
+            {
+                ImGui.SetTooltip("将所选物品移出所有分组，并清除手动标记和备注。");
+            }
         }
 
         ImGui.EndDisabled();
@@ -588,22 +592,22 @@ internal sealed partial class WhitelistView
 
             ImGui.Separator();
 
-            if (this.IsViewingCustomGroup && ImGui.MenuItem("将所选彻底移出全部白名单##moClearAll", string.Empty, false, hasSelection))
+            if (this.IsViewingCustomGroup && ImGui.MenuItem("删除所选记录（移出所有分组并清除标记和备注）##moClearAll", string.Empty, false, hasSelection))
             {
                 var removed = store.ClearRange(this.selectedItemIds.ToList());
                 if (removed > 0) this.plugin.SaveConfiguration();
                 this.selectedItemIds.Clear();
                 this.selectionRevision++;
-                this.ShowToast($"已将 {removed} 种物品移出全部白名单。");
+                this.ShowToast($"已删除 {removed} 条记录。");
             }
 
-            if (ImGui.MenuItem("取消所选永久保护（保留备注）##moUnlock", string.Empty, false, hasSelection))
+            if (ImGui.MenuItem("移出所有分组（保留标记和备注）##moUnlock", string.Empty, false, hasSelection))
             {
                 var unlocked = store.RemoveProtectionRange(this.selectedItemIds.ToList());
                 if (unlocked > 0) this.plugin.SaveConfiguration();
                 this.selectedItemIds.Clear();
                 this.selectionRevision++;
-                this.ShowToast(unlocked > 0 ? $"已取消 {unlocked} 种物品的永久保护。" : "所选物品均未开启永久保护。");
+                this.ShowToast(unlocked > 0 ? $"已取消 {unlocked} 种物品的永久保护。" : "所选物品均未加入白名单。");
             }
 
             ImGui.Separator();
@@ -644,21 +648,20 @@ internal sealed partial class WhitelistView
             return;
         }
 
-        UiFormat.DrawColoredText(UiFormat.ColorDanger, "请选择清空范围");
+        UiFormat.DrawColoredText(UiFormat.ColorDanger, "操作无法撤销");
         ImGui.Separator();
         ImGui.Spacing();
-        ImGui.TextWrapped(
-            $"白名单共 {store.Count} 种物品，其中 {store.ProtectedCount} 种已开启永久保护，{store.VerdictOverrideCount} 种有手动标记。");
-        ImGui.TextWrapped("取消永久保护会保留手动标记和备注。清空白名单会删除全部记录，操作无法撤销。");
+        ImGui.TextWrapped("取消永久保护会将所有物品移出各组，保留手动标记和备注。");
+        ImGui.TextWrapped("删除全部记录还会清除所有手动标记和备注。");
         ImGui.Spacing();
 
         ImGui.BeginDisabled(store.ProtectedCount == 0);
         UiFormat.PushAmberButtonStyle();
         if (UiControls.HoldButton(
-                $"长按取消全部永久保护 ({store.ProtectedCount})##clrProtOnly",
+                $"长按取消永久保护 ({store.ProtectedCount})##clrProtOnly",
                 new Vector2(UiTheme.Scaled(210f), 0f),
                 duration: 0.9f,
-                holdTooltip: "按住鼠标左键约 0.9 秒即可取消全部永久保护。提前松开可取消操作。"))
+                holdTooltip: "按住鼠标左键 0.9 秒，提前松开可取消。"))
         {
             var unlocked = store.ClearAllProtection();
             if (unlocked > 0)
@@ -683,10 +686,10 @@ internal sealed partial class WhitelistView
         ImGui.SameLine(0f, UiTheme.Scaled(8f));
         UiFormat.PushDangerButtonStyle();
         if (UiControls.HoldButton(
-                $"长按清空白名单 ({store.Count})##clrAllMarks",
+                $"长按删除全部记录 ({store.Count})##clrAllMarks",
                 new Vector2(UiTheme.Scaled(198f), 0f),
                 duration: 1.0f,
-                holdTooltip: "按住鼠标左键约 1 秒即可清空白名单、手动标记和备注。提前松开可取消操作。"))
+                holdTooltip: "按住鼠标左键 1 秒，提前松开可取消。"))
         {
             var cleared = store.ClearAll();
             if (cleared > 0)

@@ -16,7 +16,7 @@ namespace StockMate.Automation;
 internal readonly record struct RetainerListUiEntry(int ListIndex, string Name, bool IsActive);
 
 /// <summary>
-/// 与传唤铃雇员列表、对话窗、雇员主菜单交互的底层 Addon 工具。
+/// 与雇员界面、陆行鸟鞍囊、右键菜单、确认弹窗及原生库存交互的底层 Addon 与内存工具。
 /// 所有方法必须在游戏主线程（Framework 线程）调用。
 /// </summary>
 internal static unsafe partial class RetainerAddonHelper
@@ -182,7 +182,7 @@ internal static unsafe partial class RetainerAddonHelper
     }
 
     /// <summary>
-    /// 退出雇员主菜单：默认发送 -1（等价按 ESC 告别），兜底时点击菜单最后一项（退出）。
+    /// 退出雇员主菜单：默认发送 -1（等价按 ESC 告别），启用备用方式时点击菜单最后一项（退出）。
     /// </summary>
     public static bool TryExitRetainerSelectString(AtkUnitBase* selectStringAddon, bool useLastEntryFallback)
     {

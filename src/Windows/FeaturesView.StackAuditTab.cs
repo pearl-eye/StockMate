@@ -20,12 +20,12 @@ internal sealed partial class FeaturesView
         var snapshot = inventory.CurrentSnapshot;
 
         ImGui.TextWrapped(
-            "检查背包、雇员仓库、陆行鸟包和高级陆行鸟包中的同类物品。勾选后可自动合并，也可以只取回背包。混有 NQ 和 HQ 的材料可选择降低品质后合并。");
+            "勾选物品并选择存入位置，点击“自动合并所选物品”。如需留在背包，点击“仅取回背包”。");
 
         if (snapshot is null)
         {
             ImGui.Separator();
-            UiFormat.DrawColoredText(UiFormat.ColorMuted, "正在等待角色登录并读取库存。");
+            UiFormat.DrawColoredText(UiFormat.ColorMuted, "登录角色后自动读取库存。");
             return;
         }
 
@@ -74,7 +74,7 @@ internal sealed partial class FeaturesView
         var scopeLabel = this.auditOnlyCraftingMaterials ? "制作材料" : "全部物品";
         UiFormat.DrawColoredText(
             mergeSaveSlots > 0 ? UiFormat.ColorGold : UiFormat.ColorSuccess,
-            $"{scopeLabel}：分散在不同位置的有 {crossGroups} 组，同一位置分成多组的有 {sameGroups} 组，合并可节省 {mergeSaveSlots} 格。另有 {mixedGroups} 种材料同时持有 NQ 和 HQ，降低品质后合并可再节省 {mixedExtraSlots} 格。");
+            $"{scopeLabel}：分散在不同位置 {crossGroups} 项，同一位置分成多组 {sameGroups} 项，预计可省 {mergeSaveSlots} 格。另有 {mixedGroups} 种物品同时持有 NQ 和 HQ，降低品质后最多再省 {mixedExtraSlots} 格。");
         ImGui.SameLine(0f, UiTheme.Scaled(12f));
         ImGui.BeginDisabled(stackMerge.IsRunning);
         if (ImGui.SmallButton("重新扫描##auditRefresh"u8))
@@ -139,8 +139,8 @@ internal sealed partial class FeaturesView
         {
             (int)InventoryScope.Retainer => "含雇员仓库",
             (int)InventoryScope.PlayerBag => "含玩家背包",
-            (int)InventoryScope.SaddleBag => "含陆行鸟包",
-            (int)InventoryScope.PremiumSaddleBag => "含高级陆行鸟包",
+            (int)InventoryScope.SaddleBag => "含陆行鸟鞍囊",
+            (int)InventoryScope.PremiumSaddleBag => "含高级陆行鸟鞍囊",
             _ => "全部范围",
         };
         if (ImGui.BeginCombo("##auditScope"u8, scopeFilterLabel))
@@ -160,12 +160,12 @@ internal sealed partial class FeaturesView
                 this.auditScopeFilter = (int)InventoryScope.PlayerBag;
             }
 
-            if (ImGui.Selectable("含陆行鸟包"u8, this.auditScopeFilter == (int)InventoryScope.SaddleBag))
+            if (ImGui.Selectable("含陆行鸟鞍囊"u8, this.auditScopeFilter == (int)InventoryScope.SaddleBag))
             {
                 this.auditScopeFilter = (int)InventoryScope.SaddleBag;
             }
 
-            if (ImGui.Selectable("含高级陆行鸟包"u8, this.auditScopeFilter == (int)InventoryScope.PremiumSaddleBag))
+            if (ImGui.Selectable("含高级陆行鸟鞍囊"u8, this.auditScopeFilter == (int)InventoryScope.PremiumSaddleBag))
             {
                 this.auditScopeFilter = (int)InventoryScope.PremiumSaddleBag;
             }
@@ -340,7 +340,7 @@ internal sealed partial class FeaturesView
 
         // 老版本降质合并可选开关行（默认关闭 + 强制二次确认）
         ImGui.BeginDisabled(stackMerge.IsRunning);
-        if (ImGui.Checkbox("允许旧版本材料降低品质后合并##mergeAllowLowerQ"u8, ref this.allowLowerQualityMerge))
+        if (ImGui.Checkbox("允许将 HQ 降为 NQ 后合并##mergeAllowLowerQ"u8, ref this.allowLowerQualityMerge))
         {
             if (!this.allowLowerQualityMerge)
             {
@@ -351,11 +351,9 @@ internal sealed partial class FeaturesView
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
         {
             ImGui.SetTooltip(
-                "勾选后，可选择同时持有 NQ 和 HQ 的旧版本材料。\n"
-                + "未满一组的 HQ 材料会降为 NQ 后合并。降低品质后无法恢复。\n"
-                + "• 永久保护的材料保留原品质。\n"
-                + "• 每组已满 999 件的 HQ 材料保留原品质。\n"
-                + "• 开始合并前，请核对材料清单并勾选确认。");
+                "勾选后，选择配方版本，再勾选同时持有 NQ 和 HQ 的材料。\n"
+                + "确认后，未满一组的 HQ 材料将降为 NQ，无法恢复。\n"
+                + "白名单中的材料和已满一组的 HQ 材料保留原品质。");
         }
 
         if (this.allowLowerQualityMerge)
@@ -382,7 +380,7 @@ internal sealed partial class FeaturesView
 
             if (ImGui.IsItemHovered())
             {
-                ImGui.SetTooltip("默认可选择 2.x 至 6.x 配方使用的材料。");
+                ImGui.SetTooltip("默认仅限 2.x 至 6.x。选择“全部版本”后，7.x 和版本未知的材料也可降低品质。");
             }
         }
 
@@ -395,7 +393,7 @@ internal sealed partial class FeaturesView
             ? visible.Where(g => g.IssueKind == StackAuditIssueKind.MixedQualitySplit && this.IsMixedGroupEligibleForLowerQuality(g, out _, out _)).ToList()
             : [];
         ImGui.BeginDisabled(stackMerge.IsRunning);
-        if (ImGui.SmallButton("全选可合并物品##mergeSelectAll"u8))
+        if (ImGui.SmallButton("全选同品质物品##mergeSelectAll"u8))
         {
             foreach (var g in visibleMergeable)
             {
@@ -472,7 +470,7 @@ internal sealed partial class FeaturesView
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
         {
             ImGui.SetTooltip(canStartMerge
-                ? "先合并背包中的物品，再从各雇员处取回零散物品，分批存入指定仓库。涉及降低品质时会弹出确认清单。"
+                ? "合并所选物品并存入指定位置。需要降低品质时会另行确认。"
                 : mergeBlockedReason);
         }
 
@@ -491,7 +489,7 @@ internal sealed partial class FeaturesView
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
         {
             ImGui.SetTooltip(canStartMerge
-                ? "从各雇员处取回零散物品，在背包内合并。涉及降低品质时会弹出确认清单。"
+                ? "将所选的零散物品取回背包并合并。需要降低品质时会另行确认。"
                 : mergeBlockedReason);
         }
 
@@ -515,7 +513,7 @@ internal sealed partial class FeaturesView
 
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
         {
-            ImGui.SetTooltip("选择「仅取回背包」后，自动打开预计存入材料最多的雇员仓库，方便核对。");
+            ImGui.SetTooltip("选择“仅取回背包”后，自动打开待存物品种类最多的雇员仓库，方便手动存放。");
         }
 
         ImGui.SameLine(0f, UiTheme.Scaled(10f));
@@ -557,7 +555,7 @@ internal sealed partial class FeaturesView
             {
                 UiFormat.DrawColoredTextWrapped(
                     UiFormat.ColorWarning,
-                    $"合并提示和跳过详情（{stackMerge.SkippedDetails.Count}）：{string.Join("；", stackMerge.SkippedDetails.Take(3))}{(stackMerge.SkippedDetails.Count > 3 ? "……请在「批量任务状态」查看详情。" : string.Empty)}");
+                    $"合并提示和跳过原因（{stackMerge.SkippedDetails.Count}）：{string.Join("；", stackMerge.SkippedDetails.Take(3))}{(stackMerge.SkippedDetails.Count > 3 ? "……请在「批量任务状态」查看详情。" : string.Empty)}");
             }
         }
 

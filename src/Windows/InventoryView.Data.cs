@@ -21,7 +21,7 @@ internal sealed partial class InventoryView
             return;
         }
 
-        if (ImGui.SmallButton("获取Universal市场板价格"u8))
+        if (ImGui.SmallButton("刷新全部库存市价"u8))
         {
             var inventory = this.plugin.Inventory;
             var snapshot = inventory.CurrentSnapshot;
@@ -39,7 +39,7 @@ internal sealed partial class InventoryView
 
         if (ImGui.IsItemHovered())
         {
-            ImGui.SetTooltip("在后台分批获取当前角色全库存（雇员、背包、陆行鸟鞍囊）所有可交易物品的 Universalis 市场板价格。");
+            ImGui.SetTooltip("从 Universalis 查询当前角色背包、雇员仓库和陆行鸟鞍囊中所有可交易物品的市价。");
         }
 
         var status = this.plugin.Market.GetStatus();
@@ -47,7 +47,7 @@ internal sealed partial class InventoryView
         ImGui.SameLine(0f, UiTheme.Scaled(10f));
         UiFormat.DrawColoredText(UiFormat.ColorMuted, status.IsCircuitOpen || status.IsRateLimited
             ? $"市价查询暂停，等待 {count} 项" : count > 0 ? $"市价查询中，剩余 {count} 项"
-            : $"高价升档 {this.model.PromotedByMarketCount} · 市场廉价 {this.model.CheapMarketCount}");
+            : $"高价建议保留 {this.model.PromotedByMarketCount} 项 · 市场低价 {this.model.CheapMarketCount} 项");
     }
 
     private void RequestSelected()

@@ -239,12 +239,12 @@ internal sealed partial class SpecialWeaponsView
         {
             this.plugin.Inventory.RequestImmediateRefresh();
             service.Invalidate();
-            this.ShowToast("已更新库存、投影台、收藏柜和成就记录。");
+            this.ShowToast("正在刷新特殊武器收录进度。");
         }
 
         if (ImGui.IsItemHovered())
         {
-            ImGui.SetTooltip("查询范围包括已装备的物品、兵装库、背包、陆行鸟包、高级陆行鸟包、已扫描的雇员库存和装备、收藏柜、投影台及角色成就。");
+            ImGui.SetTooltip("根据当前库存和成就记录更新收录进度。雇员物品以上次扫描结果为准。");
         }
 
         static void DrawPipeSeparator()
@@ -433,7 +433,7 @@ internal sealed partial class SpecialWeaponsView
         {
             ImGui.SameLine(0f, UiTheme.Scaled(14f));
             var linear = config.SpecialWeaponLinearProgress;
-            if (UiControls.ToggleSwitch("推演前置阶段进度##swLinearToggle", ref linear))
+            if (UiControls.ToggleSwitch("自动补全之前的阶段##swLinearToggle", ref linear))
             {
                 config.SpecialWeaponLinearProgress = linear;
                 this.plugin.SaveConfiguration();
@@ -442,7 +442,7 @@ internal sealed partial class SpecialWeaponsView
 
             if (ImGui.IsItemHovered())
             {
-                ImGui.SetTooltip("开启后，获得同一职业的高阶武器或达成对应成就时，之前各阶段的武器也会计入收录进度。");
+                ImGui.SetTooltip("收录高阶武器后，同一系列、同一职业之前各阶段的武器也计为已收录。");
             }
         }
 
@@ -486,15 +486,15 @@ internal sealed partial class SpecialWeaponsView
         UiFormat.DrawColorDotLegend("实际持有", UiFormat.ColorSuccess);
         ImGui.SameLine(0f, UiTheme.Scaled(12f));
         ImGui.SetCursorPosY(legendY);
-        UiFormat.DrawColorDotLegend("持有复刻", UiFormat.ColorGold);
+        UiFormat.DrawColorDotLegend("复刻品", UiFormat.ColorGold);
         ImGui.SameLine(0f, UiTheme.Scaled(12f));
         ImGui.SetCursorPosY(legendY);
-        UiFormat.DrawColorDotLegend("成就已得", UiFormat.ColorAccent);
+        UiFormat.DrawColorDotLegend("成就达成", UiFormat.ColorAccent);
         if (activeSeries.Series.IsLinearProgression)
         {
             ImGui.SameLine(0f, UiTheme.Scaled(12f));
             ImGui.SetCursorPosY(legendY);
-            UiFormat.DrawColorDotLegend("前置推演", UiFormat.ColorWarning);
+            UiFormat.DrawColorDotLegend("进度推断", UiFormat.ColorWarning);
         }
     }
 

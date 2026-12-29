@@ -173,7 +173,7 @@ public sealed partial class StackMergeService
             return;
         }
 
-        // 半自动交接模式：目标雇员仓库已打开，顺便处理其待降质 HQ 与内部碎格后把控制权交还给玩家！
+        // 仅取回至背包的交接模式：目标雇员仓库已打开，处理其待降质 HQ 与内部碎格后保留界面供玩家核对。
         if (visit.Kind == RetainerVisitKind.TargetHandoffOpen)
         {
             while (this.retainerItemIndex < this.items.Count)
@@ -324,7 +324,7 @@ public sealed partial class StackMergeService
 
                 if (item.RemainingSourceRetainers.Contains(retainer.RetainerKey))
                 {
-                    // 降质合并项：先从源雇员取出未满 HQ 到背包（下一帧立刻降为 NQ），再取出未满 NQ
+                    // 降质合并项：先从源雇员取出未满 HQ 到背包（移动核验完成后再降为 NQ），再取出未满 NQ。
                     if (item.Request.LowerQualityToNq)
                     {
                         var launchedHq = this.TryLaunchCrossScopeTransfer(
@@ -392,7 +392,7 @@ public sealed partial class StackMergeService
             {
                 if (isThisRetainerTarget)
                 {
-                    // 0) 降质合并项：目标雇员自身若持有未满 HQ，先取到背包并降质为 NQ（后续同次访问直接存回 NQ 堆叠！）
+                    // 0) 降质合并项：目标雇员自身持有未满 HQ 时，先取到背包降质为 NQ，随后在同次访问中存回。
                     if (item.Request.LowerQualityToNq && !item.TargetHqLowered)
                     {
                         var pulledTargetHq = this.TryLaunchCrossScopeTransfer(
@@ -562,7 +562,7 @@ public sealed partial class StackMergeService
             return;
         }
 
-        // 若本轮在源雇员取回阶段触发了背包空位余量保护，提前结束取回轮次进入目标雇员汇入轮次！
+        // 源雇员取回阶段触发背包空位余量保护时，提前结束取回轮次并进入下一阶段。
         if (!this.isDepositPhase && this.hitBagSpaceReserve)
         {
             this.BeginNextRetainerRound(now);
@@ -581,7 +581,7 @@ public sealed partial class StackMergeService
         {
             if (this.depositedMovesThisRound > 0)
             {
-                // 已成功向目标雇员释放背包空间，自动开启下一批分批中转！
+                // 已向目标雇员存入物品并释放背包空间，开启下一批中转。
                 this.hitBagSpaceReserve = false;
                 this.AppendLog($"本次已存入 {this.depositedMovesThisRound} 次，正在取回其余需要合并的物品……");
                 this.BeginNextRetainerRound(now);

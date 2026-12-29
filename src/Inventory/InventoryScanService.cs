@@ -14,7 +14,7 @@ using Lumina.Excel.Sheets;
 namespace StockMate.Inventory;
 
 /// <summary>
-/// 读取玩家背包、陆行鸟包与雇员仓库，按角色缓存并异步落盘。
+/// 读取玩家背包、陆行鸟鞍囊、雇员仓库、雇员装备栏以及收藏柜与投影台，按角色缓存并异步写入磁盘。
 /// 所有游戏状态读取都在 Framework 线程（主线程）执行。
 /// </summary>
 public sealed partial class InventoryScanService : IDisposable
@@ -185,7 +185,7 @@ public sealed partial class InventoryScanService : IDisposable
     public string CacheFilePath => this.store.FilePath;
 
     /// <summary>
-    /// 自动扫描状态机接管雇员切换时置为 true，避免被动轮询在切换瞬间读取未稳定的仓库数据。
+    /// 雇员自动化任务接管雇员切换时置为 true，避免被动轮询在切换瞬间读取未稳定的仓库数据。
     /// </summary>
     public bool SuspendPassiveRetainerScan { get; set; }
 
@@ -240,7 +240,7 @@ public sealed partial class InventoryScanService : IDisposable
     }
 
     /// <summary>
-    /// 返回当前角色跨雇员与四类容器的分散堆叠体检报告（按 SnapshotRevision 缓存，避免每帧重复计算）。
+    /// 返回当前角色跨四类容器（雇员仓库、背包、陆行鸟鞍囊、高级陆行鸟鞍囊）的分散堆叠体检报告（按 SnapshotRevision 缓存，避免每帧重复计算）。
     /// </summary>
     public StackFragmentationReport GetStackFragmentationReport()
     {
@@ -421,7 +421,7 @@ public sealed partial class InventoryScanService : IDisposable
     }
 
     /// <summary>
-    /// 返回按游戏内排序的可用雇员列表，供自动扫描状态机在内存中使用（原始 RetainerId 不落盘、不写日志）。
+    /// 按游戏内列表顺序返回全部雇员目标（包含可用状态），供雇员自动化流程与备料控制器在内存中使用（原始 RetainerId 不写入磁盘，也不输出到日志）。
     /// </summary>
     internal unsafe IReadOnlyList<AutoScanRetainerTarget> GetRetainerTargetsForAutoScan() => EnumerateRetainers();
 

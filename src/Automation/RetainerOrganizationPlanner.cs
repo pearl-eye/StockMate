@@ -33,7 +33,7 @@ public static class RetainerOrganizationPlanner
 
         if (!hasAnyCategory && !hasUniversal)
         {
-            // 未配置任何分类或通用条件时永不兜底扫空随身物品
+            // 未配置任何分类或通用条件时不匹配任何物品。
             return false;
         }
 
@@ -338,7 +338,7 @@ public static class RetainerOrganizationPlanner
             }
         }
 
-        // 第 2 步：判定每组制作材料是否需要迁出；留在原仓库的材料先写入 StayingStacks
+        // 第 2 步：判定每组物品是否需要迁出；留在原仓库的物品先写入 StayingStacks
         var pendingInbound = new List<(MutableSourceGroup Source, RetainerOrganizationRule Rule, string EntryKey)>();
         var alreadyInPlace = 0;
         var unmatchedCount = 0;
@@ -370,7 +370,7 @@ public static class RetainerOrganizationPlanner
                 continue;
             }
 
-            // 若当前仓库本身就在命中规则的仓库池里，视为已正确归位，绝不在同规则多个仓库间来回倒腾！
+            // 当前仓库已在命中规则的仓库池内，视为已归位，不在同规则的多个仓库之间重复转移。
             if (matchedRule.AssignedRetainerKeys.Contains(grp.SourceStorageKey!, StringComparer.Ordinal))
             {
                 alreadyInPlace++;
@@ -483,7 +483,7 @@ public static class RetainerOrganizationPlanner
             }
             else
             {
-                // 规则下全部仓库均已满仓：若原物品在源仓库中，回滚其 OutboundSlots（安全保留原处不搬出！）
+                // 规则下全部仓库均已满仓时，若物品位于源仓库，回滚其 OutboundSlots 与 ProjectedUsedSlots 以保留在原处。
                 var neededSlots = StackFragmentationAnalyzer.CalcMinSlots(grp.TotalQuantity, grp.StackSize);
                 if (grp.SourceScope != InventoryScope.PlayerBag
                     && !string.IsNullOrEmpty(grp.SourceStorageKey)

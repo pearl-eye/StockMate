@@ -155,7 +155,7 @@ internal sealed class BellQuickBarAddon : AttachedAddon
         this.returnButton = new ButtonNode
         {
             ButtonStyle = ButtonStyle.ButtonA,
-            String = "背包一键归位",
+            String = "预览背包分仓",
             Size = new Vector2(width, secondary),
             OnClick = () => this.lifecycle.EnqueueDeferred(this.uiHost.OpenOrganizationBagReturn),
         };

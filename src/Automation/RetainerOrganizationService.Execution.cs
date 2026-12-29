@@ -16,9 +16,9 @@ public sealed partial class RetainerOrganizationService
 
         var label = visit.Kind switch
         {
-            VisitKind.SourceRetrieve => "取出需要转存的材料",
+            VisitKind.SourceRetrieve => "取出待转存的物品",
             VisitKind.SortOnly => "自动整理仓库",
-            _ => "存入材料",
+            _ => "存入物品",
         };
         var target = visit.Retainer;
         this.navigation.BeginOpen(target.RetainerId, target.Name, target.SortOrder, target.IsAvailable,
@@ -126,7 +126,7 @@ public sealed partial class RetainerOrganizationService
                     if (needSpace)
                     {
                         this.hitBagSpaceReserve = true;
-                        this.AppendLog($"背包需要保留 {BagEmptySlotReserve} 格空位，暂停从“{retainer.Name}”的仓库取出材料，正在将背包中的材料存入其他仓库。");
+                        this.AppendLog($"背包需预留 {BagEmptySlotReserve} 格。暂停从「{retainer.Name}」取出物品，正在将背包物品存入其他仓库。");
                         this.EndRetainerVisit(now, retainer, allowSort: false);
                         return;
                     }
@@ -159,7 +159,7 @@ public sealed partial class RetainerOrganizationService
 
                     if (needSpace)
                     {
-                        // 目标雇员满仓：若同规则下还有下一名可用雇员，自动无缝顺延！
+                        // 目标雇员满仓时，顺延到同规则的下一名可用雇员。
                         if (task.ActiveTargetIndex + 1 < task.CandidateTargetKeys.Count)
                         {
                             task.ActiveTargetIndex++;
@@ -340,7 +340,7 @@ public sealed partial class RetainerOrganizationService
         if (visit.Kind != VisitKind.SortOnly && this.isDepositPhase && this.hitBagSpaceReserve && this.HasPendingSourceRetainers() && this.depositedMovesThisRound > 0)
         {
             this.hitBagSpaceReserve = false;
-            this.AppendLog($"本次已存入 {this.depositedMovesThisRound} 次，正在取出其余需要转存的材料……");
+            this.AppendLog($"已存入 {this.depositedMovesThisRound} 次，正在取出其余待转存的物品……");
         }
 
         this.BeginNextRound(now);

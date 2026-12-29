@@ -10,7 +10,7 @@ namespace StockMate.Windows;
 
 internal sealed partial class InventoryView
 {
-    private static readonly string[] MarketLabels = ["全部", "市场高价升档", "市场廉价可直购", "处置前高价提醒", "无在售或尚未查询"];
+    private static readonly string[] MarketLabels = ["全部", "高价建议保留", "市场低价", "售卖或丢弃前高价提醒", "无在售或尚未查询"];
 
     private void DrawFilterAndSortBar()
     {
@@ -270,7 +270,7 @@ internal sealed partial class InventoryView
 
         if (ImGui.IsItemHovered())
         {
-            ImGui.SetTooltip("按物品重要值筛选（例如 1 到 5），留空则不限。");
+            ImGui.SetTooltip("可只填上限或下限，留空则不限。");
         }
 
         ImGui.SameLine(0f, UiTheme.Scaled(4f));
@@ -286,7 +286,7 @@ internal sealed partial class InventoryView
 
         if (ImGui.IsItemHovered())
         {
-            ImGui.SetTooltip("按物品重要值筛选（例如 1 到 5），留空则不限。");
+            ImGui.SetTooltip("可只填上限或下限，留空则不限。");
         }
 
         if (range.IsInvalid)
@@ -337,7 +337,7 @@ internal sealed partial class InventoryView
 
         if (ImGui.IsItemHovered())
         {
-            ImGui.SetTooltip("按直接使用该材料的最高等级配方所属版本筛选。可以选择多个版本，全部勾选或全部留空可查看所有版本。");
+            ImGui.SetTooltip("按直接使用该材料的最高等级配方所属版本筛选。可多选，留空则不限。");
         }
     }
 
@@ -367,7 +367,7 @@ internal sealed partial class InventoryView
 
         if (ImGui.IsItemHovered())
         {
-            ImGui.SetTooltip("按最高配方等级筛选。输入 10 表示至少 10 级，留空则不限。");
+            ImGui.SetTooltip("按直接使用该材料的最高配方等级筛选。留空则不限。");
         }
 
         ImGui.SameLine(0f, UiTheme.Scaled(4f));
@@ -383,7 +383,7 @@ internal sealed partial class InventoryView
 
         if (ImGui.IsItemHovered())
         {
-            ImGui.SetTooltip("按最高配方等级筛选。输入 80 表示最多 80 级，留空则不限。");
+            ImGui.SetTooltip("按直接使用该材料的最高配方等级筛选。留空则不限。");
         }
 
         if (invalidLevelRange)
@@ -472,7 +472,7 @@ internal sealed partial class InventoryView
 
         if (ImGui.IsItemHovered())
         {
-            ImGui.SetTooltip("查看分散存放或同时存有 NQ 和 HQ 的物品。可在“功能”页查看合并建议和推荐存放位置。");
+            ImGui.SetTooltip("在“功能”页选择“合并物品”，可查看推荐存放位置。");
         }
     }
 
@@ -555,7 +555,7 @@ internal sealed partial class InventoryView
 
         if (ImGui.IsItemHovered())
         {
-            ImGui.SetTooltip("默认显示制作材料，包括可用于制作的水产品。取消勾选可查看全部物品。");
+            ImGui.SetTooltip("包括可用于制作的水产品。取消勾选可查看其他物品。");
         }
 
         var onlySelLabel = $"仅看已勾选 ({this.model.SelectedCount})";
@@ -569,7 +569,7 @@ internal sealed partial class InventoryView
 
         if (ImGui.IsItemHovered())
         {
-            ImGui.SetTooltip("只显示本页已勾选的物品，方便核对清单。");
+            ImGui.SetTooltip("其他筛选条件仍然生效。隐藏的已选物品也会列入售卖或丢弃清单。");
         }
 
         var resetWidth = ImGui.CalcTextSize("重置筛选").X + (ImGui.GetStyle().FramePadding.X * 2f);

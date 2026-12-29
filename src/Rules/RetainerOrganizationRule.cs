@@ -374,7 +374,7 @@ public sealed partial class RetainerOrganizationRule
     {
         if (!this.HasAnyCondition)
         {
-            return "未配置筛选条件（请至少选择一项分类、筛选条件或指定物品）";
+            return "请选择物品类型、填写筛选条件或指定物品。";
         }
 
         var blocks = new List<string>();
@@ -413,7 +413,7 @@ public sealed partial class RetainerOrganizationRule
             if (this.ExpansionBands.Count > 0)
             {
                 var bands = string.Join("、", this.ExpansionBands.Distinct().OrderByDescending(static b => (int)b).Select(MaterialUsageSummary.GetExpansionShortLabel));
-                craftParts.Add($"{bands} {(this.ExpansionMode == ExpansionMatchMode.IntroducedInBand ? "新增" : "含旧版本")}");
+                craftParts.Add($"{(this.ExpansionMode == ExpansionMatchMode.IntroducedInBand ? "最低配方等级" : "最高配方等级")}对应 {bands}");
             }
             if (this.Sources.Count > 0) craftParts.Add(string.Join("、", this.Sources.Distinct().Select(RulePolicy.GetDisplayName)));
             if (this.RequireMasterOrExpert) craftParts.Add("秘籍或高难");

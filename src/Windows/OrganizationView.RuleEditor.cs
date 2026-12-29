@@ -20,7 +20,7 @@ internal sealed partial class OrganizationView
         // 区块 1：物品类型（五大可折叠分类卡：制作材料 / 白名单与保护组 / 收藏道具 / 房屋家具 / 剩余类型）
         var (catChanged, catSave) = DrawRuleSectionBox(
             "1. 物品类型",
-            "按五大类选择（可多选，任一命中）；点击分类按钮启用并展开细项",
+            "可多选，符合任一类型即可",
             boxWidth,
             innerWidth => this.DrawFiveBundlesSection(rule, innerWidth));
         changed |= catChanged;
@@ -33,8 +33,8 @@ internal sealed partial class OrganizationView
         var (genChanged, genSave) = DrawRuleSectionBox(
             "2. 缩小范围（可选）",
             narrowExpanded
-                ? "对上方选中的物品类型进一步过滤（同时满足）；若上方未选类型也可单独生效；留空不限制"
-                : "未设置（点击右侧展开，可按名称关键词或物品等级进一步过滤）",
+                ? "同时满足已填条件。未选类型时，筛选全部物品"
+                : "展开后可按名称和物品等级筛选",
             boxWidth,
             innerWidth => this.DrawUniversalFilterSection(rule, ImGui.GetCursorScreenPos().X + innerWidth),
             collapsible: !hasNarrow,
@@ -56,8 +56,8 @@ internal sealed partial class OrganizationView
 
         // 区块 3：指定物品直通（直接命中，无需满足上方条件）
         var (pinChanged, pinSave) = DrawRuleSectionBox(
-            "3. 指定物品直通",
-            "直接归入本仓库，无需满足上方条件",
+            "3. 指定物品",
+            "忽略本条规则的筛选条件，仍按规则顺序分仓",
             boxWidth,
             innerWidth =>
             {
@@ -98,7 +98,12 @@ internal sealed partial class OrganizationView
         var subtitleMaxWidth = collapsible
             ? MathF.Max(UiTheme.Scaled(60f), innerRight - ImGui.GetCursorScreenPos().X - arrowSize - UiTheme.Scaled(8f))
             : MathF.Max(UiTheme.Scaled(60f), innerRight - ImGui.GetCursorScreenPos().X);
-        UiFormat.DrawColoredText(UiFormat.ColorMuted, TruncateTextToWidth(subtitle, subtitleMaxWidth));
+        var visibleSubtitle = TruncateTextToWidth(subtitle, subtitleMaxWidth);
+        UiFormat.DrawColoredText(UiFormat.ColorMuted, visibleSubtitle);
+        if (visibleSubtitle != subtitle && ImGui.IsItemHovered())
+        {
+            ImGui.SetTooltip(subtitle);
+        }
 
         if (collapsible && onToggleCollapse is not null)
         {
@@ -195,19 +200,19 @@ internal sealed partial class OrganizationView
             ImGui.SetTooltip(tooltip);
         }
 
-        ImGui.SameLine(0f, UiTheme.Scaled(8f));
-        ImGui.AlignTextToFramePadding();
-        if (!selected)
+        if (selected)
         {
-            UiFormat.DrawColoredText(UiFormat.ColorMuted, "点击开启并展开细项");
-        }
-        else
-        {
+            ImGui.SameLine(0f, UiTheme.Scaled(8f));
+            ImGui.AlignTextToFramePadding();
             var arrowSize = ImGui.GetFrameHeight();
             var statusMaxWidth = MathF.Max(UiTheme.Scaled(60f), innerRight - ImGui.GetCursorScreenPos().X - arrowSize - UiTheme.Scaled(8f));
             var statusColor = isCollapsed ? UiFormat.ColorAccent : UiFormat.ColorMuted;
             var statusText = TruncateTextToWidth(selectedStatus, statusMaxWidth);
             UiFormat.DrawColoredText(statusColor, statusText);
+            if (statusText != selectedStatus && ImGui.IsItemHovered())
+            {
+                ImGui.SetTooltip(selectedStatus);
+            }
 
             ImGui.SameLine(0f, UiTheme.Scaled(6f));
             var cur = ImGui.GetCursorScreenPos();
@@ -233,7 +238,7 @@ internal sealed partial class OrganizationView
 
             if (ImGui.IsItemHovered())
             {
-                ImGui.SetTooltip(isCollapsed ? $"展开「{title}」下的细项" : $"折叠「{title}」下的细项（保持选中）");
+                ImGui.SetTooltip(isCollapsed ? $"展开「{title}」" : $"收起「{title}」，保留选择");
             }
         }
 
@@ -393,7 +398,7 @@ internal sealed partial class OrganizationView
 
                 if (ImGui.IsItemHovered())
                 {
-                    ImGui.SetTooltip(isSubCollapsed ? $"展开「{title}」具体分类按钮" : $"收起「{title}」具体分类按钮");
+                    ImGui.SetTooltip(isSubCollapsed ? $"展开「{title}」" : $"收起「{title}」");
                 }
             }
         }
@@ -433,7 +438,7 @@ internal sealed partial class OrganizationView
         ImGui.SameLine(0f, UiTheme.Scaled(4f));
         var nameKw = rule.NameKeywords;
         ImGui.SetNextItemWidth(UiTheme.Scaled(200f));
-        if (ImGui.InputTextWithHint("##rNameKw"u8, "逗号或空格分隔多组词"u8, ref nameKw, 128))
+        if (ImGui.InputTextWithHint("##rNameKw"u8, "用逗号或空格分隔"u8, ref nameKw, 128))
         {
             rule.NameKeywords = nameKw;
             changed = true;
@@ -446,7 +451,7 @@ internal sealed partial class OrganizationView
 
         if (ImGui.IsItemHovered())
         {
-            ImGui.SetTooltip("匹配物品名称包含任意一个关键词的物品（例如「万能拟饵, 强心剂 传送网」）。");
+            ImGui.SetTooltip("输入「拟饵 强心剂」可匹配名称中含「拟饵」或「强心剂」的物品。");
         }
 
         var ilvlGroupWidth = ImGui.CalcTextSize("物品等级：").X + UiTheme.Scaled(240f);
@@ -464,13 +469,13 @@ internal sealed partial class OrganizationView
         {
             ImGui.AlignTextToFramePadding();
             var legacyDesc = rule.RequireWhitelisted && !string.IsNullOrWhiteSpace(rule.WhitelistNoteKeyword)
-                ? $"旧规则白名单过滤：白名单 + 备注含「{rule.WhitelistNoteKeyword.Trim()}」"
+                ? $"仅限白名单中备注含「{rule.WhitelistNoteKeyword.Trim()}」的物品"
                 : rule.RequireWhitelisted
-                    ? "旧规则白名单过滤：仅限白名单物品"
-                    : $"旧规则白名单过滤：备注含「{rule.WhitelistNoteKeyword.Trim()}」";
+                    ? "仅限白名单物品"
+                    : $"仅限备注含「{rule.WhitelistNoteKeyword.Trim()}」的物品";
             UiFormat.DrawColoredText(UiFormat.ColorWarning, legacyDesc);
             ImGui.SameLine(0f, UiTheme.Scaled(8f));
-            if (ImGui.SmallButton("清除旧白名单过滤##rClrLegacyWl"u8))
+            if (ImGui.SmallButton("移除此条件##rClrLegacyWl"u8))
             {
                 rule.RequireWhitelisted = false;
                 rule.WhitelistNoteKeyword = string.Empty;
@@ -486,7 +491,7 @@ internal sealed partial class OrganizationView
     {
         var changed = false;
 
-        if (ImGui.SmallButton("+ 从全物品库选择##rPickItems"u8))
+        if (ImGui.SmallButton("+ 选择物品##rPickItems"u8))
         {
             this.OpenRuleItemPicker(charKey, rule.RuleId);
         }
@@ -501,12 +506,10 @@ internal sealed partial class OrganizationView
             }
 
             ImGui.SameLine(0f, UiTheme.Scaled(8f));
-            UiFormat.DrawColoredText(UiFormat.ColorMuted, $"已绑定 {rule.TargetItemIds.Count} 种");
+            UiFormat.DrawColoredText(UiFormat.ColorMuted, $"已指定 {rule.TargetItemIds.Count} 种物品");
         }
         else
         {
-            ImGui.SameLine(0f, UiTheme.Scaled(8f));
-            UiFormat.DrawColoredText(UiFormat.ColorMuted, "可将万能拟饵、强心剂、传送网使用券等固定绑定到本仓库。");
             return false;
         }
 
@@ -536,7 +539,7 @@ internal sealed partial class OrganizationView
 
             if (ImGui.IsItemHovered())
             {
-                ImGui.SetTooltip($"{itemName}（物品 ID：{itemId}，品级 i{meta.ItemLevel}）\n点击移出本规则的指定物品列表。");
+                ImGui.SetTooltip($"点击取消指定「{itemName}」。");
             }
 
             ImGui.PopID();
@@ -583,7 +586,7 @@ internal sealed partial class OrganizationView
         UiFormat.DrawColoredText(UiFormat.ColorMuted, "物品等级：");
         if (ImGui.IsItemHovered())
         {
-            ImGui.SetTooltip("按游戏物品等级（Item.LevelItem）筛选，例如高等级钓饵或食品留在陆行鸟包，低等级旧钓饵存入雇员。");
+            ImGui.SetTooltip("包含上下限。留空的一侧不限等级。");
         }
 
         ImGui.SameLine(0f, UiTheme.Scaled(4f));

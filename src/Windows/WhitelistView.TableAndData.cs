@@ -40,7 +40,7 @@ internal sealed partial class WhitelistView
 
         var checkColWidth = MathF.Max(ImGui.CalcTextSize("勾选").X, ImGui.GetFrameHeight()) + UiTheme.Scaled(2f);
         var btnPadX = ImGui.GetStyle().FramePadding.X * 2f;
-        var actionColWidth = ImGui.CalcTextSize("分组").X + ImGui.CalcTextSize("编辑").X + ImGui.CalcTextSize("移除").X
+        var actionColWidth = ImGui.CalcTextSize("分组").X + ImGui.CalcTextSize("编辑").X + ImGui.CalcTextSize("删除记录").X
             + (btnPadX * 3f) + UiTheme.Scaled(12f);
         ImGui.TableSetupScrollFreeze(0, 1);
         ImGui.TableSetupColumn("勾选"u8, ImGuiTableColumnFlags.WidthFixed | ImGuiTableColumnFlags.NoResize, checkColWidth);
@@ -123,7 +123,7 @@ internal sealed partial class WhitelistView
                         var ownedText = ownedMap.TryGetValue(entry.ItemId, out var ownedQty) && ownedQty > 0
                             ? $"持有 ×{ownedQty}"
                             : "尚未持有";
-                        var groupLine = string.IsNullOrEmpty(groupNames) ? "未加入保护组" : groupNames;
+                        var groupLine = string.IsNullOrEmpty(groupNames) ? "未加入白名单" : groupNames;
                         var overrideLine = entry.VerdictOverride != ManualVerdictOverride.None
                             ? $"\n手动标记：{ManualOverrideEvaluator.GetOverrideDisplayName(entry.VerdictOverride)}"
                             : string.Empty;
@@ -131,8 +131,8 @@ internal sealed partial class WhitelistView
                         ImGui.SetTooltip(
                             $"{row.DisplayName}（ID：{entry.ItemId}）\n"
                             + $"所属分组：{groupLine}{overrideLine}{noteLine}\n"
-                            + $"当前库存：{ownedText} · 更新于 {UiFormat.FormatLocalTime(entry.UpdatedAtUtc)}\n"
-                            + "点击鼠标左键复制物品名称");
+                            + $"{ownedText} · 记录更新于 {UiFormat.FormatLocalTime(entry.UpdatedAtUtc)}\n"
+                            + "点击复制物品名称");
                     }
 
                     // 3. 操作（分组 / 编辑 / 移出）
@@ -151,7 +151,7 @@ internal sealed partial class WhitelistView
                     ImGui.SameLine(0f, UiTheme.Scaled(4f));
                     if (this.IsViewingCustomGroup)
                     {
-                        if (ImGui.SmallButton("移出##wlBtnRm"u8))
+                        if (ImGui.SmallButton("移出本组##wlBtnRm"u8))
                         {
                             if (store.RemoveRangeFromGroup([entry.ItemId], this.activeGroupFilterId) > 0)
                             {
@@ -164,7 +164,7 @@ internal sealed partial class WhitelistView
                             }
                         }
                     }
-                    else if (ImGui.SmallButton("移除##wlBtnRm"u8))
+                    else if (ImGui.SmallButton("删除记录##wlBtnRm"u8))
                     {
                         if (store.Clear(entry.ItemId))
                         {
@@ -175,6 +175,13 @@ internal sealed partial class WhitelistView
 
                             configChanged = true;
                         }
+                    }
+
+                    if (ImGui.IsItemHovered())
+                    {
+                        ImGui.SetTooltip(this.IsViewingCustomGroup
+                            ? "仅移出本组。仍在其他分组的物品继续受保护。"
+                            : "删除这条记录，将物品移出所有分组并清除手动标记和备注。");
                     }
 
                     // 4. 用途 / 版本（点击打开反查弹窗）
@@ -219,7 +226,7 @@ internal sealed partial class WhitelistView
                         ImGui.SetTooltip(row.AutoTooltip);
                     }
 
-                    // 6. 所属分组（仅在「全部白名单」总览显示）
+                    // 6. 所属分组（仅在「全部记录」总览显示）
                     if (showGroupCol)
                     {
                         ImGui.TableNextColumn();
@@ -232,13 +239,13 @@ internal sealed partial class WhitelistView
 
                         if (ImGui.IsItemHovered())
                         {
-                            ImGui.SetTooltip($"{(groupLabel == "-" ? "未加入白名单组" : $"所属分组：{groupLabel}")}\n点击可快速增减所属白名单组。");
+                            ImGui.SetTooltip($"{(groupLabel == "-" ? "未加入白名单" : groupLabel)}\n点击修改分组");
                         }
                     }
 
                     if (ImGui.BeginPopup("##rowGrpPop"u8))
                     {
-                        UiFormat.DrawColoredText(UiFormat.ColorGold, "勾选所属白名单组");
+                        UiFormat.DrawColoredText(UiFormat.ColorGold, "可多选，全部取消将解除白名单保护");
                         ImGui.Separator();
                         var currentGroups = entry.GroupIds.ToHashSet(StringComparer.Ordinal);
                         var groupsChanged = false;

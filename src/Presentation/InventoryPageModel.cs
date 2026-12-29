@@ -34,9 +34,8 @@ internal readonly record struct InventorySelectionSummary(
     int RetainerCount);
 
 /// <summary>
-/// 通用库存页纯 C# Presentation Model（零 ImGui、零 AddonToolkit 依赖）：
-/// 统一承接 4 类容器视图的筛选条件、二级行缓存、勾选集合与选中汇总，
-/// 供 ImGui 视图与 AddonToolkit 原生视图共用同一份状态与版本号。
+/// 通用库存页纯 C# 表现模型（无界面框架依赖）：
+/// 管理 4 类容器视图的筛选条件、二级行缓存、勾选集合与选中汇总。
 /// </summary>
 internal sealed partial class InventoryPageModel
 {

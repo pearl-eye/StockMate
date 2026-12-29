@@ -42,7 +42,7 @@ internal sealed partial class OrganizationView
             ImGui.SameLine(0f, UiTheme.Scaled(10f));
             UiFormat.DrawColoredTextWrapped(
                 UiFormat.ColorMuted,
-                "从上到下依次匹配规则。每类条件都要满足，同一类中符合任意一项即可。将右侧雇员或陆行鸟鞍囊拖入规则，仓库装满后会按顺序使用下一个仓库。");
+                "从上到下匹配规则，跳过没有可用仓库的规则。仓库满时，依次尝试同一规则下的其他仓库。");
 
             ImGui.Separator();
 
@@ -50,7 +50,7 @@ internal sealed partial class OrganizationView
             {
                 UiFormat.DrawColoredTextWrapped(
                     UiFormat.ColorWarning,
-                    $"白名单组重叠提醒：检测到 {this.cachedWhitelistConflicts.Count} 处不同规则包含相同白名单物品，执行分仓时将优先归入排在前面的规则。详见下方对应规则卡提示。");
+                    $"有 {this.cachedWhitelistConflicts.Count} 处白名单物品重复，请检查规则顺序。");
                 ImGui.Spacing();
             }
 
@@ -59,7 +59,7 @@ internal sealed partial class OrganizationView
                 ImGui.Spacing();
                 UiFormat.DrawColoredTextWrapped(
                     UiFormat.ColorTextSoft,
-                    "点击「+ 新建分仓规则」，选择版本、来源等条件，再将右侧雇员或陆行鸟鞍囊拖入规则，即可预览仓库用量。");
+                    "新建规则，选择要整理的物品，再从右侧拖入仓库。完成后可在「预览与整理」中查看搬运计划。");
             }
             else
             {
@@ -130,7 +130,7 @@ internal sealed partial class OrganizationView
 
             if (ImGui.IsItemHovered())
             {
-                ImGui.SetTooltip("拖到另一条规则上调整顺序，排在前面的规则优先匹配。");
+                ImGui.SetTooltip("拖动调整顺序。上方规则优先。");
             }
 
             var ruleSummary = this.FormatRuleSummary(rule);
@@ -152,6 +152,11 @@ internal sealed partial class OrganizationView
                 configChanged = true;
             }
 
+            if (ImGui.IsItemHovered())
+            {
+                ImGui.SetTooltip(enabled ? "取消勾选可暂停使用这条规则。" : "勾选后启用这条规则。");
+            }
+
             ImGui.SameLine(0f, UiTheme.Scaled(6f));
             UiFormat.DrawColoredText(UiFormat.ColorGold, $"#{i + 1}");
 
@@ -167,7 +172,7 @@ internal sealed partial class OrganizationView
             var availableNameWidth = (cardMin.X + cardWidth - UiTheme.Scaled(8f)) - ImGui.GetCursorScreenPos().X - trailingWidth;
             var ruleName = rule.Name;
             ImGui.SetNextItemWidth(Math.Clamp(availableNameWidth, UiTheme.Scaled(80f), UiTheme.Scaled(220f)));
-            if (ImGui.InputTextWithHint("##rName"u8, "自定义规则名称（留空自动生成）"u8, ref ruleName, 48))
+            if (ImGui.InputTextWithHint("##rName"u8, "规则名称（选填）"u8, ref ruleName, 48))
             {
                 rule.Name = ruleName;
                 orgStore.TouchRevision();
@@ -244,12 +249,12 @@ internal sealed partial class OrganizationView
 
             if (ImGui.IsItemHovered())
             {
-                ImGui.SetTooltip(isCollapsed ? "展开规则条件与仓库设置" : "折叠规则，仅显示名称、摘要与仓库");
+                ImGui.SetTooltip(isCollapsed ? "展开规则" : "收起规则");
             }
 
             // 规则条件摘要
             var summaryColor = rule.HasAnyCondition ? UiFormat.ColorAccent : UiFormat.ColorWarning;
-            UiFormat.DrawColoredTextWrapped(summaryColor, rule.HasAnyCondition ? $"摘要：{ruleSummary}" : ruleSummary);
+            UiFormat.DrawColoredTextWrapped(summaryColor, ruleSummary);
 
             if (isCollapsed)
             {
@@ -285,7 +290,7 @@ internal sealed partial class OrganizationView
             {
                 UiFormat.DrawColoredTextWrapped(
                     UiFormat.ColorDanger,
-                    $"这条规则下的仓库预计还缺 {overflowSlots} 格，请为这条规则添加更多仓库。");
+                    $"还需 {overflowSlots} 格空位。请腾出空间或添加仓库。");
             }
 
             this.DrawRuleWhitelistConflictWarnings(rule.RuleId);
@@ -383,7 +388,7 @@ internal sealed partial class OrganizationView
                 : string.Join("、", sampleNames);
             UiFormat.DrawColoredTextWrapped(
                 UiFormat.ColorWarning,
-                $"白名单冲突提醒：与上方规则 #{conflict.HigherRuleIndex + 1}（{conflict.HigherRuleTitle}）重叠 {conflict.OverlappingItemIds.Count} 种物品（{sampleText}），执行时将优先归入规则 #{conflict.HigherRuleIndex + 1}。");
+                $"与规则 #{conflict.HigherRuleIndex + 1} 的白名单重复：{sampleText}。同时符合两条规则时，上方规则优先。");
 
             if (ImGui.IsItemHovered())
             {
@@ -398,10 +403,10 @@ internal sealed partial class OrganizationView
                     ? $" 等共 {conflict.OverlappingItemIds.Count} 种"
                     : string.Empty;
                 ImGui.SetTooltip(
-                    $"规则 #{conflict.HigherRuleIndex + 1} 涉及分组：{string.Join("、", conflict.HigherGroupNames)}\n"
-                    + $"当前规则涉及分组：{string.Join("、", conflict.LowerGroupNames)}\n"
-                    + $"重叠物品：{string.Join("、", details)}{moreText}\n"
-                    + "如需优先按当前规则分仓，请将本规则拖到上方，或从对应白名单组移出重叠物品。");
+                    $"规则 #{conflict.HigherRuleIndex + 1} 的分组：{string.Join("、", conflict.HigherGroupNames)}\n"
+                    + $"本规则的分组：{string.Join("、", conflict.LowerGroupNames)}\n"
+                    + $"重复物品：{string.Join("、", details)}{moreText}\n"
+                    + $"要优先使用本规则，请将它拖到规则 #{conflict.HigherRuleIndex + 1} 上方。");
             }
         }
     }
@@ -442,7 +447,7 @@ internal sealed partial class OrganizationView
         ref string? pendingUnassignRetainer)
     {
         ImGui.AlignTextToFramePadding();
-        UiFormat.DrawColoredText(UiFormat.ColorGold, $"已分配仓库 ({rule.AssignedRetainerKeys.Count})：");
+        UiFormat.DrawColoredText(UiFormat.ColorGold, $"目标仓库（{rule.AssignedRetainerKeys.Count}）");
 
         var unassigned = allTargets
             .Where(t => !rule.AssignedRetainerKeys.Contains(t.StorageKey, StringComparer.Ordinal))
@@ -462,9 +467,9 @@ internal sealed partial class OrganizationView
             foreach (var target in unassigned)
             {
                 var currentRule = this.plugin.OrganizationRules.FindAssignedRule(this.cachedCharKey ?? string.Empty, target.StorageKey);
-                var kindTag = target.IsSaddleBag ? "[鞍囊] " : string.Empty;
+                var kindTag = target.IsSaddleBag ? "[仅预览] " : string.Empty;
                 var availTag = target.IsAvailable ? string.Empty : "（不可用）";
-                var suffix = currentRule is not null ? $"（当前规则：{this.FormatRuleTitle(currentRule)}）" : "（未分配）";
+                var suffix = currentRule is not null ? $"（将从「{this.FormatRuleTitle(currentRule)}」移入）" : "（未分配）";
                 if (ImGui.Selectable($"{kindTag}{target.Name} ({target.CachedItemCount}/{target.MaxSlots}){availTag}{suffix}##opt_{target.StorageKey}"))
                 {
                     pendingAssign = (target.StorageKey, rule.RuleId, -1);
@@ -477,7 +482,7 @@ internal sealed partial class OrganizationView
         if (rule.AssignedRetainerKeys.Count == 0)
         {
             ImGui.SameLine(0f, UiTheme.Scaled(8f));
-            UiFormat.DrawColoredText(UiFormat.ColorMuted, "从右侧拖入雇员或陆行鸟鞍囊，或点击「+ 添加仓库」。");
+            UiFormat.DrawColoredText(UiFormat.ColorMuted, "或从右侧拖入仓库。");
             return;
         }
 
@@ -497,7 +502,7 @@ internal sealed partial class OrganizationView
             var capLabel = proj is not null
                 ? $" {proj.CurrentUsedSlots}→{proj.ProjectedUsedSlots}/{maxSlots}"
                 : string.Empty;
-            var prefix = isSaddleBag ? "[鞍囊] " : string.Empty;
+            var prefix = isSaddleBag ? "[仅预览] " : string.Empty;
             var availSuffix = !isAvailable ? "（不可用）" : string.Empty;
             var chipText = $"#{idx + 1} {prefix}{targetName}{capLabel}{availSuffix}";
 
@@ -536,8 +541,8 @@ internal sealed partial class OrganizationView
             if (ImGui.IsItemHovered())
             {
                 var tip = !hasInfo || !isAvailable
-                    ? "该仓库当前不可用。拖到其他规则可更换规则，拖回右侧可取消分配。"
-                    : "拖到其他规则可更换规则，拖到同一规则的其他仓库上可调整顺序，拖回右侧可取消分配。";
+                    ? "仓库暂不可用。拖回右侧可取消分配。"
+                    : "拖动可调整存入顺序。拖到其他规则可重新分配，拖回右侧可取消分配。";
                 ImGui.SetTooltip(tip);
             }
 
@@ -581,8 +586,8 @@ internal sealed partial class OrganizationView
         var assignedSet = rules.SelectMany(static r => r.AssignedRetainerKeys).ToHashSet(StringComparer.Ordinal);
         var unassignedTargets = storageTargets.Where(t => !assignedSet.Contains(t.StorageKey)).ToList();
 
-        UiFormat.DrawColoredText(UiFormat.ColorGold, $"未分配的仓库 ({unassignedTargets.Count})");
-        UiFormat.DrawColoredTextWrapped(UiFormat.ColorMuted, "将雇员或陆行鸟鞍囊拖入左侧规则即可分配，拖回这里可取消分配。");
+        UiFormat.DrawColoredText(UiFormat.ColorGold, $"未分配仓库（{unassignedTargets.Count}）");
+        UiFormat.DrawColoredTextWrapped(UiFormat.ColorMuted, "拖入左侧规则即可分配，拖回此处可取消。");
         ImGui.Spacing();
 
         var poolHeight = Math.Clamp((Math.Max(1, unassignedTargets.Count) * UiTheme.Scaled(28f)) + UiTheme.Scaled(18f), UiTheme.Scaled(54f), UiTheme.Scaled(210f));
@@ -597,9 +602,9 @@ internal sealed partial class OrganizationView
                 foreach (var target in unassignedTargets)
                 {
                     ImGui.PushID(target.StorageKey);
-                    var kindTag = target.IsSaddleBag ? "[鞍囊] " : string.Empty;
+                    var kindTag = target.IsSaddleBag ? "[仅预览] " : string.Empty;
                     var availTag = target.IsAvailable ? string.Empty : "（不可用）";
-                    var label = $":: {kindTag}{target.Name}   （已用 {target.CachedItemCount} / {target.MaxSlots} 格）{availTag}##poolCard";
+                    var label = $":: {kindTag}{target.Name}（{target.CachedItemCount}/{target.MaxSlots} 格）{availTag}##poolCard";
                     var pushedTextColor = false;
                     if (!target.IsAvailable)
                     {
@@ -652,17 +657,17 @@ internal sealed partial class OrganizationView
         UiFormat.DrawColoredText(UiFormat.ColorGold, "仓库预计用量");
         ImGui.SameLine(0f, UiTheme.Scaled(8f));
         if (ImGui.SmallButton(this.dashboardPreviewMode == OrganizationPlanMode.CrossRetainerReorganize
-                ? "当前预览：整理全部仓库##dashMode"u8
-                : "当前预览：存入背包物品##dashMode"u8))
+                ? "来源：全部##dashMode"u8
+                : "来源：仅背包##dashMode"u8))
         {
             this.dashboardPreviewMode = this.dashboardPreviewMode == OrganizationPlanMode.CrossRetainerReorganize
                 ? OrganizationPlanMode.BagToRetainers
                 : OrganizationPlanMode.CrossRetainerReorganize;
         }
 
-        UiFormat.DrawColoredText(
+        UiFormat.DrawColoredTextWrapped(
             UiFormat.ColorMuted,
-            $"待移动 {this.cachedDashPlan.TotalActionableMoves} 项 | 空位不足 {this.cachedDashPlan.TotalOverflowMoves} 项 | 未匹配规则 {this.cachedDashPlan.UnmatchedMaterialCount} 项");
+            $"待移动 {this.cachedDashPlan.TotalActionableMoves} 项 | 空位不足 {this.cachedDashPlan.TotalOverflowMoves} 项 | 无匹配规则 {this.cachedDashPlan.UnmatchedMaterialCount} 项");
         ImGui.Spacing();
 
         var dashHeight = MathF.Max(UiTheme.Scaled(140f), ImGui.GetContentRegionAvail().Y);
@@ -680,7 +685,7 @@ internal sealed partial class OrganizationView
     private void DrawRetainerCapacityCard(RetainerCapacityProjection proj)
     {
         var roleLabel = string.IsNullOrEmpty(proj.AssignedRuleName) ? "未分配" : proj.AssignedRuleName;
-        var kindTag = proj.IsSaddleBag ? "[鞍囊] " : string.Empty;
+        var kindTag = proj.IsSaddleBag ? "[仅预览] " : string.Empty;
         var availTag = proj.IsAvailable ? string.Empty : "（不可用）";
         var delta = proj.NetSlotDelta;
         var deltaText = delta switch

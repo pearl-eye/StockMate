@@ -262,7 +262,7 @@ internal sealed class RecipeNoteRestockController
             this.plugin.SaveConfiguration();
         }
 
-        this.Notify($"已检查 {seen.Count} 种材料，已将其中 {added} 种加入白名单。");
+        this.Notify($"配方材料共 {seen.Count} 种，新增白名单保护 {added} 种。");
     }
 
     public bool CanStartWithdraw(RecipeRestockSummary data)
@@ -291,11 +291,11 @@ internal sealed class RecipeNoteRestockController
         var hint = includeCopyHint ? " · 左键点击可复制名称" : string.Empty;
         var body = line.IsCrystal ? $"背包 ×{line.BagQuantity}" : string.Join("\n", locations);
         var need = line.Depth > 0
-            ? $"次级配方材料 · 制作 {craftCount} 次共需 {line.RequiredTotal}"
+            ? $"用于制作半成品 · 制作 {craftCount} 次共需 {line.RequiredTotal} 件"
             : line.RequiredTotal != line.AmountPerCraft * craftCount
-                ? $"含次级配方 · 制作 {craftCount} 次共需 {line.RequiredTotal}"
-                : $"每次制作需要 {line.AmountPerCraft}";
-        return $"{line.DisplayName} · {need}{hint}\n{(body.Length == 0 ? "当前库存为零" : body)}";
+                ? $"含半成品用料 · 制作 {craftCount} 次共需 {line.RequiredTotal} 件"
+                : $"每次制作需要 {line.AmountPerCraft} 件";
+        return $"{line.DisplayName} · {need}{hint}\n{(body.Length == 0 ? "暂无库存记录" : body)}";
     }
 
     public static string FormatCrystalsInline(RecipeRestockSummary data)

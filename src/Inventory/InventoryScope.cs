@@ -1,7 +1,7 @@
 namespace StockMate.Inventory;
 
 /// <summary>
-/// 第一版纳入扫描的库存范围。
+/// 纳入库存快照扫描的容器范围。
 /// </summary>
 public enum InventoryScope
 {

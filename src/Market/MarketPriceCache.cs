@@ -144,7 +144,7 @@ public sealed class MarketPriceCache : IDisposable
             if (backupCount > 0)
             {
                 this.loadHadIoFailure = false;
-                this.LastError = "主市场缓存不可用，已从备份恢复历史报价。";
+                this.LastError = "已从备份恢复历史市价，建议刷新报价。";
                 return;
             }
 
@@ -199,21 +199,21 @@ public sealed class MarketPriceCache : IDisposable
                     }
                     catch (JsonException)
                     {
-                        this.LastError = "部分市场缓存记录损坏，已跳过相关记录。";
+                        this.LastError = "部分历史市价无法读取，请刷新报价。";
                     }
                 }
 
                 return loaded;
             }
-            catch (IOException ex) when (attempt + 1 < LoadRetryCount)
+            catch (IOException) when (attempt + 1 < LoadRetryCount)
             {
-                this.LastError = ex.Message;
+                this.LastError = "暂时无法读取历史市价。";
                 Thread.Sleep(LoadRetryDelayMs);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 ioFailed = true;
-                this.LastError = ex.Message;
+                this.LastError = "无法读取历史市价，请重新查询。";
                 return 0;
             }
         }
@@ -506,7 +506,7 @@ public sealed class MarketPriceCache : IDisposable
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                this.LastError = ex.Message;
+                this.LastError = "无法保存市价，请检查磁盘空间和文件写入权限。";
             }
         }
     }

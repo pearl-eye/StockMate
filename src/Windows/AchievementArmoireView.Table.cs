@@ -263,7 +263,7 @@ internal sealed partial class AchievementArmoireView
             return;
         }
 
-        UiFormat.DrawColoredText(UiFormat.ColorMuted, "当前筛选条件下没有符合的成就奖励。");
+        UiFormat.DrawColoredText(UiFormat.ColorMuted, "没有符合筛选条件的成就奖励。");
         ImGui.Spacing();
         if (ImGui.Button("重置筛选##armoireEmptyReset"u8))
         {
@@ -297,11 +297,11 @@ internal sealed partial class AchievementArmoireView
         ImGui.BeginGroup();
         var wrapLocalX = ImGui.GetCursorPosX() + MathF.Max(UiTheme.Scaled(120f), cardWidth - (padX * 2f));
         ImGui.PushTextWrapPos(wrapLocalX);
-        UiFormat.DrawColoredText(UiFormat.ColorSuccess, "所有已达成的成就奖励均已处理完毕");
+        UiFormat.DrawColoredText(UiFormat.ColorSuccess, "已达成的成就奖励均已处理");
         ImGui.Spacing();
         UiFormat.DrawColoredText(
             UiFormat.ColorMuted,
-            $"已记录 {InventoryUiHelpers.FormatCount(report.CompletedCount)} 项已达成奖励（已存入收藏柜 {InventoryUiHelpers.FormatCount(report.InArmoireCount)} 项，其他已解锁 {InventoryUiHelpers.FormatCount(report.CompletedResolvedCount)} 项）。");
+            $"共 {InventoryUiHelpers.FormatCount(report.CompletedCount)} 项奖励，已存入收藏柜 {InventoryUiHelpers.FormatCount(report.InArmoireCount)} 项，其他已领取或解锁 {InventoryUiHelpers.FormatCount(report.CompletedResolvedCount)} 项。");
         ImGui.PopTextWrapPos();
 
         ImGui.Spacing();
@@ -413,7 +413,7 @@ internal sealed partial class AchievementArmoireView
                 ? "\n可存入收藏柜" + (entry.CabinetSubCategoryName.Length > 0 ? $" · {entry.CabinetSubCategoryName}" : string.Empty)
                 : string.Empty;
             var uiCat = entry.ItemUiCategoryName.Length > 0 ? $"\n物品类别：{entry.ItemUiCategoryName}" : string.Empty;
-            ImGui.SetTooltip($"{entry.ItemName}（物品编号：{entry.ItemId}）{uiCat}{storeInfo}\n左键点击可复制道具名称");
+            ImGui.SetTooltip($"{entry.ItemName}{uiCat}{storeInfo}\n左键点击复制道具名称");
         }
 
         // 3. 成就
@@ -424,7 +424,7 @@ internal sealed partial class AchievementArmoireView
         {
             var description = entry.Description.Length > 0 ? $"\n{entry.Description}" : string.Empty;
             ImGui.SetTooltip(
-                $"{entry.AchievementName}（成就编号 {entry.AchievementId}）\n{entry.CategoryPath} · {entry.Points} 点{description}\n奖励状态：{GetStateLabel(status)}");
+                $"{entry.AchievementName}\n{entry.CategoryPath} · {entry.Points} 点{description}\n奖励状态：{GetStateLabel(status)}");
         }
 
         // 4. 分类
@@ -473,7 +473,7 @@ internal sealed partial class AchievementArmoireView
         }
         else if (status.UnlockStatus == ItemUnlockStatus.Unlocked)
         {
-            UiFormat.DrawColoredText(UiFormat.ColorSuccess, "已解锁登记");
+            UiFormat.DrawColoredText(UiFormat.ColorSuccess, "已解锁");
         }
         else
         {
@@ -720,7 +720,7 @@ internal sealed partial class AchievementArmoireView
         }
 
         ImGui.SetClipboardText(string.Join(Environment.NewLine, lines));
-        this.ShowToast($"已复制 {actionable.Count} 项待处理奖励，回购清单已按商店分组。");
+        this.ShowToast($"已复制 {actionable.Count} 项待处理奖励。");
     }
 
     private static int GetStatePriority(AchievementRewardState state) => state switch

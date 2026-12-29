@@ -9,9 +9,9 @@ using static StockMate.Automation.AutomationTimings;
 namespace StockMate.Automation;
 
 /// <summary>
-/// 跨雇员 / 跨容器「半自动分散堆叠合并助手」执行器。
+/// 跨雇员与跨容器的分散堆叠合并执行器。
 /// 移动仅合并同物品同品质的堆叠，降质仅适用于明确选中的降质项；
-/// 支持背包空位余量保护与自动分批中转，以及「仅取回至背包并停在主存雇员」半自动交接模式。
+/// 支持完整自动合并（含背包空位余量保护与分批中转）以及仅取回至背包的交接模式。
 /// </summary>
 public sealed partial class StackMergeService : IDisposable
 {

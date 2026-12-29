@@ -121,12 +121,12 @@ internal static class InventoryPageModelBinder
         text.AppendLine($"npc商店售卖单价  {(row.CanSellToNpc ? Gil(row.NpcSellPrice) : "无法售卖")}");
         if (row.NpcBuyUnitPrice > 0)
         {
-            text.AppendLine($"NPC 购买单价  {Gil(row.NpcBuyUnitPrice)}{(row.NpcBuyHasGate ? "（需要解锁）" : "")}");
+            text.AppendLine($"NPC 商店购买单价  {Gil(row.NpcBuyUnitPrice)}{(row.NpcBuyHasGate ? "（需要解锁）" : "")}");
         }
 
         if (row.EstimatedNpcRebuyTotal.HasValue)
         {
-            text.AppendLine($"NPC 重新购买总成本  {Gil(row.EstimatedNpcRebuyTotal)}");
+            text.AppendLine($"NPC 商店购买总价  {Gil(row.EstimatedNpcRebuyTotal)}");
         }
 
         if (!plugin.Configuration.Market.Enabled || !row.IsMarketable || row.Market is not { } market)
@@ -153,7 +153,7 @@ internal static class InventoryPageModelBinder
 
         text.AppendLine($"近四天成交均价  {market.AverageSalePrice?.ToString("N2") ?? "—"}    日均销量  {market.DailySaleVelocity?.ToString("N2") ?? "—"}");
         text.AppendLine($"按最低价估算总值  {Gil(market.EstimatedMarketTotal)}");
-        text.AppendLine($"重新购买单价  {Gil(market.RebuyUnitPrice)}    总成本  {Gil(market.RebuyTotalCost)}");
+        text.AppendLine($"预计购回单价  {Gil(market.RebuyUnitPrice)}    总成本  {Gil(market.RebuyTotalCost)}");
         text.AppendLine($"上传时间  {UiFormat.FormatRelativeTime(market.UploadedAtUtc)}    查询时间  {UiFormat.FormatRelativeTime(market.FetchedAtUtc)}{(market.IsPriceStale ? "（已过期）" : "")}");
         if (market.IsPromotedByHighMarketPrice)
         {
@@ -165,7 +165,7 @@ internal static class InventoryPageModelBinder
 
         if (market.IsCheapMarketAlternative)
         {
-            text.AppendLine($"市场廉价可直购：单价不超过 {Gil(plugin.Configuration.Market.CheapMarketMaxUnitPrice)}。");
+            text.AppendLine($"市场板可低价购买，单价不超过 {Gil(plugin.Configuration.Market.CheapMarketMaxUnitPrice)}。");
         }
 
         return text.ToString();

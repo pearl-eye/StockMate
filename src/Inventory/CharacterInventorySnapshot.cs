@@ -49,12 +49,12 @@ public sealed class CharacterInventorySnapshot
     /// <summary>最近一次同步成就非入柜道具已解锁状态的 UTC 时间；default 表示尚未同步过。</summary>
     public DateTime UnlockedActionsScannedAtUtc { get; set; }
 
-    /// <summary>已缓存的成就非入柜已解锁道具 ID 列表（升序去重）。</summary>
+    /// <summary>已缓存的成就非入柜已解锁道具 ID 列表（升序排列）。</summary>
     public List<uint> UnlockedAchievementItemIds { get; set; } = [];
 }
 
 /// <summary>
-/// 单个雇员当前装备栏（RetainerEquippedItems）的持久化快照，用于成就奖励持有位置判定。
+/// 单个雇员当前装备栏（RetainerEquippedItems）的持久化快照，供全容器持有定位与 IPC 查询使用。
 /// </summary>
 public sealed class RetainerEquippedSnapshot
 {

@@ -117,19 +117,19 @@ internal sealed class DisposalConfirmModal
         if (isSell)
         {
             ImGui.TextWrapped(
-                "将委托雇员执行 npc商店售卖。");
+                "筛选不会取消勾选。请核对完整清单，雇员返回后无法回购。");
             ImGui.TextWrapped(
-                $"将售卖 {actionableRows.Count} 项物品（占用 {totalActionableSlots} 格，共 {totalActionableQuantity} 件，涉及 {retainerCount} 名雇员），预计获得 {UiFormat.FormatGil(estimatedGil)}。");
+                $"将售卖 {retainerCount} 名雇员的 {actionableRows.Count} 项物品（{totalActionableQuantity} 件，{totalActionableSlots} 格），预计获得 {UiFormat.FormatGil(estimatedGil)}。");
             if (retainerCount > 1)
             {
                 UiFormat.DrawColoredTextWrapped(
                     UiFormat.ColorAccent,
-                    "系统会通过传唤铃依次切换雇员。售卖期间可随时停止任务。");
+                    "售卖时自动切换雇员，可随时停止。");
             }
 
             if (skippedCount > 0)
             {
-                var protectedNote = protectedSkippedCount > 0 ? $"（其中 {protectedSkippedCount} 项已加入白名单）" : string.Empty;
+                var protectedNote = protectedSkippedCount > 0 ? $"（其中 {protectedSkippedCount} 项受保护）" : string.Empty;
                 UiFormat.DrawColoredTextWrapped(
                     UiFormat.ColorWarning,
                     $"将跳过 {skippedCount} 项无法售卖或受保护的物品{protectedNote}。");
@@ -139,12 +139,12 @@ internal sealed class DisposalConfirmModal
         {
             UiFormat.DrawColoredTextWrapped(
                 UiFormat.ColorDanger,
-                "丢弃后物品将永久消失，请仔细核对清单。");
+                "丢弃后无法恢复。请核对清单，包括被筛选隐藏的已选物品。");
             var scopeDetail = this.scope == InventoryScope.Retainer
-                ? $"涉及 {retainerCount} 名雇员，系统会依次切换雇员"
+                ? $"涉及 {retainerCount} 名雇员，将自动切换雇员"
                 : $"存放在{UiFormat.GetScopeTitle(this.scope)}";
             ImGui.TextWrapped(
-                $"将丢弃 {actionableRows.Count} 项物品（占用 {totalActionableSlots} 格，共 {totalActionableQuantity} 件，{scopeDetail}）。");
+                $"将丢弃 {actionableRows.Count} 项物品（{totalActionableQuantity} 件，{totalActionableSlots} 格，{scopeDetail}）。");
             if (this.scope is InventoryScope.SaddleBag or InventoryScope.PremiumSaddleBag)
             {
                 UiFormat.DrawColoredTextWrapped(
@@ -154,7 +154,7 @@ internal sealed class DisposalConfirmModal
 
             if (skippedCount > 0)
             {
-                var protectedNote = protectedSkippedCount > 0 ? $"（其中 {protectedSkippedCount} 项已加入白名单）" : string.Empty;
+                var protectedNote = protectedSkippedCount > 0 ? $"（其中 {protectedSkippedCount} 项受保护）" : string.Empty;
                 UiFormat.DrawColoredTextWrapped(
                     UiFormat.ColorWarning,
                     $"将跳过 {skippedCount} 项无法丢弃或受保护的物品{protectedNote}。");
@@ -172,9 +172,12 @@ internal sealed class DisposalConfirmModal
         if (highCount > 0 || pendingCount > 0)
         {
             ImGui.Spacing();
-            UiFormat.DrawColoredTextWrapped(
-                UiFormat.ColorDanger,
-                $"清单中有 {highCount} 项“建议保留”和 {pendingCount} 项“待确认”的物品。确定要{(isSell ? "售卖" : "永久丢弃")}这些物品吗？");
+            var riskSummary = highCount == 0
+                ? $"「待确认」{pendingCount} 项"
+                : pendingCount == 0
+                    ? $"「建议保留」{highCount} 项"
+                    : $"「建议保留」{highCount} 项、「待确认」{pendingCount} 项";
+            UiFormat.DrawColoredTextWrapped(UiFormat.ColorDanger, $"请核对即将{(isSell ? "售卖" : "永久丢弃")}的物品：{riskSummary}。");
         }
 
         ImGui.Spacing();
@@ -227,7 +230,7 @@ internal sealed class DisposalConfirmModal
             : "长按确认永久丢弃##confirmDisposal";
         var holdDuration = isSell ? 0.85f : 1.0f;
         var holdHint = isSell
-            ? "按住鼠标左键约 0.85 秒确认售卖，提前松开可取消。雇员返回后无法回购。"
+            ? "按住鼠标左键约 0.85 秒确认售卖，提前松开可取消。"
             : "按住鼠标左键约 1 秒确认永久丢弃，提前松开可取消。";
         ImGui.PushID(this.riskRevision);
         if (UiControls.HoldButton(confirmLabel, new Vector2(UiTheme.Scaled(256f), 0f), holdDuration, holdTooltip: holdHint) && canStart)

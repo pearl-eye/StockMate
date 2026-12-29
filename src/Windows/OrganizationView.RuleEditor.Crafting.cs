@@ -23,7 +23,7 @@ internal sealed partial class OrganizationView
             rule.RuleId,
             "craft",
             "制作材料",
-            "匹配制作配方原料；启用后可按原生分类、其他/杂货拆分项、配方版本、获取来源与获取难度细分。",
+            "可按材料分类、配方版本、获取来源和难度筛选。不同条件须同时满足。",
             rule.EffectiveIncludeCraftingMaterials,
             this.BuildCraftingStatusText(rule),
             innerWidth,
@@ -112,14 +112,14 @@ internal sealed partial class OrganizationView
 
         Accumulate(this.DrawUiCategorySubGroupBox("craft_reg", "常规", ItemCategoryTaxonomy.CraftingNativeUiCategoryIds, rule.CraftingSubCategoryIds, "crReg", innerWidth, beforeMutate: rule.MigrateLegacyCraftingCategories));
         ImGui.Spacing();
-        Accumulate(this.DrawSpecialSubtypeSubGroupBox("craft_other", "其他", ItemCategoryTaxonomy.CraftingOtherSubtypes, rule.CraftingSpecialSubtypes, "crOth", innerWidth, "来自游戏原生「其他（63）」", beforeMutate: rule.MigrateLegacyCraftingCategories));
+        Accumulate(this.DrawSpecialSubtypeSubGroupBox("craft_other", "其他", ItemCategoryTaxonomy.CraftingOtherSubtypes, rule.CraftingSpecialSubtypes, "crOth", innerWidth, beforeMutate: rule.MigrateLegacyCraftingCategories));
         ImGui.Spacing();
-        Accumulate(this.DrawSpecialSubtypeSubGroupBox("craft_misc", "杂货", ItemCategoryTaxonomy.CraftingMiscSubtypes, rule.CraftingSpecialSubtypes, "crMsc", innerWidth, "来自游戏原生「杂货（61）」", beforeMutate: rule.MigrateLegacyCraftingCategories));
+        Accumulate(this.DrawSpecialSubtypeSubGroupBox("craft_misc", "杂货", ItemCategoryTaxonomy.CraftingMiscSubtypes, rule.CraftingSpecialSubtypes, "crMsc", innerWidth, beforeMutate: rule.MigrateLegacyCraftingCategories));
         ImGui.Spacing();
 
         Accumulate(this.DrawSubGroupBox(
             "craft_exp",
-            "版本",
+            "配方版本",
             FormatSubCount(rule.ExpansionBands.Count, ExpansionButtons.Length),
             innerWidth,
             canClear: rule.ExpansionBands.Count > 0,
@@ -134,7 +134,7 @@ internal sealed partial class OrganizationView
 
         Accumulate(this.DrawSubGroupBox(
             "craft_src",
-            "来源",
+            "获取来源",
             FormatSubCount(rule.Sources.Count, SourceButtons.Length),
             innerWidth,
             canClear: rule.Sources.Count > 0,
@@ -153,7 +153,7 @@ internal sealed partial class OrganizationView
             || rule.MaxDifficultyScore.HasValue;
         Accumulate(this.DrawSubGroupBox(
             "craft_eval",
-            "评估与难度",
+            "整理建议与获取难度",
             null,
             innerWidth,
             canClear: hasEvalFilter,
@@ -175,9 +175,9 @@ internal sealed partial class OrganizationView
     {
         var (r1, s1) = this.DrawUiCategorySubGroupBox("col_reg", "常规", ItemCategoryTaxonomy.CollectibleNativeUiCategoryIds, rule.CollectibleSubCategoryIds, "clReg", innerWidth);
         ImGui.Spacing();
-        var (r2, s2) = this.DrawSpecialSubtypeSubGroupBox("col_other", "其他", ItemCategoryTaxonomy.CollectibleOtherSubtypes, rule.CollectibleSpecialSubtypes, "clOth", innerWidth, "来自游戏原生「其他（63）」");
+        var (r2, s2) = this.DrawSpecialSubtypeSubGroupBox("col_other", "其他", ItemCategoryTaxonomy.CollectibleOtherSubtypes, rule.CollectibleSpecialSubtypes, "clOth", innerWidth);
         ImGui.Spacing();
-        var (r3, s3) = this.DrawSpecialSubtypeSubGroupBox("col_misc", "杂货", ItemCategoryTaxonomy.CollectibleMiscSubtypes, rule.CollectibleSpecialSubtypes, "clMsc", innerWidth, "来自游戏原生「杂货（61）」");
+        var (r3, s3) = this.DrawSpecialSubtypeSubGroupBox("col_misc", "杂货", ItemCategoryTaxonomy.CollectibleMiscSubtypes, rule.CollectibleSpecialSubtypes, "clMsc", innerWidth);
         return (r1 || r2 || r3, s1 || s2 || s3);
     }
 
@@ -197,9 +197,9 @@ internal sealed partial class OrganizationView
 
         Accumulate(this.DrawUiCategorySubGroupBox("rem_reg", "常规", ItemCategoryTaxonomy.RemainingRegularUiCategoryIds, rule.RemainingSubCategoryIds, "rmReg", innerWidth));
         ImGui.Spacing();
-        Accumulate(this.DrawSpecialSubtypeSubGroupBox("rem_other", "其他", ItemCategoryTaxonomy.RemainingOtherSubtypes, rule.RemainingSpecialSubtypes, "rmOth", innerWidth, "来自游戏原生「其他（63）」"));
+        Accumulate(this.DrawSpecialSubtypeSubGroupBox("rem_other", "其他", ItemCategoryTaxonomy.RemainingOtherSubtypes, rule.RemainingSpecialSubtypes, "rmOth", innerWidth));
         ImGui.Spacing();
-        Accumulate(this.DrawSpecialSubtypeSubGroupBox("rem_misc", "杂货", ItemCategoryTaxonomy.RemainingMiscSubtypes, rule.RemainingSpecialSubtypes, "rmMsc", innerWidth, "来自游戏原生「杂货（61）」"));
+        Accumulate(this.DrawSpecialSubtypeSubGroupBox("rem_misc", "杂货", ItemCategoryTaxonomy.RemainingMiscSubtypes, rule.RemainingSpecialSubtypes, "rmMsc", innerWidth));
         ImGui.Spacing();
         Accumulate(this.DrawUiCategorySubGroupBox("rem_armor", "防具与饰品", ItemCategoryTaxonomy.RemainingArmorAccessoryUiCategoryIds, rule.RemainingSubCategoryIds, "rmArm", innerWidth));
         ImGui.Spacing();
@@ -219,7 +219,6 @@ internal sealed partial class OrganizationView
         List<uint> selectedIds,
         string chipPrefix,
         float innerWidth,
-        string? originHint = null,
         Action? beforeMutate = null,
         string? defaultCollapsedExpandKey = null)
     {
@@ -227,7 +226,7 @@ internal sealed partial class OrganizationView
         return this.DrawSubGroupBox(
             idSuffix,
             title,
-            FormatSubCount(count, categoryIds.Length, originHint),
+            FormatSubCount(count, categoryIds.Length),
             innerWidth,
             canClear: count > 0,
             onSelectAll: () =>
@@ -255,14 +254,13 @@ internal sealed partial class OrganizationView
         List<ItemSpecialSubtype> selectedSubtypes,
         string chipPrefix,
         float innerWidth,
-        string? originHint = null,
         Action? beforeMutate = null)
     {
         var count = CountSelected(subtypes, selectedSubtypes);
         return this.DrawSubGroupBox(
             idSuffix,
             title,
-            FormatSubCount(count, subtypes.Length, originHint),
+            FormatSubCount(count, subtypes.Length),
             innerWidth,
             canClear: count > 0,
             onSelectAll: () =>
@@ -319,11 +317,6 @@ internal sealed partial class OrganizationView
 
                 changed = true;
             }
-
-            if (ImGui.IsItemHovered())
-            {
-                ImGui.SetTooltip($"{catId} · {label}");
-            }
         }
 
         return changed;
@@ -367,9 +360,9 @@ internal sealed partial class OrganizationView
                 changed = true;
             }
 
-            if (ImGui.IsItemHovered())
+            if (ImGui.IsItemHovered() && ItemCategoryTaxonomy.GetSpecialSubtypeTooltip(sub) is { Length: > 0 } hint)
             {
-                ImGui.SetTooltip(ItemCategoryTaxonomy.GetSpecialSubtypeTooltip(sub));
+                ImGui.SetTooltip(hint);
             }
         }
 
@@ -411,7 +404,7 @@ internal sealed partial class OrganizationView
         if (rule.ExpansionBands.Count > 0)
         {
             var isIntro = rule.ExpansionMode == ExpansionMatchMode.IntroducedInBand;
-            var modeText = isIntro ? "本版本新增材料" : "包含旧版本材料";
+            var modeText = isIntro ? "按最低配方等级" : "按最高配方等级";
             var modeWidth = ImGui.CalcTextSize(modeText).X + chipPadX;
             if (!InventoryUiHelpers.ShouldWrapFlowItem(ImGui.GetItemRectMax().X, modeWidth, rowRightEdge, isFirstInRow: false, UiTheme.Scaled(8f)))
             {
@@ -427,8 +420,8 @@ internal sealed partial class OrganizationView
             if (ImGui.IsItemHovered())
             {
                 ImGui.SetTooltip(isIntro
-                    ? "按首次使用该材料的配方等级筛选。例如选择 7.x 时，匹配从 91 至 100 级配方开始使用的材料。点击可切换筛选方式。"
-                    : "按使用该材料的最高配方等级筛选，包括旧版本就有的材料。点击可切换筛选方式。");
+                    ? "按使用该材料的最低配方等级判断版本。点击切换为最高等级。"
+                    : "按使用该材料的最高配方等级判断版本。点击切换为最低等级。");
             }
         }
 
@@ -527,32 +520,29 @@ internal sealed partial class OrganizationView
         if (rule.Sources.Count > 0) parts.Add($"{rule.Sources.Count} 项来源");
         if (rule.RequireMasterOrExpert) parts.Add("秘籍/高难");
         if (rule.VerdictFilter != OrganizationVerdictFilter.Any) parts.Add(GetOrganizationVerdictLabel(rule.VerdictFilter));
-        if (rule.MinDifficultyScore.HasValue || rule.MaxDifficultyScore.HasValue) parts.Add("已限难度");
-        return parts.Count > 0 ? string.Join(" · ", parts) : "未细选子项，匹配全部制作材料";
+        if (rule.MinDifficultyScore.HasValue || rule.MaxDifficultyScore.HasValue) parts.Add("已设置难度范围");
+        return parts.Count > 0 ? string.Join(" · ", parts) : "全部制作材料";
     }
 
     private string BuildCollectiblesStatusText(RetainerOrganizationRule rule)
     {
         var count = rule.CollectibleSubCategoryIds.Count + rule.CollectibleSpecialSubtypes.Count;
-        return count > 0 ? $"已细选 {count} 项" : "未细选子项，匹配全部收藏道具";
+        return count > 0 ? $"已选 {count} 个子分类" : "全部收藏道具";
     }
 
     private string BuildHousingStatusText(RetainerOrganizationRule rule) =>
         rule.HousingSubCategoryIds.Count > 0
-            ? $"已细选 {rule.HousingSubCategoryIds.Count} 项"
-            : "未细选子项，匹配全部房屋家具";
+            ? $"已选 {rule.HousingSubCategoryIds.Count} 个子分类"
+            : "全部房屋家具";
 
     private string BuildRemainingStatusText(RetainerOrganizationRule rule)
     {
         var count = rule.RemainingSubCategoryIds.Count + rule.RemainingSpecialSubtypes.Count;
-        return count > 0 ? $"已细选 {count} 项" : "未细选子项，匹配全部剩余类型物品";
+        return count > 0 ? $"已选 {count} 个子分类" : "包含此类全部物品";
     }
 
-    private static string FormatSubCount(int selected, int total, string? originHint = null)
-    {
-        var countPart = selected > 0 ? $"已选 {selected}/{total}" : $"共 {total} 项";
-        return string.IsNullOrEmpty(originHint) ? countPart : $"{originHint} · {countPart}";
-    }
+    private static string FormatSubCount(int selected, int total) =>
+        selected > 0 ? $"已选 {selected}/{total}" : $"共 {total} 项";
 
     private static int CountSelected<T>(IReadOnlyList<T> groupItems, List<T> selected)
     {

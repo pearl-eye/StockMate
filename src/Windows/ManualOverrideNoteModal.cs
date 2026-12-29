@@ -12,7 +12,7 @@ namespace StockMate.Windows;
 /// </summary>
 internal sealed class ManualOverrideNoteModal
 {
-    private const string PopupId = "物品保护与个人标记###StockMateManualOverrideModal";
+    private const string PopupId = "白名单与手动标记###StockMateManualOverrideModal";
     private static Vector2 ButtonSize => new(UiTheme.Scaled(116f), 0f);
 
     private readonly Plugin plugin;
@@ -74,7 +74,7 @@ internal sealed class ManualOverrideNoteModal
         ImGui.Separator();
         ImGui.Spacing();
 
-        if (ImGui.Checkbox("加入白名单（永久保护，无法勾选、售卖或丢弃）##modalProt"u8, ref this.editProtected))
+        if (ImGui.Checkbox("加入白名单（禁止在库存页进行 npc商店售卖或丢弃）##modalProt"u8, ref this.editProtected))
         {
             if (this.editProtected)
             {
@@ -97,7 +97,7 @@ internal sealed class ManualOverrideNoteModal
         if (this.editProtected)
         {
             ImGui.Indent(UiTheme.Scaled(16f));
-            UiFormat.DrawColoredText(UiFormat.ColorMuted, "所属白名单组（可多选，全部取消即解除保护）：");
+            UiFormat.DrawColoredText(UiFormat.ColorMuted, "所属分组（可多选，全部取消将解除白名单保护）");
             var groups = this.plugin.ManualOverrides.Groups;
             for (var i = 0; i < groups.Count; i++)
             {
@@ -148,7 +148,7 @@ internal sealed class ManualOverrideNoteModal
 
             if (this.editProtected && ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
             {
-                ImGui.SetTooltip("请先取消永久保护，再选择“强制可精简”。");
+                ImGui.SetTooltip("取消勾选「加入白名单」后可选择此项。");
             }
 
             ImGui.EndDisabled();
@@ -162,7 +162,7 @@ internal sealed class ManualOverrideNoteModal
         }
 
         ImGui.Spacing();
-        ImGui.TextUnformatted("个人备注（可选，最多 120 字）：");
+        ImGui.TextUnformatted("个人备注（可选，最多 120 字）");
         ImGui.SetNextItemWidth(UiTheme.Scaled(380f));
         ImGui.InputTextWithHint("##modalNote"u8, "例如：留给零式开荒制作爆发药…"u8, ref this.editNote, 120);
 
@@ -176,7 +176,7 @@ internal sealed class ManualOverrideNoteModal
         }
 
         ImGui.SameLine();
-        if (ImGui.Button("清除所有标记"u8, ButtonSize))
+        if (ImGui.Button("删除本条记录"u8, ButtonSize))
         {
             if (this.plugin.ManualOverrides.Clear(this.itemId))
             {
@@ -185,6 +185,11 @@ internal sealed class ManualOverrideNoteModal
 
             this.isOpen = false;
             ImGui.CloseCurrentPopup();
+        }
+
+        if (ImGui.IsItemHovered())
+        {
+            ImGui.SetTooltip("立即将此物品移出所有分组，并清除手动标记和备注。");
         }
 
         ImGui.SameLine();

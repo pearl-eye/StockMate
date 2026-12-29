@@ -82,12 +82,12 @@ public static class OrganizationSourceScopesHelper
 public enum OrganizationPlanMode
 {
     /// <summary>
-    /// 高频日常：仅扫描玩家背包中的制作材料，按分仓规则一键归位到目标仓库（未命中规则的材料留在背包不动）。
+    /// 仅扫描玩家背包中符合条件的物品，按分仓规则归位到目标仓库（未命中规则的物品留在背包）。
     /// </summary>
     BagToRetainers = 0,
 
     /// <summary>
-    /// 定期大扫除：扫描全部仓库（雇员及陆行鸟鞍囊）中的制作材料（可选同时包含背包），找出错位物品并规划跨仓重整。
+    /// 扫描全部仓库（雇员及陆行鸟鞍囊，可选包含背包）中符合条件的物品，找出错位物品并规划跨仓整理。
     /// </summary>
     CrossRetainerReorganize = 1,
 }

@@ -60,7 +60,7 @@ internal sealed class WhitelistPresetModal
 
         UiFormat.DrawColoredTextWrapped(
             UiFormat.ColorTextSoft,
-            "选择装备或爆发药预设，查看制作材料并批量加入白名单。尚未持有的材料也可以提前保护。");
+            "在左侧选择预设，勾选要加入白名单的材料。尚未持有的材料也可添加。");
         ImGui.Spacing();
 
         var footerHeight = UiTheme.Scaled(64f);
@@ -202,7 +202,7 @@ internal sealed class WhitelistPresetModal
 
         if (ImGui.IsItemHovered())
         {
-            ImGui.SetTooltip("同时列出制作半成品所需的材料，例如冶炼金属锭所需的矿石。");
+            ImGui.SetTooltip("例如，配方需要金属锭时，也列出冶炼所需的矿石。");
         }
 
         ImGui.SameLine(0f, UiTheme.Scaled(12f));
@@ -214,7 +214,7 @@ internal sealed class WhitelistPresetModal
 
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
         {
-            ImGui.SetTooltip("只列出原料，跳过灵水、金属锭等半成品。");
+            ImGui.SetTooltip("隐藏灵水、金属锭等半成品。");
         }
 
         ImGui.EndDisabled();
@@ -223,14 +223,14 @@ internal sealed class WhitelistPresetModal
         ImGui.Checkbox("添加预设备注##prNote"u8, ref this.appendPresetNote);
         if (ImGui.IsItemHovered())
         {
-            ImGui.SetTooltip($"为加入白名单的材料添加备注「{preset.ShortTag}」。");
+            ImGui.SetTooltip($"为所选物品追加备注「{preset.ShortTag}」。");
         }
 
         ImGui.SameLine(0f, UiTheme.Scaled(12f));
         ImGui.Checkbox("同时保护成品##prSelf"u8, ref this.alsoProtectTargetItems);
         if (ImGui.IsItemHovered())
         {
-            ImGui.SetTooltip("勾选后，预设中的成品也会加入白名单。");
+            ImGui.SetTooltip($"将预设中的全部 {preset.TargetItems.Count} 件成品加入白名单。");
         }
 
         if (optionsChanged)
@@ -250,10 +250,10 @@ internal sealed class WhitelistPresetModal
                 || m.ItemId.ToString(CultureInfo.InvariantCulture).Contains(term, StringComparison.Ordinal)).ToList();
 
         ImGui.SetNextItemWidth(UiTheme.Scaled(176f));
-        ImGui.InputTextWithHint("##prMatSearch"u8, "搜索材料"u8, ref this.materialSearchText, 64);
+        ImGui.InputTextWithHint("##prMatSearch"u8, "材料名称或 ID"u8, ref this.materialSearchText, 64);
 
         ImGui.SameLine(0f, UiTheme.Scaled(8f));
-        if (ImGui.SmallButton("全选##prSelAll"u8))
+        if (ImGui.SmallButton("全选当前列表##prSelAll"u8))
         {
             foreach (var m in visibleMaterials)
             {
@@ -362,7 +362,7 @@ internal sealed class WhitelistPresetModal
                 var sampleText = mat.SampleTargetNames.Count > 0
                     ? $"\n可制作：{string.Join("、", mat.SampleTargetNames)}{(mat.UsedByTargetCount > mat.SampleTargetNames.Count ? $" 等 {mat.UsedByTargetCount} 件" : string.Empty)}"
                     : string.Empty;
-                ImGui.SetTooltip($"{mat.DisplayName}（ID：{mat.ItemId}）{sampleText}\n点击鼠标左键复制物品名称");
+                ImGui.SetTooltip($"{mat.DisplayName}（ID：{mat.ItemId}）{sampleText}\n点击复制物品名称");
             }
 
             // 3. 层级角色
@@ -399,7 +399,7 @@ internal sealed class WhitelistPresetModal
             }
             else
             {
-                UiFormat.DrawColoredText(UiFormat.ColorMuted, "待添加");
+                UiFormat.DrawColoredText(UiFormat.ColorMuted, "未加入");
             }
 
             ImGui.PopID();
@@ -423,7 +423,7 @@ internal sealed class WhitelistPresetModal
     {
         var store = this.plugin.ManualOverrides;
         var defaultGroupName = BuildDefaultPresetGroupName(preset);
-        ImGui.Checkbox("按预设名称新建独立白名单组##prAutoGroup"u8, ref this.createGroupByPresetName);
+        ImGui.Checkbox("按预设名称分组##prAutoGroup"u8, ref this.createGroupByPresetName);
         ImGui.SameLine(0f, UiTheme.Scaled(10f));
         if (this.createGroupByPresetName)
         {
@@ -431,8 +431,8 @@ internal sealed class WhitelistPresetModal
             UiFormat.DrawColoredText(
                 UiFormat.ColorMuted,
                 existing is not null
-                    ? $"目标分组：「{existing.Name}」（已存在，将合并加入）"
-                    : $"目标分组：「{defaultGroupName}」（将新建独立白名单组）");
+                    ? $"加入已有分组「{existing.Name}」"
+                    : $"新建分组「{defaultGroupName}」");
         }
         else
         {
@@ -472,8 +472,8 @@ internal sealed class WhitelistPresetModal
             }
 
             var msg = addedToGroup > 0
-                ? $"已将「{defaultGroupName}」中的 {addedToGroup} 种物品加入白名单组「{targetGroup.Name}」{(alreadyInGroup > 0 ? $"，另有 {alreadyInGroup} 种已在该组" : string.Empty)}。"
-                : $"「{defaultGroupName}」所选的 {alreadyInGroup} 种物品均已在「{targetGroup.Name}」中{(notesUpdated > 0 ? $"（已补充备注 {notesUpdated} 条）" : string.Empty)}。";
+                ? $"已将 {addedToGroup} 种物品加入「{targetGroup.Name}」{(alreadyInGroup > 0 ? $"，另有 {alreadyInGroup} 种已在该组" : string.Empty)}。"
+                : $"所选物品均已在「{targetGroup.Name}」中{(notesUpdated > 0 ? $"，已更新 {notesUpdated} 条备注" : string.Empty)}。";
             this.inlineToast = msg;
             this.inlineToastTick = Environment.TickCount64;
             this.onAppliedToast?.Invoke(msg);

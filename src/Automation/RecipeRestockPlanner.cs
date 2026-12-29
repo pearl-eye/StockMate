@@ -151,7 +151,7 @@ public static class RecipeRestockPlanner
                     case InventoryScope.SaddleBag:
                     case InventoryScope.PremiumSaddleBag:
                         saddle += quantity;
-                        name = scope == InventoryScope.SaddleBag ? "陆行鸟包" : "高级陆行鸟包";
+                        name = scope == InventoryScope.SaddleBag ? "陆行鸟鞍囊" : "高级陆行鸟鞍囊";
                         break;
                     default:
                         continue;

@@ -53,7 +53,7 @@ internal sealed partial class WhitelistView
 
         // 全部白名单总览
         var isAllSelected = string.IsNullOrEmpty(this.activeGroupFilterId);
-        if (DrawSidebarGroupRow("wlGrpAll", "全部白名单", store.Count, isAllSelected))
+        if (DrawSidebarGroupRow("wlGrpAll", "全部记录", store.Count, isAllSelected))
         {
             this.SelectActiveGroup(string.Empty);
         }
@@ -75,11 +75,7 @@ internal sealed partial class WhitelistView
 
         if (ImGui.IsItemHovered())
         {
-            var totalSw = this.plugin.SpecialWeapons.Catalog.TotalKnownItemCount;
-            ImGui.SetTooltip(
-                $"内置特殊武器保护组（共收录 {totalSw} 项，当前库存持有 {ownedSwCount} 项）\n"
-                + $"自动防卖保护：{(swProtOn ? "已开启" : "已关闭")}\n"
-                + "可在分仓规则「1. 物品类型 → 白名单与保护组 → 特殊武器」直接按组归仓。");
+            ImGui.SetTooltip($"已持有 {ownedSwCount} 种，自动保护{(swProtOn ? "已开启" : "已关闭")}。");
         }
 
         ImGui.Spacing();
@@ -88,7 +84,7 @@ internal sealed partial class WhitelistView
 
         // 自定义白名单组
         var groups = store.Groups;
-        UiFormat.DrawColoredText(UiFormat.ColorMuted, $"自定义白名单组 ({groups.Count})");
+        UiFormat.DrawColoredText(UiFormat.ColorMuted, $"白名单分组 ({groups.Count})");
         int? pendingMoveFrom = null;
         int? pendingMoveTo = null;
 
@@ -137,7 +133,7 @@ internal sealed partial class WhitelistView
 
             if (ImGui.IsItemHovered())
             {
-                ImGui.SetTooltip($"{grp.Name}（{count} 种物品）\n右键可重命名、调整顺序{(grp.IsDefault ? string.Empty : "或删除分组")}。");
+                ImGui.SetTooltip($"{grp.Name}（{count} 种物品）\n右键可重命名{(groups.Count > 1 ? "、调整顺序" : string.Empty)}{(grp.IsDefault ? string.Empty : "或删除分组")}。");
             }
 
             ImGui.PopID();
@@ -214,7 +210,7 @@ internal sealed partial class WhitelistView
         ImGui.AlignTextToFramePadding();
         UiFormat.DrawColoredText(UiFormat.ColorGold, grp.Name);
         ImGui.SameLine(0f, UiTheme.Scaled(8f));
-        UiFormat.DrawColoredText(UiFormat.ColorMuted, $"· {count} 项");
+        UiFormat.DrawColoredText(UiFormat.ColorMuted, $"· {count} 种物品");
 
         ImGui.SameLine(0f, UiTheme.Scaled(12f));
         UiFormat.PushGoldButtonStyle();
@@ -253,22 +249,15 @@ internal sealed partial class WhitelistView
         var ownedMap = this.GetOwnedMapCached();
         var autoProtect = this.plugin.Configuration.AutoProtectSpecialWeapons;
 
-        UiFormat.DrawColoredText(UiFormat.ColorGold, "特殊武器（内置保护组）");
-        ImGui.SameLine(0f, UiTheme.Scaled(10f));
-        UiFormat.DrawColoredText(
-            UiFormat.ColorMuted,
-            $"目录共 {catalog.Data.Series.Count} 个系列 · {catalog.TotalKnownItemCount} 项");
-
-        if (ImGui.Checkbox("开启特殊武器默认保护（库存页自动禁止售卖与丢弃）##wlSwAutoProt"u8, ref autoProtect))
+        if (ImGui.Checkbox("自动保护特殊武器和绝境战图腾##wlSwAutoProt"u8, ref autoProtect))
         {
             this.plugin.Configuration.AutoProtectSpecialWeapons = autoProtect;
             this.plugin.SaveConfiguration();
-            this.ShowToast(autoProtect ? "已开启特殊武器默认保护。" : "已关闭特殊武器默认保护。");
         }
 
         UiFormat.DrawColoredTextWrapped(
             UiFormat.ColorMuted,
-            "所有内置特殊武器（原版、骑士副盾、复刻品、绝本低保图腾）均由插件自动识别，无需手动逐把加入。前往「分仓整理 → 1. 物品类型 → 白名单与保护组 → 特殊武器」即可将其单独归仓。");
+            "受保护的物品无法在库存页进行 npc商店售卖或丢弃。标记为「强制可精简」可单独取消自动保护。");
         ImGui.Spacing();
 
         // 筛选行：搜索 + 系列分组
@@ -276,7 +265,7 @@ internal sealed partial class WhitelistView
         ImGui.TextUnformatted("搜索：");
         ImGui.SameLine(0f, UiTheme.Scaled(4f));
         ImGui.SetNextItemWidth(UiTheme.Scaled(190f));
-        ImGui.InputTextWithHint("##wlSwSearch"u8, "武器名、系列名或 ID…"u8, ref this.specialWeaponSearchText, 64);
+        ImGui.InputTextWithHint("##wlSwSearch"u8, "名称、系列、阶段或 ID"u8, ref this.specialWeaponSearchText, 64);
 
         ImGui.SameLine(0f, UiTheme.Scaled(10f));
         ImGui.AlignTextToFramePadding();
@@ -342,13 +331,13 @@ internal sealed partial class WhitelistView
         });
 
         ImGui.SameLine(0f, UiTheme.Scaled(10f));
-        UiFormat.DrawColoredText(UiFormat.ColorMuted, $"当前库存持有 {ownedSpecials.Count} 种");
+        UiFormat.DrawColoredText(UiFormat.ColorMuted, $"显示已持有的 {ownedSpecials.Count} 种物品");
         ImGui.Separator();
 
         if (ownedSpecials.Count == 0)
         {
             ImGui.Spacing();
-            UiFormat.DrawColoredTextWrapped(UiFormat.ColorMuted, "当前已扫描库存中没有符合条件的特殊武器或绝本低保图腾。");
+            UiFormat.DrawColoredTextWrapped(UiFormat.ColorMuted, "已扫描的库存中没有符合条件的武器或图腾。");
             return;
         }
 
@@ -458,7 +447,7 @@ internal sealed partial class WhitelistView
 
         if (ImGui.BeginPopupModal(CreateGroupPopupId, ref this.createGroupPopupOpen, ImGuiWindowFlags.AlwaysAutoResize))
         {
-            ImGui.TextUnformatted("请输入新白名单组名称（最多 36 字）：");
+            ImGui.TextUnformatted("分组名称（最多 36 字）");
             ImGui.SetNextItemWidth(UiTheme.Scaled(280f));
             var submitted = ImGui.InputTextWithHint("##wlNewGrpName"u8, "例如：零式爆发药、潜水艇修船…"u8, ref this.createGroupNameInput, 36, ImGuiInputTextFlags.EnterReturnsTrue);
             ImGui.Spacing();
@@ -499,7 +488,7 @@ internal sealed partial class WhitelistView
 
         if (ImGui.BeginPopupModal(RenameGroupPopupId, ref this.renameGroupPopupOpen, ImGuiWindowFlags.AlwaysAutoResize))
         {
-            ImGui.TextUnformatted("修改白名单组名称（最多 36 字）：");
+            ImGui.TextUnformatted("分组名称（最多 36 字）");
             ImGui.SetNextItemWidth(UiTheme.Scaled(280f));
             var submitted = ImGui.InputText("##wlRenGrpName"u8, ref this.renameGroupNameInput, 36, ImGuiInputTextFlags.EnterReturnsTrue);
             ImGui.Spacing();
@@ -551,9 +540,9 @@ internal sealed partial class WhitelistView
             else
             {
                 var count = store.GetGroupItemCount(target.GroupId);
-                UiFormat.DrawColoredText(UiFormat.ColorDanger, $"确认删除白名单组「{target.Name}」？");
+                UiFormat.DrawColoredText(UiFormat.ColorDanger, $"「{target.Name}」共 {count} 种物品");
                 ImGui.Spacing();
-                ImGui.TextWrapped($"该分组当前包含 {count} 种物品。删除后，仅属于此分组的物品将解除永久保护；同时属于其他分组的物品会继续保留保护。");
+                ImGui.TextWrapped("删除后，仅属于本组的物品将失去白名单保护。手动标记和备注会保留。");
                 ImGui.Spacing();
 
                 UiFormat.PushDangerButtonStyle();

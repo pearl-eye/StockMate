@@ -66,7 +66,7 @@ internal sealed partial class InventoryView
         if (!InventoryPageModelBinder.EnsureSynced(this.model, this.plugin))
         {
             ImGui.Separator();
-            ImGui.TextWrapped("登录后会自动读取背包和陆行鸟鞍囊。打开雇员仓库或在“功能”页选择“一键扫描全部雇员”，即可更新雇员库存。");
+            ImGui.TextWrapped("登录后自动读取背包和陆行鸟鞍囊。使用传唤铃后，在“功能”页点击“一键扫描全部雇员”更新雇员库存。");
             if (inventory.IsLoggedIn && ImGui.Button("重新扫描库存"u8))
             {
                 inventory.RequestImmediateRefresh();
@@ -89,7 +89,7 @@ internal sealed partial class InventoryView
         if (this.model.AllRows.Count == 0)
         {
             ImGui.TextWrapped(this.scope == InventoryScope.Retainer
-                ? "暂无雇员库存记录。请打开雇员仓库，或在“功能”页选择“一键扫描全部雇员”。"
+                ? "暂无雇员库存记录。使用传唤铃后，打开雇员仓库或在“功能”页点击“一键扫描全部雇员”。"
                 : $"暂无物品记录。请在游戏中打开{title}查看库存。");
             ImGui.PopID();
             return;
@@ -99,11 +99,11 @@ internal sealed partial class InventoryView
         {
             if (this.model.OnlySelected && this.model.SelectedCount == 0)
             {
-                ImGui.TextWrapped("尚未勾选物品。取消“仅看已勾选”即可查看全部物品。");
+                ImGui.TextWrapped("尚未选择物品。请关闭“仅看已勾选”。");
             }
             else if (this.model.OnlyCraftingMaterials && this.model.Stats.MaterialCount == 0)
             {
-                ImGui.TextWrapped("这里没有制作材料。取消“仅显示制作材料”即可查看全部物品。");
+                ImGui.TextWrapped("这里没有制作材料。取消勾选“仅显示制作材料”可查看其他物品。");
             }
             else
             {
@@ -129,7 +129,7 @@ internal sealed partial class InventoryView
         ImGui.SameLine(0f, UiTheme.Scaled(14f));
         UiFormat.DrawColoredText(
             UiFormat.ColorMuted,
-            $"共 {InventoryUiHelpers.FormatCount(stats.ContainerCount)} 页  |  本次登录已读取 {InventoryUiHelpers.FormatCount(stats.FreshContainers)} 页  |  沿用上次记录 {InventoryUiHelpers.FormatCount(stats.StaleContainers)} 页  |  占用 {InventoryUiHelpers.FormatCount(stats.TotalStacks)} 格  |  共 {InventoryUiHelpers.FormatCount(stats.TotalQuantity)} 件");
+            $"本次登录已读取 {InventoryUiHelpers.FormatCount(stats.FreshContainers)} / {InventoryUiHelpers.FormatCount(stats.ContainerCount)} 页，{InventoryUiHelpers.FormatCount(stats.StaleContainers)} 页沿用上次记录  |  共 {InventoryUiHelpers.FormatCount(stats.TotalQuantity)} 件，占用 {InventoryUiHelpers.FormatCount(stats.TotalStacks)} 格");
 
         ImGui.SameLine();
         if (ImGui.SmallButton("重新扫描"u8))
@@ -141,7 +141,7 @@ internal sealed partial class InventoryView
         {
             UiFormat.DrawColoredText(
                 UiFormat.ColorWarning,
-                "正在加载配方，完成后将更新材料分类、整理建议和制作用途…");
+                "正在加载配方和整理建议…");
         }
 
         if (this.scope == InventoryScope.Retainer && !string.IsNullOrEmpty(inventory.ActiveRetainerName))
@@ -206,8 +206,8 @@ internal sealed partial class InventoryView
         if (ImGui.IsItemHovered())
         {
             ImGui.SetTooltip(active
-                ? $"当前已按“{shortName}”筛选，点击恢复显示全部。"
-                : $"点击快速筛选“{shortName}”物品，再次点击恢复显示全部。");
+                ? $"点击取消“{shortName}”筛选。"
+                : $"点击筛选“{shortName}”物品，再次点击取消筛选。");
         }
     }
 
@@ -275,8 +275,8 @@ internal sealed partial class InventoryView
             this.model.RemoveSelectionKeys(selectedRows.Select(static r => r.SelectionKey));
 
             this.actionToastMessage = added > 0
-                ? $"已将 {added} 种材料加入白名单，所有存放位置均受保护。"
-                : "所选材料均已加入白名单。";
+                ? $"已将 {added} 种物品加入默认白名单。"
+                : "所选物品都已加入白名单。";
             this.actionToastTick = Environment.TickCount64;
         }
 
@@ -284,8 +284,8 @@ internal sealed partial class InventoryView
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
         {
             ImGui.SetTooltip(
-                "将所选材料加入白名单，永久保护所有雇员仓库、背包和陆行鸟鞍囊中的同种材料。\n"
-                + "受保护的材料无法勾选、售卖或丢弃。可在“白名单”页批量移除保护。");
+                "将所选物品加入默认白名单，保护所有位置的同种物品。\n"
+                + "受保护的物品无法勾选、售卖或丢弃。可在“白名单”页解除保护。");
         }
 
         ImGui.EndDisabled();
@@ -315,8 +315,8 @@ internal sealed partial class InventoryView
             if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
             {
                 ImGui.SetTooltip(
-                    "委托雇员执行 npc商店售卖。\n"
-                    + "核对清单并确认后，系统会依次切换雇员，跳过受保护或无法售卖的物品。");
+                    "核对清单后委托雇员执行 npc商店售卖。\n"
+                    + "自动切换雇员，跳过受保护或无法售卖的物品。");
             }
 
             ImGui.SameLine(0f, UiTheme.Scaled(8f));
@@ -340,10 +340,10 @@ internal sealed partial class InventoryView
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
         {
             var tooltip = this.scope == InventoryScope.Retainer
-                ? "核对清单并确认后，系统会依次切换雇员，永久丢弃所选物品。"
+                ? "确认后将依次切换雇员，永久丢弃所选物品。"
                 : this.scope is InventoryScope.SaddleBag or InventoryScope.PremiumSaddleBag
-                    ? $"请打开陆行鸟鞍囊。核对清单并确认后，将永久丢弃{UiFormat.GetScopeTitle(this.scope)}中的所选物品。"
-                    : "核对清单并确认后，将永久丢弃背包中的所选物品。";
+                    ? $"请打开陆行鸟鞍囊。确认后将永久丢弃{UiFormat.GetScopeTitle(this.scope)}中的所选物品。"
+                    : "确认后将永久丢弃背包中的所选物品。";
             ImGui.SetTooltip(tooltip);
         }
 

@@ -32,8 +32,8 @@ public static class InventoryKeys
     public static string GetScopeTitle(InventoryScope scope) => scope switch
     {
         InventoryScope.PlayerBag => "背包",
-        InventoryScope.SaddleBag => "陆行鸟包",
-        InventoryScope.PremiumSaddleBag => "高级陆行鸟包",
+        InventoryScope.SaddleBag => "陆行鸟鞍囊",
+        InventoryScope.PremiumSaddleBag => "高级陆行鸟鞍囊",
         InventoryScope.Retainer => "雇员仓库",
         _ => "库存",
     };

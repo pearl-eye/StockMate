@@ -32,11 +32,11 @@ internal sealed partial class OrganizationView
 
         this.DrawSourceScopeCheckbox("玩家背包##orgSrcBag", OrganizationSourceScopes.PlayerBag, availableMask, ref effectiveSources);
         ImGui.SameLine(0f, UiTheme.Scaled(10f));
-        this.DrawSourceScopeCheckbox("陆行鸟鞍囊##orgSrcSaddle", OrganizationSourceScopes.SaddleBag, availableMask, ref effectiveSources, "尚未读取到陆行鸟鞍囊。");
+        this.DrawSourceScopeCheckbox("陆行鸟鞍囊##orgSrcSaddle", OrganizationSourceScopes.SaddleBag, availableMask, ref effectiveSources, "请打开陆行鸟鞍囊，更新库存。");
         ImGui.SameLine(0f, UiTheme.Scaled(10f));
-        this.DrawSourceScopeCheckbox("高级陆行鸟鞍囊##orgSrcPremSaddle", OrganizationSourceScopes.PremiumSaddleBag, availableMask, ref effectiveSources, "当前角色未开通高级陆行鸟鞍囊。");
+        this.DrawSourceScopeCheckbox("高级陆行鸟鞍囊##orgSrcPremSaddle", OrganizationSourceScopes.PremiumSaddleBag, availableMask, ref effectiveSources, "当前角色无法使用高级陆行鸟鞍囊。");
         ImGui.SameLine(0f, UiTheme.Scaled(10f));
-        this.DrawSourceScopeCheckbox("雇员仓库##orgSrcRetainer", OrganizationSourceScopes.Retainer, availableMask, ref effectiveSources, "请先通过传唤铃读取或扫描雇员列表。");
+        this.DrawSourceScopeCheckbox("雇员仓库##orgSrcRetainer", OrganizationSourceScopes.Retainer, availableMask, ref effectiveSources, "请使用传唤铃打开雇员列表。");
 
         UiFormat.DrawInlineVerticalDivider(UiTheme.Scaled(10f));
 
@@ -46,7 +46,7 @@ internal sealed partial class OrganizationView
             UiFormat.PushGoldButtonStyle();
         }
 
-        if (ImGui.SmallButton("仅背包归位##orgModeBag"u8))
+        if (ImGui.SmallButton("仅选背包##orgModeBag"u8))
         {
             this.activeSourceScopes = OrganizationSourceScopes.PlayerBag;
             effectiveSources = this.activeSourceScopes & availableMask;
@@ -65,7 +65,7 @@ internal sealed partial class OrganizationView
             UiFormat.PushGoldButtonStyle();
         }
 
-        if (ImGui.SmallButton("一键全选##orgModeAll"u8))
+        if (ImGui.SmallButton("全选来源##orgModeAll"u8))
         {
             this.activeSourceScopes = OrganizationSourceScopes.All;
             effectiveSources = this.activeSourceScopes & availableMask;
@@ -79,39 +79,23 @@ internal sealed partial class OrganizationView
 
         ImGui.EndDisabled();
 
-        if (effectiveSources == OrganizationSourceScopes.None)
-        {
-            UiFormat.DrawColoredTextWrapped(UiFormat.ColorWarning, "请至少勾选一个整理来源以预览待移动物品。");
-        }
-        else
-        {
-            var sourceLabel = OrganizationSourceScopesHelper.FormatLabel(effectiveSources);
-            UiFormat.DrawColoredTextWrapped(
-                UiFormat.ColorMuted,
-                isBagOnly
-                    ? "将玩家背包中符合分仓规则的物品存入对应的仓库。"
-                    : $"按分仓规则检查{sourceLabel}中的物品，将需要归位或放错位置的物品移到对应的仓库。");
-        }
-
         if (!this.hasAssignedRules)
         {
             ImGui.Separator();
             UiFormat.DrawColoredTextWrapped(
                 UiFormat.ColorWarning,
-                "请在「分仓规则与仓库分配」中启用分仓规则，并为规则分配可用的仓库。");
+                "请在「分仓规则与仓库分配」中启用规则并添加可用仓库。");
             return;
-        }
-
-        // 确保按最新模式更新基础计划
-        if (!this.plugin.Knowledge.IsReady)
-        {
-            UiFormat.DrawColoredText(UiFormat.ColorAccent, "正在读取材料用途，完成后会自动更新分仓结果。");
         }
 
         this.EnsurePlansFresh(charKey, snapshot, storageTargets, rules);
 
         this.EnsureSelectionFresh(snapshot, storageTargets, rules);
         var selectedMoves = this.cachedSelectedMoves;
+        if (this.cachedSaddleBagHint.Length > 0)
+        {
+            UiFormat.DrawColoredTextWrapped(UiFormat.ColorWarning, this.cachedSaddleBagHint);
+        }
 
         // 顶部紧凑预期占位预览条（随勾选实时变化！）
         ImGui.Separator();
@@ -123,7 +107,7 @@ internal sealed partial class OrganizationView
         ImGui.TextUnformatted("筛选：");
         ImGui.SameLine(0f, UiTheme.Scaled(4f));
         ImGui.SetNextItemWidth(UiTheme.Scaled(164f));
-        ImGui.InputTextWithHint("##orgMoveSearch"u8, "物品名称或 ID..."u8, ref this.moveSearchText, 64);
+        ImGui.InputTextWithHint("##orgMoveSearch"u8, "物品名称或 ID"u8, ref this.moveSearchText, 64);
 
         ImGui.SameLine(0f, UiTheme.Scaled(8f));
         ImGui.SetNextItemWidth(UiTheme.Scaled(150f));
@@ -176,7 +160,7 @@ internal sealed partial class OrganizationView
 
             foreach (var target in storageTargets)
             {
-                var kindTag = target.IsSaddleBag ? "[鞍囊] " : string.Empty;
+                var kindTag = target.IsSaddleBag ? "[仅预览] " : string.Empty;
                 if (ImGui.Selectable($"{kindTag}{target.Name}##tf_{target.StorageKey}", string.Equals(this.moveTargetFilterKey, target.StorageKey, StringComparison.Ordinal)))
                 {
                     this.moveTargetFilterKey = target.StorageKey;
@@ -224,10 +208,10 @@ internal sealed partial class OrganizationView
 
         // 执行按钮与状态行
         ImGui.BeginDisabled(exec.IsRunning);
-        ImGui.Checkbox("完成后自动整理有变动的仓库##orgAutoSortOpt"u8, ref this.orgAutoSortOption);
+        ImGui.Checkbox("搬运后自动排序##orgAutoSortOpt"u8, ref this.orgAutoSortOption);
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
         {
-            ImGui.SetTooltip("移动完成后，按游戏默认顺序整理雇员仓库。");
+            ImGui.SetTooltip("按游戏默认顺序整理本次有物品变动的雇员仓库。");
         }
 
         ImGui.EndDisabled();
@@ -257,7 +241,7 @@ internal sealed partial class OrganizationView
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
         {
             ImGui.SetTooltip(canStart
-                ? "打开雇员列表后开始移动材料。优先合并同类物品，仓库装满后继续存入同一规则下的下一名雇员仓库。"
+                ? "筛选不会取消勾选，隐藏的已选物品仍会参与整理。"
                 : blockedReason);
         }
 
@@ -273,7 +257,7 @@ internal sealed partial class OrganizationView
         ImGui.SameLine(0f, UiTheme.Scaled(12f));
         UiFormat.DrawColoredText(
             UiFormat.ColorMuted,
-            $"当前背包空位：{bagEmpty} 格 | {this.cachedPlanSummary}");
+            $"背包空位 {bagEmpty} 格 | {this.cachedPlanSummary}");
 
         if (!string.IsNullOrEmpty(this.lastExecError))
         {
@@ -286,13 +270,13 @@ internal sealed partial class OrganizationView
             ImGui.ProgressBar(
                 exec.Progress,
                 new Vector2(-1f, UiTheme.Scaled(18f)),
-                $"已移动 {exec.CompletedMoves} 次（合并到已有物品 {exec.StackedSaves} 次）");
+                $"已移动 {exec.CompletedMoves} 次（合并节省 {exec.StackedSaves} 格）");
         }
         else if (exec.Status != OrganizationExecStatus.Idle)
         {
             var color = UiFormat.GetTaskStatusColor(exec.Status);
             UiFormat.DrawColoredTextWrapped(color, $"上次结果：{exec.LastSummaryMessage}");
-            UiFormat.DrawSkippedDetailsPanel("跳过详情和提示", exec.SkippedDetails, "StockMateOrgExecSkipped", UiFormat.ColorWarning);
+            UiFormat.DrawSkippedDetailsPanel("跳过原因", exec.SkippedDetails, "StockMateOrgExecSkipped", UiFormat.ColorWarning);
         }
 
         ImGui.Separator();
@@ -301,17 +285,15 @@ internal sealed partial class OrganizationView
         {
             if (effectiveSources == OrganizationSourceScopes.None)
             {
-                UiFormat.DrawColoredText(UiFormat.ColorWarning, "请至少勾选一个整理来源以预览待移动物品。");
+                UiFormat.DrawColoredText(UiFormat.ColorWarning, "勾选整理来源后，可预览需要搬运的物品。");
             }
             else
             {
                 UiFormat.DrawColoredText(
-                    UiFormat.ColorSuccess,
+                    UiFormat.ColorMuted,
                     this.cachedFullPlan.Moves.Count == 0
-                        ? (isBagOnly
-                            ? "玩家背包中没有符合分仓规则的制作材料。"
-                            : $"所选来源（{OrganizationSourceScopesHelper.FormatLabel(effectiveSources)}）中符合分仓规则的材料都已存放在对应的仓库中。")
-                        : "没有符合筛选条件的待移动物品。");
+                        ? "所选来源中没有需要搬运的物品。"
+                        : "没有符合筛选条件的物品。筛选不会取消已有勾选。");
             }
 
             return;
@@ -371,17 +353,11 @@ internal sealed partial class OrganizationView
                     : p.IsSaddleBag
                         ? UiFormat.ColorSuccess
                         : UiFormat.ColorTextSoft;
-            UiFormat.DrawColoredText(color, p.IsSaddleBag ? $"[鞍囊] {text}" : text);
+            UiFormat.DrawColoredText(color, text);
             if (ImGui.IsItemHovered())
             {
-                var kindLabel = p.Scope switch
-                {
-                    InventoryScope.SaddleBag => "陆行鸟鞍囊",
-                    InventoryScope.PremiumSaddleBag => "高级陆行鸟鞍囊",
-                    _ => "雇员仓库",
-                };
                 ImGui.SetTooltip(
-                    $"仓库：{p.RetainerName}（{kindLabel}）\n分仓规则：{p.AssignedRuleName ?? "未分配"}\n当前已用：{p.CurrentUsedSlots} / {p.MaxSlots}\n预计腾出：{p.OutboundSlots} 格\n预计新增：{p.InboundNewSlots} 格，另有 {p.InboundStackedGroups} 项直接合并\n整理后预计使用：{p.ProjectedUsedSlots} / {p.MaxSlots}");
+                    $"{p.RetainerName} · {p.AssignedRuleName ?? "未分配"}\n当前已用：{p.CurrentUsedSlots} / {p.MaxSlots}\n预计腾出：{p.OutboundSlots} 格\n预计新增占用：{p.InboundNewSlots} 格，合并 {p.InboundStackedGroups} 项\n整理后预计使用：{p.ProjectedUsedSlots} / {p.MaxSlots}");
             }
 
             UiFormat.DrawCapacityBar(p.CurrentUsedSlots, p.MaxSlots, p.ProjectedUsedSlots, 5f);
@@ -415,7 +391,7 @@ internal sealed partial class OrganizationView
         ImGui.TableSetupColumn("品质"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(48f));
         ImGui.TableSetupColumn("数量"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(72f));
         ImGui.TableSetupColumn("分仓规则"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(168f));
-        ImGui.TableSetupColumn("当前位置 → 存入位置"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(210f));
+        ImGui.TableSetupColumn("当前位置 → 目标仓库"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(210f));
         ImGui.TableSetupColumn("预计结果"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(128f));
         ImGui.TableHeadersRow();
 
@@ -453,7 +429,7 @@ internal sealed partial class OrganizationView
             UiFormat.TryCopyItemNameOnClick(move.DisplayName);
             if (iconHovered || ImGui.IsItemHovered())
             {
-                ImGui.SetTooltip($"点击鼠标左键复制物品名称：{move.DisplayName}");
+                ImGui.SetTooltip($"左键点击复制「{move.DisplayName}」。");
             }
 
             // 3. 品质
@@ -474,16 +450,19 @@ internal sealed partial class OrganizationView
 
             // 7. 预计状态
             ImGui.TableNextColumn();
+            var manual = RetainerOrganizationService.InvolvesSaddleBag(move);
             switch (move.Effect)
             {
                 case OrganizationMoveEffect.StackIntoExisting:
-                    UiFormat.DrawColoredText(UiFormat.ColorSuccess, "直接合并");
+                    UiFormat.DrawColoredText(manual ? UiFormat.ColorWarning : UiFormat.ColorSuccess,
+                        manual ? "手动合并" : "直接合并");
                     break;
                 case OrganizationMoveEffect.UseEmptySlot:
-                    UiFormat.DrawColoredText(UiFormat.ColorAccent, $"新增 {move.EstimatedNewTargetSlots} 格");
+                    UiFormat.DrawColoredText(manual ? UiFormat.ColorWarning : UiFormat.ColorAccent,
+                        manual ? $"手动存入 {move.EstimatedNewTargetSlots} 格" : $"占用 {move.EstimatedNewTargetSlots} 格");
                     break;
                 default:
-                    UiFormat.DrawColoredText(UiFormat.ColorDanger, $"空位不足（需要 {move.EstimatedNewTargetSlots} 格）");
+                    UiFormat.DrawColoredText(UiFormat.ColorDanger, $"需 {move.EstimatedNewTargetSlots} 格空位");
                     break;
             }
 

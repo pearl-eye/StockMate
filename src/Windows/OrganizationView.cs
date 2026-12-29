@@ -21,7 +21,7 @@ namespace StockMate.Windows;
 internal sealed partial class OrganizationView
 {
     private const string SwapConfirmPopupId = "确认对换两名雇员的仓库物品？###StockMateRetainerSwapConfirmModal";
-    private const string RuleItemPickerPopupId = "选择分仓规则指定物品###StockMateOrgRuleItemPickerModal";
+    private const string RuleItemPickerPopupId = "为分仓规则选择物品###StockMateOrgRuleItemPickerModal";
 
     private static readonly UsageExpansionBand[] ExpansionButtons =
     [
@@ -102,6 +102,7 @@ internal sealed partial class OrganizationView
     private List<OrganizationMoveEntry> cachedSelectedMoves = [];
     private List<(RetainerCapacityProjection Projection, string Label)> cachedCapacity = [];
     private string cachedStartLabel = string.Empty;
+    private string cachedSaddleBagHint = string.Empty;
     private string cachedPlanSummary = string.Empty;
     private string cachedExecTabLabel = string.Empty;
     private int cachedAssignedCount;
@@ -175,7 +176,7 @@ internal sealed partial class OrganizationView
         ImGui.SameLine(0f, UiTheme.Scaled(14f));
         UiFormat.DrawColoredText(
             UiFormat.ColorMuted,
-            $"当前角色有 {rules.Count} 条分仓规则  |  已分配仓库 {assignedStorageCount} / {storageTargets.Count}");
+            $"规则 {rules.Count} 条  |  已分配仓库 {assignedStorageCount} / {storageTargets.Count}");
         ImGui.Spacing();
 
         if (storageTargets.Count == 0)
@@ -190,13 +191,13 @@ internal sealed partial class OrganizationView
         {
             UiFormat.DrawColoredTextWrapped(
                 UiFormat.ColorMuted,
-                "当前尚未读取到雇员列表，可先配置陆行鸟鞍囊规则；如需分配雇员，请使用传唤铃或在「功能」页点击「一键扫描全部雇员」。");
+                "要分配雇员仓库，请使用传唤铃打开雇员列表。");
             this.autoBell.Draw(this.plugin);
         }
 
         if (!this.plugin.Knowledge.IsReady)
         {
-            UiFormat.DrawColoredText(UiFormat.ColorAccent, "正在读取材料用途，完成后会自动更新分仓结果。");
+            UiFormat.DrawColoredText(UiFormat.ColorAccent, "正在读取材料用途，完成后将更新预览。");
         }
 
         if (!ImGui.BeginTabBar("StockMateOrgSubTabs"u8, ImGuiTabBarFlags.None))
@@ -277,8 +278,11 @@ internal sealed partial class OrganizationView
                 ? $"{p.RetainerName} {p.CurrentUsedSlots}→{p.ProjectedUsedSlots}/{p.MaxSlots}（缺少 {p.OverflowSlotCount} 格）"
                 : $"{p.RetainerName} {p.CurrentUsedSlots}→{p.ProjectedUsedSlots}/{p.MaxSlots}"))
             .ToList();
-        var action = effectiveSources == OrganizationSourceScopes.PlayerBag ? "将背包物品存入仓库" : "开始整理所选来源";
-        this.cachedStartLabel = $"{action}（已选 {this.cachedSelectedMoves.Count} 项）##orgStartBtn";
+        var manualCount = this.cachedSelectedMoves.Count(RetainerOrganizationService.InvolvesSaddleBag);
+        this.cachedStartLabel = $"开始整理（自动搬运 {this.cachedSelectedMoves.Count - manualCount} 项）##orgStartBtn";
+        this.cachedSaddleBagHint = manualCount > 0
+            ? $"已选物品中有 {manualCount} 项需手动移入或移出陆行鸟鞍囊。"
+            : string.Empty;
         this.cachedSelection = key;
     }
 
@@ -381,9 +385,9 @@ internal sealed partial class OrganizationView
             this.cachedFilter = null;
             var count = this.cachedFullPlan.TotalActionableMoves;
             this.cachedExecTabLabel = count > 0
-                ? $"存入物品与整理仓库 ({count} 项待搬运)###OrgExecTab"
-                : "存入物品与整理仓库###OrgExecTab";
-            this.cachedPlanSummary = $"位置正确 {this.cachedFullPlan.AlreadyInPlaceCount} 项 | 未匹配规则 {this.cachedFullPlan.UnmatchedMaterialCount} 项";
+                ? $"预览与整理（{count} 项）###OrgExecTab"
+                : "预览与整理###OrgExecTab";
+            this.cachedPlanSummary = $"已归位 {this.cachedFullPlan.AlreadyInPlaceCount} 项 | 无匹配规则 {this.cachedFullPlan.UnmatchedMaterialCount} 项";
 
             if (this.excludedEntryKeys.Count > 0)
             {
@@ -513,12 +517,12 @@ internal sealed partial class OrganizationView
         this.ruleItemPickerModal ??= new WhitelistItemSearchModal(
             this.plugin,
             new CatalogItemPickerMode(
-                IntroText: "搜索游戏全量物品并勾选绑定到当前分仓规则，绑定物品会直接归入该规则的仓库。",
-                StatusColumnHeader: "绑定状态",
-                SelectedStatusLabel: "已绑定",
-                SingleAddLabel: "绑定到规则",
+                IntroText: "可搜索尚未持有的物品。勾选多种物品后，点击「加入规则」。",
+                StatusColumnHeader: "状态",
+                SelectedStatusLabel: "已加入",
+                SingleAddLabel: "加入规则",
                 SingleRemoveLabel: "移出规则",
-                BatchAddVerb: "绑定到规则",
+                BatchAddVerb: "加入规则",
                 IsAlreadySelected: this.IsItemPinnedInPickerTarget,
                 AddItems: this.AddItemsToPickerTarget,
                 RemoveItem: this.RemoveItemFromPickerTarget,
@@ -611,7 +615,7 @@ internal sealed partial class OrganizationView
         var rule = this.ResolveActivePickerRule();
         if (rule is null || this.ruleItemPickerModal is null)
         {
-            UiFormat.DrawColoredText(UiFormat.ColorWarning, "目标分仓规则已不存在，请关闭窗口。");
+            UiFormat.DrawColoredText(UiFormat.ColorWarning, "这条分仓规则已删除，请关闭窗口。");
             if (ImGui.Button("关闭##orgPickerCloseMissing"u8))
             {
                 ImGui.CloseCurrentPopup();
@@ -623,7 +627,7 @@ internal sealed partial class OrganizationView
 
         UiFormat.DrawColoredText(UiFormat.ColorGold, $"当前规则：{this.FormatRuleTitle(rule)}");
         ImGui.SameLine(0f, UiTheme.Scaled(12f));
-        UiFormat.DrawColoredText(UiFormat.ColorMuted, $"已绑定 {rule.TargetItemIds.Count} 种指定物品");
+        UiFormat.DrawColoredText(UiFormat.ColorMuted, $"已指定 {rule.TargetItemIds.Count} 种物品");
         ImGui.Separator();
 
         var bodyHeight = MathF.Max(UiTheme.Scaled(260f), ImGui.GetContentRegionAvail().Y - UiTheme.Scaled(34f));
@@ -635,7 +639,7 @@ internal sealed partial class OrganizationView
         ImGui.EndChild();
         ImGui.Separator();
 
-        if (ImGui.Button("完成并关闭##orgPickerDone"u8, new Vector2(UiTheme.Scaled(120f), 0f)))
+        if (ImGui.Button("完成##orgPickerDone"u8, new Vector2(UiTheme.Scaled(120f), 0f)))
         {
             ImGui.CloseCurrentPopup();
         }

@@ -536,7 +536,7 @@ public static class ManualOverrideEvaluator
         {
             sb.AppendLine("【特殊武器自动保护】");
             sb.Append("• 武器分类：").AppendLine(sw.FormatFullClassification());
-            sb.AppendLine("• 保护期间，库存页将禁用勾选、npc商店售卖和丢弃。右键选择「强制可精简」可单独解除保护，也可在【设置】中关闭自动保护。");
+            sb.AppendLine("• 受保护时无法在库存页勾选、npc商店售卖或丢弃。右键选择「强制可精简」可解除此物品的自动保护。");
         }
 
         if (specialWeaponLocations is { Count: > 0 })
@@ -549,7 +549,7 @@ public static class ManualOverrideEvaluator
             sb.AppendLine("【个人白名单与手动设置】");
             if (manualProtected)
             {
-                sb.AppendLine("• 永久保护已开启，库存页已禁用勾选、npc商店售卖和丢弃。");
+                sb.AppendLine("• 已加入白名单，无法在库存页勾选、npc商店售卖或丢弃。");
             }
 
             if (manualVerdict == ManualVerdictOverride.ForceLowDifficulty)

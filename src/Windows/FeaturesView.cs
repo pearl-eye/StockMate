@@ -100,7 +100,7 @@ internal sealed partial class FeaturesView
         var inventory = this.plugin.Inventory;
         var autoScan = this.plugin.RetainerAutoScan;
 
-        UiFormat.DrawSectionHeader("雇员自动扫描", "打开雇员列表，点击「一键扫描全部雇员」即可更新每名可用雇员的 7 页仓库。");
+        UiFormat.DrawSectionHeader("雇员自动扫描", "使用传唤铃打开雇员列表，点击“一键扫描全部雇员”更新库存。");
         if (autoScan.IsRunning)
         {
             UiFormat.DrawStatusPill("扫描中", UiFormat.ColorAccent);
@@ -133,7 +133,7 @@ internal sealed partial class FeaturesView
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
         {
             ImGui.SetTooltip(canStart
-                ? "按雇员列表顺序依次扫描每名可用雇员的 7 页仓库。点击「停止扫描」可随时中止。"
+                ? "依次扫描每名可用雇员的 7 页仓库，可随时停止。"
                 : startReason);
         }
 
@@ -181,7 +181,7 @@ internal sealed partial class FeaturesView
 
         if (inventory.CurrentSnapshot is null)
         {
-            ImGui.TextWrapped("正在等待角色登录并读取库存……");
+            ImGui.TextWrapped("登录角色后自动读取库存。");
             return;
         }
 
@@ -193,7 +193,7 @@ internal sealed partial class FeaturesView
         }
 
         var scannedCount = retainers.Count(static retainer => retainer.IsScannedThisSession);
-        ImGui.TextUnformatted($"本角色的雇员（本次登录已扫描 {scannedCount} / {retainers.Count}）");
+        ImGui.TextUnformatted($"本次登录已扫描 {scannedCount} / {retainers.Count} 名雇员");
         ImGui.Spacing();
 
         this.DrawRetainersTable(retainers, autoScan.CurrentRetainerKey);
@@ -287,7 +287,7 @@ internal sealed partial class FeaturesView
         var orgExec = this.plugin.RetainerOrganization;
         var swapExec = this.plugin.RetainerSwap;
 
-        UiFormat.DrawSectionHeader("批量任务状态", "查看当前进度、跳过明细和最近的执行记录。");
+        UiFormat.DrawSectionHeader("批量任务状态", "可在这里停止正在执行的任务，或查看跳过原因。");
         var running = disposal.IsRunning || orgExec.IsRunning || swapExec.IsRunning
             || stackMerge.IsRunning || restock.IsRunning || autoScan.IsRunning;
         UiFormat.DrawStatusPill(running ? "执行中" : "空闲", running ? UiFormat.ColorAccent : UiFormat.ColorMuted);
@@ -385,9 +385,9 @@ internal sealed partial class FeaturesView
             ImGui.TextWrapped($"最近批量处理：{disposal.LastSummaryMessage}");
         }
 
-        UiFormat.DrawSkippedDetailsPanel("上次分仓整理的提示和跳过详情", orgExec.SkippedDetails, "StockMateOrgSkippedDetails", UiFormat.ColorGold, UiTheme.Scaled(100f));
-        UiFormat.DrawSkippedDetailsPanel("上次合并物品的提示和跳过详情", stackMerge.SkippedDetails, "StockMateMergeSkippedDetails", UiFormat.ColorGold, UiTheme.Scaled(100f));
-        UiFormat.DrawSkippedDetailsPanel("上次取出材料的提示和跳过详情", restock.SkippedDetails, "StockMateRestockSkippedDetails", UiFormat.ColorGold);
+        UiFormat.DrawSkippedDetailsPanel("上次分仓整理的提示和跳过原因", orgExec.SkippedDetails, "StockMateOrgSkippedDetails", UiFormat.ColorGold, UiTheme.Scaled(100f));
+        UiFormat.DrawSkippedDetailsPanel("上次合并物品的提示和跳过原因", stackMerge.SkippedDetails, "StockMateMergeSkippedDetails", UiFormat.ColorGold, UiTheme.Scaled(100f));
+        UiFormat.DrawSkippedDetailsPanel("上次取出材料的提示和跳过原因", restock.SkippedDetails, "StockMateRestockSkippedDetails", UiFormat.ColorGold);
         UiFormat.DrawSkippedDetailsPanel("上次批量处理跳过的物品", disposal.SkippedDetails, "StockMateSkippedDetails", UiFormat.ColorWarning);
         UiFormat.DrawSkippedDetailsPanel("上次整仓对换跳过的物品", swapExec.SkippedDetails, "StockMateSwapStatusSkipped", UiFormat.ColorWarning);
 
@@ -446,7 +446,7 @@ internal sealed partial class FeaturesView
             ImGui.TableNextColumn();
             if (ImGui.BeginChild("StockMateDisposalLogs"u8, new Vector2(0f, logHeight), false, ImGuiWindowFlags.None))
             {
-                DrawLogList(disposal.RecentLogs, "暂无npc商店售卖或丢弃记录。");
+                DrawLogList(disposal.RecentLogs, "暂无 npc商店售卖或丢弃记录。");
             }
 
             ImGui.EndChild();

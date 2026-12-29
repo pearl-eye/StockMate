@@ -164,8 +164,8 @@ internal sealed partial class InventoryView
                         if (ImGui.IsItemHovered())
                         {
                             var protTip = row.IsAutoProtectedBySpecialWeapon
-                                ? $"特殊武器（{row.SpecialWeaponClassificationText}）已自动保护，无法勾选、售卖或丢弃。\n右键选择“强制可精简”可单独解除保护。也可在“设置”中关闭特殊武器自动保护。"
-                                : "已加入白名单，无法勾选、售卖或丢弃。\n右键点击物品或整理建议，可解除保护或编辑备注。";
+                                ? $"特殊武器（{row.SpecialWeaponClassificationText}）已自动保护，无法勾选、售卖或丢弃。\n右键选择「强制可精简」可单独解除自动保护。"
+                                : "已加入白名单，无法勾选、售卖或丢弃。\n右键选择「移出所有白名单分组」可解除白名单保护。";
                             ImGui.SetTooltip(protTip);
                         }
 
@@ -232,7 +232,7 @@ internal sealed partial class InventoryView
                             ? $"\n制作用途：{row.Usage.FormatCompactLabel()}（点击“用途 / 版本”查看全部配方）"
                             : "\n暂无制作用途";
                         ImGui.SetTooltip(
-                            $"{row.DisplayName} {UiFormat.FormatQualityTag(row.IsHq)}\n物品 ID：{row.ItemId}{specialNote}\n{priceNote}{indisposableNote}{usageBrief}\n左键点击复制物品名称，右键点击可设置保护、修改建议或添加备注。\n\n{row.SourceSummary}");
+                            $"{row.DisplayName} {UiFormat.FormatQualityTag(row.IsHq)}\n物品 ID：{row.ItemId}{specialNote}\n{priceNote}{indisposableNote}{usageBrief}\n左键复制名称，右键设置保护、修改建议或添加备注。\n\n{row.SourceSummary}");
                     }
 
                     // 3. 品质 NQ / HQ
@@ -379,7 +379,7 @@ internal sealed partial class InventoryView
                     {
                         ImGui.SameLine(0f, UiTheme.Scaled(4f));
                         ImGui.AlignTextToFramePadding();
-                        UiFormat.DrawColoredText(UiFormat.ColorSuccess, "· 市场廉价");
+                        UiFormat.DrawColoredText(UiFormat.ColorSuccess, "· 市场低价");
                         if (ImGui.IsItemHovered())
                         {
                             ImGui.SetTooltip(InventoryPageModelBinder.PriceTooltip(row, this.plugin));
@@ -465,7 +465,7 @@ internal sealed partial class InventoryView
             ImGui.Separator();
         }
 
-        var protLabel = isProtected ? "移出白名单" : "加入白名单（永久保护）";
+        var protLabel = isProtected ? "移出所有白名单分组" : "加入默认白名单";
         if (ImGui.MenuItem(protLabel))
         {
             if (store.SetProtected(row.ItemId, !isProtected))

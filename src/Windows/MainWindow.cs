@@ -252,7 +252,7 @@ public sealed class MainWindow : Window
         }
         else if (stackMerge.IsRunning)
         {
-            DrawStatusDotLine($"合并：{stackMerge.CompletedMoves} 次 / 省 {stackMerge.ActualSlotsSaved} 格", UiFormat.ColorGold, UiFormat.ColorGold, wrapX);
+            DrawStatusDotLine($"合并：{stackMerge.CompletedMoves} 次 / 节省 {stackMerge.ActualSlotsSaved} 格", UiFormat.ColorGold, UiFormat.ColorGold, wrapX);
             if (ImGui.Button("停止合并###SidebarStopMerge"u8, btnSize))
             {
                 pendingAction = () => stackMerge.Stop();
@@ -268,7 +268,7 @@ public sealed class MainWindow : Window
         }
         else if (orgExec.IsRunning)
         {
-            DrawStatusDotLine($"分仓整理：已移 {orgExec.CompletedMoves} 次", UiFormat.ColorGold, UiFormat.ColorGold, wrapX);
+            DrawStatusDotLine($"分仓整理：已移动 {orgExec.CompletedMoves} 次", UiFormat.ColorGold, UiFormat.ColorGold, wrapX);
             if (ImGui.Button("停止整理###SidebarStopOrg"u8, btnSize))
             {
                 pendingAction = () => orgExec.Stop();

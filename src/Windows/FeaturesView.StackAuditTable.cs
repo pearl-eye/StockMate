@@ -120,7 +120,7 @@ internal sealed partial class FeaturesView
                 UiFormat.DrawColoredText(UiFormat.ColorMuted, "手动");
                 if (ImGui.IsItemHovered())
                 {
-                    ImGui.SetTooltip("要合并同种材料的 NQ 和 HQ，请勾选「允许旧版本材料降低品质后合并」。");
+                    ImGui.SetTooltip("要合并同种材料的 NQ 和 HQ，请勾选“允许将 HQ 降为 NQ 后合并”。");
                 }
             }
 
@@ -295,12 +295,12 @@ internal sealed partial class FeaturesView
         UiFormat.DrawColoredText(UiFormat.ColorDanger, "确认将以下材料从 HQ 降为 NQ 并合并？");
         ImGui.Separator();
         ImGui.TextWrapped("• 降低品质后无法恢复，请核对清单。");
-        ImGui.TextWrapped("• 永久保护的材料和每组已满 999 件的 HQ 材料保留原品质。");
-        ImGui.TextWrapped("• 雇员仓库和陆行鸟包中未满一组的 HQ 材料会先取回背包，降低品质后再合并到指定位置。");
+        ImGui.TextWrapped("• 白名单中的材料和已满一组的 HQ 材料保留原品质。");
+        ImGui.TextWrapped("• 雇员仓库和陆行鸟鞍囊中未满一组的 HQ 材料会取回背包，降为 NQ 后合并。");
         ImGui.Spacing();
         UiFormat.DrawColoredText(
             UiFormat.ColorGold,
-            $"将降低 {lowerCount} 种材料的品质，当前共持有 {totalHqQty} 件 HQ，合并后预计节省 {totalSaveSlots} 格。"
+            $"涉及 {lowerCount} 种材料（共持有 {totalHqQty} 件 HQ），合并后预计节省 {totalSaveSlots} 格。"
             + (normalCount > 0 ? $"  |  另有 {normalCount} 项直接合并" : string.Empty));
         ImGui.Spacing();
 

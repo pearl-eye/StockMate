@@ -171,7 +171,7 @@ public sealed class InventoryUiTests
         // 下一帧模型已更新为 (8, true)，不应再次触发写回
         Assert.False(sync.TryConsumeModelChange(fieldCode: 8, descending: true, showPriceColumn: true, out _, out _));
 
-        // 用户从上方下拉框切到“按市场总值”（fieldCode = 9，无表头列），通知清除表头箭头并忽略清除导致的脏标记
+        // 用户从上方下拉框切换到“按市场总值”（fieldCode = 9，无表头列），通知清除表头箭头并忽略清除导致的脏标记
         Assert.True(sync.TryConsumeModelChange(fieldCode: 9, descending: true, showPriceColumn: true, out var nonCol, out var shouldClear));
         Assert.Equal(-1, nonCol);
         Assert.True(shouldClear);
@@ -215,7 +215,7 @@ public sealed class InventoryUiTests
     {
         var sync = new InventoryTableSortSync();
 
-        // 切到非表头列且当帧未产生脏标记，抑制位应在同一帧清除
+        // 切换到非表头列且当帧未产生脏标记，抑制位应在同一帧清除
         Assert.True(sync.TryConsumeModelChange(fieldCode: 9, descending: true, showPriceColumn: true, out var col, out var clear));
         Assert.Equal(-1, col);
         Assert.True(clear);
@@ -283,7 +283,7 @@ public sealed class InventoryUiTests
         Assert.False(SpecialWeaponUiLayout.TryAcceptGroupTabSelection(activeGroup: 1, itemGroup: 0, ref pending));
         Assert.Equal(1, pending);
 
-        // 第 2 帧 SetSelected 生效激活第 1 组：清除 pending，不触发“切组重置子系列”
+        // 第 2 帧 SetSelected 生效激活第 1 组：清除 pending，不触发“切换分组重置子系列”
         Assert.False(SpecialWeaponUiLayout.TryAcceptGroupTabSelection(activeGroup: 1, itemGroup: 1, ref pending));
         Assert.Null(pending);
 

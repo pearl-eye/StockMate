@@ -103,12 +103,9 @@ internal sealed class WhitelistItemSearchModal
     private void DrawCatalogSearchView()
     {
         var picker = this.pickerMode;
-        var totalCatalogCount = this.plugin.Knowledge.GetCatalogItemCount();
         UiFormat.DrawColoredTextWrapped(
             UiFormat.ColorTextSoft,
-            picker is not null
-                ? $"{picker.IntroText}（全量可搜索 {totalCatalogCount} 种物品）"
-                : $"可搜索全部 {totalCatalogCount} 种物品，包括尚未持有的物品。勾选后可批量加入白名单。点击「查看材料」可选择要保护的制作材料。");
+            picker?.IntroText ?? "勾选物品后可批量加入白名单，包括尚未持有的物品。点击「查看材料」可单独选择配方材料。");
         ImGui.Spacing();
 
         // 第 1 行：唯一搜索框 + 分类快捷切换
@@ -116,7 +113,7 @@ internal sealed class WhitelistItemSearchModal
         ImGui.TextUnformatted("搜索：");
         ImGui.SameLine(0f, UiTheme.Scaled(6f));
         ImGui.SetNextItemWidth(UiTheme.Scaled(260f));
-        ImGui.InputTextWithHint("##catSearchInput"u8, "输入物品名称或 ID，多个关键词用空格分隔"u8, ref this.searchQuery, 128);
+        ImGui.InputTextWithHint("##catSearchInput"u8, "名称或 ID，关键词用空格分隔"u8, ref this.searchQuery, 128);
 
         ImGui.SameLine(0f, UiTheme.Scaled(12f));
         ImGui.AlignTextToFramePadding();
@@ -130,7 +127,7 @@ internal sealed class WhitelistItemSearchModal
         ImGui.SameLine(0f, UiTheme.Scaled(4f));
         this.DrawCategoryPill("药品", CatalogSearchCategory.Medicines);
         ImGui.SameLine(0f, UiTheme.Scaled(4f));
-        this.DrawCategoryPill("装备", CatalogSearchCategory.CraftableGear);
+        this.DrawCategoryPill("可制作装备", CatalogSearchCategory.CraftableGear);
         ImGui.SameLine(0f, UiTheme.Scaled(4f));
         this.DrawCategoryPill("可制作成品", CatalogSearchCategory.CraftableOutputs);
 
@@ -185,7 +182,7 @@ internal sealed class WhitelistItemSearchModal
         ImGui.SameLine(0f, UiTheme.Scaled(12f));
         UiFormat.DrawColoredText(
             UiFormat.ColorMuted,
-            $"显示 {this.searchResults.Count} 条{(this.searchResults.Count >= MaxSearchResults ? "，已达显示上限，请补充关键词缩小范围" : string.Empty)}");
+            $"显示 {this.searchResults.Count} 条{(this.searchResults.Count >= MaxSearchResults ? "，已达上限，请增加关键词" : string.Empty)}");
 
         ImGui.Separator();
 
@@ -212,7 +209,7 @@ internal sealed class WhitelistItemSearchModal
             ImGui.TableSetupScrollFreeze(0, 1);
             ImGui.TableSetupColumn("勾选"u8, ImGuiTableColumnFlags.WidthFixed | ImGuiTableColumnFlags.NoResize, checkColWidth);
             ImGui.TableSetupColumn("物品"u8, ImGuiTableColumnFlags.WidthStretch, 1.45f);
-            ImGui.TableSetupColumn("分类 / 品级"u8, ImGuiTableColumnFlags.WidthStretch, 0.95f);
+            ImGui.TableSetupColumn("分类 / 物品等级"u8, ImGuiTableColumnFlags.WidthStretch, 0.95f);
             ImGui.TableSetupColumn("当前库存"u8, ImGuiTableColumnFlags.WidthStretch, 0.65f);
             ImGui.TableSetupColumn(picker?.StatusColumnHeader ?? "白名单", ImGuiTableColumnFlags.WidthStretch, 0.55f);
             ImGui.TableSetupColumn("快捷操作"u8, ImGuiTableColumnFlags.WidthFixed | ImGuiTableColumnFlags.NoResize, UiTheme.Scaled(168f));
@@ -259,8 +256,7 @@ internal sealed class WhitelistItemSearchModal
 
                 if (iconHovered || ImGui.IsItemHovered())
                 {
-                    var craftHint = picker is null && item.IsCraftable ? "\n点击「查看材料」可将制作材料加入白名单。" : string.Empty;
-                    ImGui.SetTooltip($"{item.Name}\n物品 ID：{item.ItemId} | 品级：i{item.ItemLevel}{(item.EquipLevel > 0 ? $" | 装备等级：Lv.{item.EquipLevel}" : string.Empty)}{craftHint}\n点击鼠标左键复制物品名称");
+                    ImGui.SetTooltip($"{item.Name}（ID：{item.ItemId}）\n物品等级：{item.ItemLevel}{(item.EquipLevel > 0 ? $" · 装备等级：{item.EquipLevel}" : string.Empty)}\n点击复制物品名称");
                 }
 
                 // 3. 分类 / 装等
@@ -312,7 +308,7 @@ internal sealed class WhitelistItemSearchModal
                         if (ImGui.SmallButton(isSelectedTarget ? $"{picker.SelectedStatusLabel}##catAdd" : $"{picker.SingleAddLabel}##catAdd"))
                         {
                             var added = picker.AddItems([item.ItemId]);
-                            this.SetToast(added > 0 ? $"已绑定「{item.Name}」。" : $"「{item.Name}」已绑定。");
+                            this.SetToast(added > 0 ? $"「{item.Name}」已加入规则。" : $"「{item.Name}」已在规则中。");
                         }
 
                         ImGui.EndDisabled();
@@ -348,7 +344,7 @@ internal sealed class WhitelistItemSearchModal
 
                         if (ImGui.IsItemHovered())
                         {
-                            ImGui.SetTooltip($"查看制作「{item.Name}」所需的材料，包括制作半成品所需的原料。");
+                            ImGui.SetTooltip("还可查看制作半成品所需的原料。");
                         }
                     }
                 }
@@ -381,8 +377,8 @@ internal sealed class WhitelistItemSearchModal
                 this.checkedItemIds.Clear();
                 var already = ids.Count - added;
                 this.SetToast(added > 0
-                    ? $"已绑定 {added} 种物品{(already > 0 ? $"，另有 {already} 种已绑定" : string.Empty)}。"
-                    : $"所选 {already} 种物品均已绑定。");
+                    ? $"已将 {added} 种物品加入规则{(already > 0 ? $"，另有 {already} 种已在规则中" : string.Empty)}。"
+                    : "所选物品均已在规则中。");
             }
             else
             {
@@ -457,7 +453,7 @@ internal sealed class WhitelistItemSearchModal
         UiFormat.TryCopyItemNameOnClick(target.Name);
         ImGui.SameLine(0f, UiTheme.Scaled(6f));
         ImGui.AlignTextToFramePadding();
-        UiFormat.DrawColoredText(UiFormat.ColorGold, $"制作材料：{target.Name}（{target.UiCategoryName} · i{target.ItemLevel}）");
+        UiFormat.DrawColoredText(UiFormat.ColorGold, $"「{target.Name}」所需的材料");
         UiFormat.TryCopyItemNameOnClick(target.Name);
         ImGui.Separator();
 
@@ -486,7 +482,13 @@ internal sealed class WhitelistItemSearchModal
         UiFormat.TryCopyItemNameOnClick(target.Name);
 
         ImGui.SameLine(0f, UiTheme.Scaled(12f));
-        ImGui.Checkbox("添加配方备注##expNote"u8, ref this.expandAppendNote);
+        ImGui.Checkbox("添加备注##expNote"u8, ref this.expandAppendNote);
+        if (ImGui.IsItemHovered())
+        {
+            ImGui.SetTooltip(string.IsNullOrWhiteSpace(this.customNoteText)
+                ? "将配方名称追加到所选物品的备注中。"
+                : $"为所选物品追加备注「{this.customNoteText.Trim()}」。");
+        }
 
         if (optChanged)
         {
@@ -611,7 +613,7 @@ internal sealed class WhitelistItemSearchModal
                 }
                 else
                 {
-                    UiFormat.DrawColoredText(UiFormat.ColorMuted, "待添加");
+                    UiFormat.DrawColoredText(UiFormat.ColorMuted, "未加入");
                 }
 
                 ImGui.PopID();
@@ -647,8 +649,8 @@ internal sealed class WhitelistItemSearchModal
             }
 
             this.SetToast(added > 0
-                ? $"已将「{target.Name}」配方中的 {added} 种物品加入「{expandTargetGroup.Name}」{(already > 0 ? $"，另有 {already} 种已在该组" : string.Empty)}。"
-                : $"「{target.Name}」配方中所选的 {already} 种物品均已在「{expandTargetGroup.Name}」中。");
+                ? $"已将 {added} 种物品加入「{expandTargetGroup.Name}」{(already > 0 ? $"，另有 {already} 种已在该组" : string.Empty)}。"
+                : $"所选物品均已在「{expandTargetGroup.Name}」中。");
         }
 
         UiFormat.PopButtonStyle();

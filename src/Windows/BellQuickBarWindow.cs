@@ -68,7 +68,7 @@ internal sealed class BellQuickBarWindow(Plugin plugin, IGameGui gameGui, Action
 
         if (horizontal)
             ImGui.SameLine();
-        if (ImGui.Button("一键归位背包物品"u8, size))
+        if (ImGui.Button("预览背包分仓"u8, size))
         {
             openOrgBagReturn();
         }

@@ -10,7 +10,7 @@ namespace StockMate.NativeUi;
 /// <summary>
 /// AddonToolkit 原生附着 UI 后端唯一入口，实现 <see cref="INativeUiBackend"/>：
 /// 仅管理附着在游戏原生窗口旁的「传唤铃快捷条（RetainerList）」与「制作笔记备料面板（RecipeNote）」，
-/// 将全部 AddonToolkit / FFXIVClientStructs.Expansion 细节严格隔离在 src/NativeUi 命名空间内。
+/// 将全部 AddonToolkit 与 FFXIVClientStructs.Expansion 细节隔离在 StockMate.NativeUi 命名空间内。
 /// </summary>
 internal sealed class AddonToolkitUiBackend : INativeUiBackend
 {

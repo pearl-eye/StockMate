@@ -115,8 +115,8 @@ internal sealed class UiFontService : IDisposable
         {
             this.log.Warning(ex, "[StockMate] 自定义字体构建失败，已保留当前字体。");
             this.StatusMessage = this.activeHandle is not null
-                ? $"字体加载失败，已保留当前字体：{ex.Message}"
-                : $"字体加载失败，已回退默认字体：{ex.Message}";
+                ? "字体加载失败，继续使用当前字体。请检查字体文件。"
+                : "字体加载失败，已使用默认字体。请检查字体文件。";
             this.HasWarning = true;
             this.pendingHandle.Dispose();
             this.pendingHandle = null;
@@ -159,12 +159,12 @@ internal sealed class UiFontService : IDisposable
         var useCustomFile = pathStatus == UiFontPathStatus.Valid;
         if (pathStatus == UiFontPathStatus.NotFound)
         {
-            this.StatusMessage = "未找到指定的字体文件，已按当前百分比回退默认字体。";
+            this.StatusMessage = "未找到字体文件，已使用默认字体。请检查文件路径。";
             this.HasWarning = true;
         }
         else if (pathStatus == UiFontPathStatus.UnsupportedExtension)
         {
-            this.StatusMessage = "仅支持 .ttf、.otf 或 .ttc 字体文件，已回退默认字体。";
+            this.StatusMessage = "已使用默认字体。请选择 .ttf、.otf 或 .ttc 字体文件。";
             this.HasWarning = true;
         }
         else

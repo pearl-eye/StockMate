@@ -21,7 +21,7 @@ namespace StockMate;
 public sealed class Plugin : IAsyncDalamudPlugin
 {
     private const string CommandName = "/stockmate";
-    private const string CommandHelp = "/stockmate 打开或关闭主窗口，/stockmate status 查看状态，/stockmate ui 查看界面切换指令，/stockmate reset 恢复默认规则。";
+    private const string CommandHelp = "/stockmate 打开或关闭主窗口，/stockmate status 查看状态，/stockmate ui 查看界面切换指令，/stockmate reset 恢复默认材料评估规则。";
     private const string StyleHelp = "/stockmate ui style <风格> 更换游戏原生界面的风格，例如 /stockmate ui style island。可选风格有 standard（标准）、island（无人岛）、occult（新月岛）、bluemage（青魔法典籍）、cosmic（宇宙探索）、lobby（登录大厅）。";
     private const string UiHelp = "/stockmate ui native 切换到游戏原生界面，/stockmate ui imgui 切换到经典界面。" + StyleHelp;
 
@@ -369,7 +369,7 @@ public sealed class Plugin : IAsyncDalamudPlugin
     {
         this.Policy.ResetToDefaults();
         this.SaveConfiguration();
-        this.PrintNotice($"已恢复默认规则。{this.Policy.Describe()}");
+        this.PrintNotice("已恢复默认材料评估规则。");
         this.log.Information($"[StockMate] 规则策略已恢复默认：{this.Policy.Describe()}");
     }
 
@@ -429,7 +429,7 @@ public sealed class Plugin : IAsyncDalamudPlugin
         switch (parts[0].ToLowerInvariant())
         {
             case "status":
-                this.PrintNotice($"{this.GetInterfaceStatus()} 当前规则：{this.Policy.Describe()} 市场查询{(this.Configuration.Market.Enabled ? "已开启" : "已关闭")}，已缓存 {this.Market.GetStatus().CachedItemCount} 种物品。");
+                this.PrintNotice($"{this.GetInterfaceStatus()} 市价查询{(this.Configuration.Market.Enabled ? "已开启" : "已关闭")}。当前材料评估规则：{this.Policy.Describe()}");
                 this.PrintNotice(UiHelp);
                 break;
 

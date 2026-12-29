@@ -91,7 +91,7 @@ public sealed class OrganizationRuleScopeTests
         Assert.False(RetainerOrganizationPlanner.MatchesRule(rule, bait));
         Assert.False(RetainerOrganizationPlanner.MatchesRule(rule, meal));
 
-        // 序列化后再加载仍保持空规则不退化为旧版兜底
+        // 序列化后再加载仍保持空规则，不会按旧版本空规则那样默认匹配全部制作材料
         var json = JsonSerializer.Serialize(store.ExportDictionary());
         var reloaded = new RetainerOrganizationStore(JsonSerializer.Deserialize<Dictionary<string, List<RetainerOrganizationRule>>>(json));
         var restored = Assert.Single(reloaded.GetRules(CharKey));
@@ -210,7 +210,7 @@ public sealed class OrganizationRuleScopeTests
     {
         var raw = RetainerOrganizationRule.CreateNew();
         raw.RuleId = "canon01";
-        raw.UiCategoryIds = [33u, 46u, 60u, 59u, 62u, 100u, 60u]; // 33->FishingTackle, 46->Meals, 60保留在UiCategoryIds，59/62/100剔除
+        raw.UiCategoryIds = [33u, 46u, 60u, 59u, 62u, 100u, 60u]; // 33、46、60 去重并迁入 RemainingSubCategoryIds，清空 UiCategoryIds，剔除 59、62、100
         raw.NameKeywords = "  万能拟饵, 强心剂  ";
         raw.TargetItemIds = [0u, 1u, 2u, 19u, 2_000_001u, 29717u, 6141u, 29717u];
         raw.MinItemLevel = 700;
@@ -622,7 +622,7 @@ public sealed class OrganizationRuleScopeTests
         Assert.False(RetainerOrganizationPlanner.MatchesRule(craftWorkshop, mount));
         Assert.Equal("制作材料（部队工坊艇船材料）", craftWorkshop.FormatConditionSummary());
 
-        // 剩余类型：留空匹配除制作材料/收藏道具/房屋家具外的所有可移动物品
+        // 剩余类型：留空匹配除制作材料、特殊武器、收藏道具、房屋家具外的所有可移动物品
         var remAll = RetainerOrganizationRule.CreateNew();
         remAll.MaterialCategories = [MaterialCategoryGroup.Remaining];
         Assert.True(RetainerOrganizationPlanner.MatchesRule(remAll, bait));
@@ -718,7 +718,7 @@ public sealed class OrganizationRuleScopeTests
         Assert.False(RetainerOrganizationPlanner.MatchesRule(swRule, relicReplica));
         Assert.False(RetainerOrganizationPlanner.MatchesRule(swRule, normalSword));
 
-        // 剩余类型留空兜底时自动排除特殊武器
+        // 剩余类型未指定子分类时自动排除特殊武器
         var remRule = RetainerOrganizationRule.CreateNew();
         remRule.MaterialCategories = [MaterialCategoryGroup.Remaining];
         Assert.False(RetainerOrganizationPlanner.MatchesRule(remRule, ultSword));

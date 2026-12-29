@@ -303,7 +303,7 @@ public sealed class MarketRequestQueue : IDisposable
 
                     if (completed.Count < ids.Length)
                     {
-                        message = "部分物品暂时没有返回价格。";
+                        message = "部分物品暂时查不到市价。";
                     }
                 }
             }
@@ -312,10 +312,10 @@ public sealed class MarketRequestQueue : IDisposable
         {
             status = MarketFetchStatus.Cancelled;
         }
-        catch (Exception ex)
+        catch (Exception)
         {
             status = MarketFetchStatus.TransientError;
-            message = ex.Message;
+            message = "市价查询失败，请稍后重试。";
         }
         finally
         {
