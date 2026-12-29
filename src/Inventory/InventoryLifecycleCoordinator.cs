@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -55,6 +56,8 @@ public sealed partial class InventoryLifecycleCoordinator
     private InventoryRefreshScopes changedSaddleBags;
     private bool retainerRefreshRequested;
     private bool armoryRefreshRequested;
+    private bool saddleBagFreshThisSession;
+    private bool premiumSaddleBagFreshThisSession;
 
     private long dirtyVersion;
     private long persistedVersion;
@@ -163,6 +166,8 @@ public sealed partial class InventoryLifecycleCoordinator
 
         this.currentSnapshot = snapshot;
         this.changedSaddleBags = InventoryRefreshScopes.None;
+        this.saddleBagFreshThisSession = false;
+        this.premiumSaddleBagFreshThisSession = false;
 
         if (InventoryValidityEvaluator.BackfillLegacyCollectables(snapshot, this.resolveMetadata))
         {
@@ -192,6 +197,8 @@ public sealed partial class InventoryLifecycleCoordinator
         this.premiumSaddleBagState = default;
         this.retainerRefreshRequested = false;
         this.armoryRefreshRequested = false;
+        this.saddleBagFreshThisSession = false;
+        this.premiumSaddleBagFreshThisSession = false;
     }
 
     public void UpdateCharacterName(string characterName, DateTime nowUtc)
@@ -306,6 +313,52 @@ public sealed partial class InventoryLifecycleCoordinator
         return IsDue(this.playerBagState, nowUtc, ActiveRetrySeconds);
     }
 
+    /// <summary>
+    /// 快速判断当前帧是否存在需要检查的本地容器（背包/普通鞍囊/高级鞍囊），
+    /// 避免在所有本地容器均已完成本会话同步且无待刷新状态时逐帧查询 PendingOperations 与鞍囊窗口。
+    /// </summary>
+    internal bool HasLocalRefreshWork(
+        DateTime nowUtc,
+        bool? premiumAvailable,
+        out bool checkPlayerBag,
+        out bool checkSaddleBag,
+        out bool checkPremiumSaddleBag)
+    {
+        if (this.currentSnapshot is null)
+        {
+            checkPlayerBag = false;
+            checkSaddleBag = false;
+            checkPremiumSaddleBag = false;
+            return false;
+        }
+
+        checkPlayerBag = this.playerBagState.Needed && IsDue(this.playerBagState, nowUtc, ActiveRetrySeconds);
+
+        // 鞍囊已在本会话完成完整读取且未置脏时，无需每帧探测鞍囊窗口。
+        checkSaddleBag = this.saddleBagState.Needed
+            ? IsDue(this.saddleBagState, nowUtc, ActiveRetrySeconds)
+            : !this.saddleBagFreshThisSession;
+
+        if (premiumAvailable is false)
+        {
+            this.premiumSaddleBagState.Needed = false;
+            this.premiumSaddleBagState.ForceTimestamp = false;
+            checkPremiumSaddleBag = false;
+        }
+        else if (premiumAvailable is null)
+        {
+            checkPremiumSaddleBag = false;
+        }
+        else
+        {
+            checkPremiumSaddleBag = this.premiumSaddleBagState.Needed
+                ? IsDue(this.premiumSaddleBagState, nowUtc, ActiveRetrySeconds)
+                : !this.premiumSaddleBagFreshThisSession;
+        }
+
+        return checkPlayerBag || checkSaddleBag || checkPremiumSaddleBag;
+    }
+
     public bool ShouldAttemptSaddleBagRefresh(DateTime nowUtc, bool isSaddleBagOpen)
     {
         if (this.currentSnapshot is null)
@@ -315,7 +368,7 @@ public sealed partial class InventoryLifecycleCoordinator
 
         if (!this.saddleBagState.Needed)
         {
-            if (isSaddleBagOpen && !this.IsScopeFreshThisSession(InventoryScope.SaddleBag))
+            if (isSaddleBagOpen && !this.saddleBagFreshThisSession && !this.IsScopeFreshThisSession(InventoryScope.SaddleBag))
             {
                 this.saddleBagState.Needed = true;
                 this.saddleBagState.EventUtc = nowUtc.AddSeconds(-1d);
@@ -349,7 +402,7 @@ public sealed partial class InventoryLifecycleCoordinator
 
         if (!this.premiumSaddleBagState.Needed)
         {
-            if (isSaddleBagOpen && !this.IsScopeFreshThisSession(InventoryScope.PremiumSaddleBag))
+            if (isSaddleBagOpen && !this.premiumSaddleBagFreshThisSession && !this.IsScopeFreshThisSession(InventoryScope.PremiumSaddleBag))
             {
                 this.premiumSaddleBagState.Needed = true;
                 this.premiumSaddleBagState.EventUtc = nowUtc.AddSeconds(-1d);
@@ -556,11 +609,11 @@ public sealed partial class InventoryLifecycleCoordinator
         }
 
         var effectiveNow = this.EnsureSessionTimestamp(nowUtc);
-        var normalizedIds = capture.ItemIds.Where(static id => id != 0).Distinct().OrderBy(static id => id).ToList();
+        var normalizedIds = NormalizeSortedDistinctIds(capture.ItemIds);
         var needsUpdate = !hasExisting
             || existing!.ScannedAtUtc < this.SessionStartedAtUtc
             || !string.Equals(existing.RetainerName, retainerName, StringComparison.Ordinal)
-            || !existing.ItemIds.SequenceEqual(normalizedIds);
+            || !CollectionsMarshal.AsSpan(existing.ItemIds).SequenceEqual(CollectionsMarshal.AsSpan(normalizedIds));
 
         if (!needsUpdate)
         {
@@ -665,17 +718,55 @@ public sealed partial class InventoryLifecycleCoordinator
                 break;
             case InventoryScope.SaddleBag:
                 this.changedSaddleBags &= ~InventoryRefreshScopes.SaddleBag;
+                this.saddleBagFreshThisSession = true;
                 this.saddleBagState.Needed = false;
                 this.saddleBagState.ForceTimestamp = false;
                 this.saddleBagState.LastAttemptUtc = nowUtc;
                 break;
             case InventoryScope.PremiumSaddleBag:
                 this.changedSaddleBags &= ~InventoryRefreshScopes.PremiumSaddleBag;
+                this.premiumSaddleBagFreshThisSession = true;
                 this.premiumSaddleBagState.Needed = false;
                 this.premiumSaddleBagState.ForceTimestamp = false;
                 this.premiumSaddleBagState.LastAttemptUtc = nowUtc;
                 break;
         }
+    }
+
+    private static List<uint> NormalizeSortedDistinctIds(List<uint> source)
+    {
+        var alreadyNormalized = true;
+        uint previous = 0;
+        for (var i = 0; i < source.Count; i++)
+        {
+            var id = source[i];
+            if (id == 0 || (i > 0 && id <= previous))
+            {
+                alreadyNormalized = false;
+                break;
+            }
+
+            previous = id;
+        }
+
+        if (alreadyNormalized)
+        {
+            return source;
+        }
+
+        var unique = new HashSet<uint>(source.Count);
+        var result = new List<uint>(source.Count);
+        for (var i = 0; i < source.Count; i++)
+        {
+            var id = source[i];
+            if (id != 0 && unique.Add(id))
+            {
+                result.Add(id);
+            }
+        }
+
+        result.Sort();
+        return result;
     }
 
     private static bool IsDue(ScopeRefreshState state, DateTime nowUtc, double retrySeconds)

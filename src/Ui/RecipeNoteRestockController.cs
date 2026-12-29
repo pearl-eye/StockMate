@@ -387,10 +387,6 @@ internal sealed class RecipeNoteRestockController
         var inventory = this.plugin.Inventory;
         var result = inventory.GetItemMetadata(resultId);
         var liveContext = inventory.GetLiveContext();
-        var live = liveContext.LiveRetainers?.ToDictionary(
-            static pair => pair.Key,
-            static pair => (pair.Value.SortOrder, pair.Value.Name),
-            StringComparer.Ordinal);
         var data = RecipeRestockPlanner.Evaluate(
             recipeId,
             resultId,
@@ -402,7 +398,7 @@ internal sealed class RecipeNoteRestockController
             inventory.CurrentSnapshot,
             crystals,
             inventory.GetItemMetadata,
-            live,
+            liveRetainerMap: null,
             inventory.SessionStartedAtUtc,
             liveContext);
 

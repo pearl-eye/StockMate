@@ -1,5 +1,6 @@
 using System;
 using System.Buffers.Binary;
+using System.Collections.Concurrent;
 using System.Security.Cryptography;
 
 namespace StockMate.Inventory;
@@ -9,13 +10,27 @@ namespace StockMate.Inventory;
 /// </summary>
 public static class InventoryKeys
 {
+    private const int AnonymizeCacheLimit = 256;
+    private static readonly ConcurrentDictionary<ulong, string> AnonymizedIdCache = new();
+
     public static string AnonymizeId(ulong id)
     {
+        if (AnonymizedIdCache.TryGetValue(id, out var cached))
+        {
+            return cached;
+        }
+
         Span<byte> source = stackalloc byte[sizeof(ulong)];
         BinaryPrimitives.WriteUInt64LittleEndian(source, id);
         Span<byte> hash = stackalloc byte[32];
         SHA256.HashData(source, hash);
-        return Convert.ToHexString(hash[..8]).ToLowerInvariant();
+        var key = Convert.ToHexStringLower(hash[..8]);
+        if (AnonymizedIdCache.Count < AnonymizeCacheLimit)
+        {
+            AnonymizedIdCache.TryAdd(id, key);
+        }
+
+        return key;
     }
 
     public static string PlayerBag(int page) => $"player-bag-{page}";
