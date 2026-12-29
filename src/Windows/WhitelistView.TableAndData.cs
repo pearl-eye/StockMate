@@ -14,10 +14,16 @@ internal sealed partial class WhitelistView
 {
     private void DrawWhitelistTable(ManualOverrideStore store, IReadOnlyList<WhitelistRow> rows)
     {
-        var tableHeight = MathF.Max(UiTheme.Scaled(180f), ImGui.GetContentRegionAvail().Y);
+        var showGroupCol = !this.IsViewingCustomGroup;
+        var colCount = showGroupCol ? 6 : 5;
+        var tableId = showGroupCol ? "StockMateWhitelistTableAllV7"u8 : "StockMateWhitelistTableGrpV7"u8;
+        var avail = ImGui.GetContentRegionAvail();
+        var tableHeight = MathF.Max(UiTheme.Scaled(180f), avail.Y);
+        var minInnerWidth = UiTheme.Scaled(showGroupCol ? 740f : 580f);
+        var innerWidth = MathF.Max(avail.X, minInnerWidth);
         if (!ImGui.BeginTable(
-                "StockMateWhitelistTableV1"u8,
-                8,
+                tableId,
+                colCount,
                 ImGuiTableFlags.BordersOuter
                     | ImGuiTableFlags.BordersInnerV
                     | ImGuiTableFlags.PadOuterX
@@ -25,25 +31,34 @@ internal sealed partial class WhitelistView
                     | ImGuiTableFlags.Resizable
                     | ImGuiTableFlags.ScrollX
                     | ImGuiTableFlags.ScrollY
-                    | ImGuiTableFlags.SizingFixedFit,
-                new Vector2(0f, tableHeight)))
+                    | ImGuiTableFlags.SizingStretchProp,
+                new Vector2(0f, tableHeight),
+                innerWidth))
         {
             return;
         }
 
+        var checkColWidth = MathF.Max(ImGui.CalcTextSize("勾选").X, ImGui.GetFrameHeight()) + UiTheme.Scaled(2f);
+        var btnPadX = ImGui.GetStyle().FramePadding.X * 2f;
+        var actionColWidth = ImGui.CalcTextSize("分组").X + ImGui.CalcTextSize("编辑").X + ImGui.CalcTextSize("移除").X
+            + (btnPadX * 3f) + UiTheme.Scaled(12f);
         ImGui.TableSetupScrollFreeze(0, 1);
-        ImGui.TableSetupColumn("勾选"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(54f));
-        ImGui.TableSetupColumn("物品"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(200f));
-        ImGui.TableSetupColumn("永久保护"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(76f));
-        ImGui.TableSetupColumn("手动标记"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(128f));
-        ImGui.TableSetupColumn("用途 / 版本"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(134f));
-        ImGui.TableSetupColumn("自动建议"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(184f));
-        ImGui.TableSetupColumn("个人备注"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(154f));
-        ImGui.TableSetupColumn("操作"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(104f));
+        ImGui.TableSetupColumn("勾选"u8, ImGuiTableColumnFlags.WidthFixed | ImGuiTableColumnFlags.NoResize, checkColWidth);
+        ImGui.TableSetupColumn("物品"u8, ImGuiTableColumnFlags.WidthStretch, showGroupCol ? 1.20f : 1.30f);
+        ImGui.TableSetupColumn("操作"u8, ImGuiTableColumnFlags.WidthFixed | ImGuiTableColumnFlags.NoResize, actionColWidth);
+        ImGui.TableSetupColumn("用途 / 版本"u8, ImGuiTableColumnFlags.WidthStretch, showGroupCol ? 1.00f : 1.05f);
+        ImGui.TableSetupColumn("自动建议"u8, ImGuiTableColumnFlags.WidthStretch, showGroupCol ? 1.20f : 1.30f);
+        if (showGroupCol)
+        {
+            ImGui.TableSetupColumn("所属分组"u8, ImGuiTableColumnFlags.WidthStretch, 1.15f);
+        }
+
         ImGui.TableHeadersRow();
 
         var configChanged = false;
         var ownedMap = this.GetOwnedMapCached();
+        var rowHeight = ImGui.GetFrameHeight();
+        var iconOffsetY = MathF.Max(0f, (rowHeight - UiTheme.Scaled(18f)) * 0.5f);
         var clipper = ImGui.ImGuiListClipper();
         try
         {
@@ -54,6 +69,9 @@ internal sealed partial class WhitelistView
                 {
                     var row = rows[i];
                     var entry = row.Entry;
+                    var groupNames = entry.IsProtected && entry.GroupIds.Count > 0
+                        ? string.Join("、", entry.GroupIds.Select(store.GetGroupName))
+                        : string.Empty;
                     ImGui.TableNextRow();
                     ImGui.PushID((int)entry.ItemId);
 
@@ -62,24 +80,24 @@ internal sealed partial class WhitelistView
                     var isSelected = this.selectedItemIds.Contains(entry.ItemId);
                     if (ImGui.Checkbox("##wlChk"u8, ref isSelected))
                     {
-                        if (isSelected)
-                        {
-                            this.selectedItemIds.Add(entry.ItemId);
-                        }
-                        else
-                        {
-                            this.selectedItemIds.Remove(entry.ItemId);
-                        }
-
+                        if (isSelected) this.selectedItemIds.Add(entry.ItemId);
+                        else this.selectedItemIds.Remove(entry.ItemId);
                         this.selectionRevision++;
                     }
 
-                    // 2. 物品图标 + 名称
+                    // 2. 物品图标 + 名称（多组归属时末尾轻标 +N组）
                     ImGui.TableNextColumn();
+                    var cellTopY = ImGui.GetCursorPosY();
+                    if (iconOffsetY > 0f)
+                    {
+                        ImGui.SetCursorPosY(cellTopY + iconOffsetY);
+                    }
+
                     UiFormat.DrawGameIcon(this.plugin.TextureProvider, row.Meta.IconId, false, 18f);
                     UiFormat.TryCopyItemNameOnClick(row.DisplayName);
                     var iconHovered = ImGui.IsItemHovered();
                     ImGui.SameLine(0f, UiTheme.Scaled(6f));
+                    ImGui.SetCursorPosY(cellTopY);
                     ImGui.AlignTextToFramePadding();
                     if (entry.IsProtected)
                     {
@@ -89,60 +107,79 @@ internal sealed partial class WhitelistView
                     {
                         ImGui.TextUnformatted(row.DisplayName);
                     }
-                    UiFormat.TryCopyItemNameOnClick(row.DisplayName);
 
-                    if (iconHovered || ImGui.IsItemHovered())
+                    UiFormat.TryCopyItemNameOnClick(row.DisplayName);
+                    var nameHovered = ImGui.IsItemHovered();
+
+                    if (!showGroupCol && entry.IsProtected && entry.GroupIds.Count > 1)
+                    {
+                        ImGui.SameLine(0f, UiTheme.Scaled(6f));
+                        UiFormat.DrawColoredText(UiFormat.ColorMuted, $"+{entry.GroupIds.Count - 1}组");
+                        nameHovered |= ImGui.IsItemHovered();
+                    }
+
+                    if (iconHovered || nameHovered)
                     {
                         var ownedText = ownedMap.TryGetValue(entry.ItemId, out var ownedQty) && ownedQty > 0
                             ? $"持有 ×{ownedQty}"
                             : "尚未持有";
-                        ImGui.SetTooltip($"{row.DisplayName}\n物品 ID：{entry.ItemId}\n当前库存：{ownedText}\n更新时间：{UiFormat.FormatLocalTime(entry.UpdatedAtUtc)}\n点击鼠标左键复制物品名称");
+                        var groupLine = string.IsNullOrEmpty(groupNames) ? "未加入保护组" : groupNames;
+                        var overrideLine = entry.VerdictOverride != ManualVerdictOverride.None
+                            ? $"\n手动标记：{ManualOverrideEvaluator.GetOverrideDisplayName(entry.VerdictOverride)}"
+                            : string.Empty;
+                        var noteLine = !string.IsNullOrWhiteSpace(entry.Note) ? $"\n个人备注：{entry.Note}" : string.Empty;
+                        ImGui.SetTooltip(
+                            $"{row.DisplayName}（ID：{entry.ItemId}）\n"
+                            + $"所属分组：{groupLine}{overrideLine}{noteLine}\n"
+                            + $"当前库存：{ownedText} · 更新于 {UiFormat.FormatLocalTime(entry.UpdatedAtUtc)}\n"
+                            + "点击鼠标左键复制物品名称");
                     }
 
-                    // 3. 永久保护开关
+                    // 3. 操作（分组 / 编辑 / 移出）
                     ImGui.TableNextColumn();
-                    var isProt = entry.IsProtected;
-                    if (ImGui.Checkbox("##wlProt"u8, ref isProt))
+                    if (ImGui.SmallButton("分组##wlBtnGrp"u8))
                     {
-                        if (store.SetProtected(entry.ItemId, isProt))
+                        ImGui.OpenPopup("##rowGrpPop"u8);
+                    }
+
+                    ImGui.SameLine(0f, UiTheme.Scaled(4f));
+                    if (ImGui.SmallButton("编辑##wlBtnEdit"u8))
+                    {
+                        this.manualNoteModal.Open(entry.ItemId, row.Meta.IconId, row.DisplayName);
+                    }
+
+                    ImGui.SameLine(0f, UiTheme.Scaled(4f));
+                    if (this.IsViewingCustomGroup)
+                    {
+                        if (ImGui.SmallButton("移出##wlBtnRm"u8))
                         {
+                            if (store.RemoveRangeFromGroup([entry.ItemId], this.activeGroupFilterId) > 0)
+                            {
+                                if (this.selectedItemIds.Remove(entry.ItemId))
+                                {
+                                    this.selectionRevision++;
+                                }
+
+                                configChanged = true;
+                            }
+                        }
+                    }
+                    else if (ImGui.SmallButton("移除##wlBtnRm"u8))
+                    {
+                        if (store.Clear(entry.ItemId))
+                        {
+                            if (this.selectedItemIds.Remove(entry.ItemId))
+                            {
+                                this.selectionRevision++;
+                            }
+
                             configChanged = true;
                         }
                     }
 
-                    // 4. 人工结论覆盖
+                    // 4. 用途 / 版本（点击打开反查弹窗）
                     ImGui.TableNextColumn();
-                    ImGui.SetNextItemWidth(-1f);
-                    if (ImGui.BeginCombo("##wlOv"u8, ManualOverrideEvaluator.GetOverrideDisplayName(entry.VerdictOverride)))
-                    {
-                        if (ImGui.Selectable("自动判断"u8, entry.VerdictOverride == ManualVerdictOverride.None))
-                        {
-                            configChanged |= store.SetVerdictOverride(entry.ItemId, ManualVerdictOverride.None);
-                        }
-
-                        ImGui.BeginDisabled(entry.IsProtected);
-                        if (ImGui.Selectable("标记为可精简"u8, entry.VerdictOverride == ManualVerdictOverride.ForceLowDifficulty))
-                        {
-                            configChanged |= store.SetVerdictOverride(entry.ItemId, ManualVerdictOverride.ForceLowDifficulty);
-                        }
-
-                        if (entry.IsProtected && ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
-                        {
-                            ImGui.SetTooltip("请先取消永久保护，再标记为「可精简」。");
-                        }
-
-                        ImGui.EndDisabled();
-
-                        if (ImGui.Selectable("标记为保留"u8, entry.VerdictOverride == ManualVerdictOverride.ForceHighDifficulty))
-                        {
-                            configChanged |= store.SetVerdictOverride(entry.ItemId, ManualVerdictOverride.ForceHighDifficulty);
-                        }
-
-                        ImGui.EndCombo();
-                    }
-
-                    // 5. 用途 / 版本（点击打开反查弹窗）
-                    ImGui.TableNextColumn();
+                    ImGui.AlignTextToFramePadding();
                     var usage = row.Profile.Usage;
                     var usageLabel = usage.FormatCompactLabel();
                     if (usage.HasUsage)
@@ -165,50 +202,63 @@ internal sealed partial class WhitelistView
                         ImGui.SetTooltip(row.UsageTooltip);
                     }
 
-                    // 6. 自动规则对照
+                    // 5. 自动建议（含非默认手动标记轻提示）
                     ImGui.TableNextColumn();
+                    ImGui.AlignTextToFramePadding();
+                    var verdictDisplay = entry.VerdictOverride switch
+                    {
+                        ManualVerdictOverride.ForceHighDifficulty => $"[手动保留] {row.AutoCompactLabel}",
+                        ManualVerdictOverride.ForceLowDifficulty => $"[手动精简] {row.AutoCompactLabel}",
+                        _ => row.AutoCompactLabel,
+                    };
                     UiFormat.DrawColoredText(
                         UiFormat.GetVerdictColor(row.AutoEvaluation.Verdict.Verdict),
-                        row.AutoCompactLabel);
+                        verdictDisplay);
                     if (ImGui.IsItemHovered())
                     {
                         ImGui.SetTooltip(row.AutoTooltip);
                     }
 
-                    // 7. 个人备注
-                    ImGui.TableNextColumn();
-                    if (string.IsNullOrWhiteSpace(entry.Note))
+                    // 6. 所属分组（仅在「全部白名单」总览显示）
+                    if (showGroupCol)
                     {
-                        UiFormat.DrawColoredText(UiFormat.ColorMuted, "-");
-                    }
-                    else
-                    {
-                        ImGui.TextUnformatted(entry.Note);
+                        ImGui.TableNextColumn();
+                        ImGui.AlignTextToFramePadding();
+                        var groupLabel = string.IsNullOrEmpty(groupNames) ? "-" : groupNames;
+                        if (ImGui.Selectable($"{groupLabel}##wlGrpSel", false, ImGuiSelectableFlags.None))
+                        {
+                            ImGui.OpenPopup("##rowGrpPop"u8);
+                        }
+
                         if (ImGui.IsItemHovered())
                         {
-                            ImGui.SetTooltip(entry.Note);
+                            ImGui.SetTooltip($"{(groupLabel == "-" ? "未加入白名单组" : $"所属分组：{groupLabel}")}\n点击可快速增减所属白名单组。");
                         }
                     }
 
-                    // 8. 操作
-                    ImGui.TableNextColumn();
-                    if (ImGui.SmallButton("编辑"u8))
+                    if (ImGui.BeginPopup("##rowGrpPop"u8))
                     {
-                        this.manualNoteModal.Open(entry.ItemId, row.Meta.IconId, row.DisplayName);
-                    }
-
-                    ImGui.SameLine(0f, UiTheme.Scaled(6f));
-                    if (ImGui.SmallButton("移除"u8))
-                    {
-                        if (store.Clear(entry.ItemId))
+                        UiFormat.DrawColoredText(UiFormat.ColorGold, "勾选所属白名单组");
+                        ImGui.Separator();
+                        var currentGroups = entry.GroupIds.ToHashSet(StringComparer.Ordinal);
+                        var groupsChanged = false;
+                        foreach (var grp in store.Groups)
                         {
-                            if (this.selectedItemIds.Remove(entry.ItemId))
+                            var inGrp = entry.IsProtected && currentGroups.Contains(grp.GroupId);
+                            if (ImGui.Checkbox($"{grp.Name}##rg_{grp.GroupId}", ref inGrp))
                             {
-                                this.selectionRevision++;
+                                if (inGrp) currentGroups.Add(grp.GroupId);
+                                else currentGroups.Remove(grp.GroupId);
+                                groupsChanged = true;
                             }
+                        }
 
+                        if (groupsChanged && store.SetItemGroups(entry.ItemId, currentGroups))
+                        {
                             configChanged = true;
                         }
+
+                        ImGui.EndPopup();
                     }
 
                     ImGui.PopID();
@@ -254,6 +304,7 @@ internal sealed partial class WhitelistView
     {
         var signature = new WhitelistFilterSignature(
             this.cachedAllRowsVersion,
+            this.activeGroupFilterId,
             this.searchText,
             this.markFilter,
             this.autoVerdictFilter,
@@ -333,6 +384,12 @@ internal sealed partial class WhitelistView
     private List<WhitelistRow> ApplyFilterAndSort(IReadOnlyList<WhitelistRow> rows)
     {
         IEnumerable<WhitelistRow> query = rows;
+
+        if (this.IsViewingCustomGroup)
+        {
+            var gid = this.activeGroupFilterId;
+            query = query.Where(r => r.Entry.IsProtected && r.Entry.GroupIds.Contains(gid, StringComparer.Ordinal));
+        }
 
         if (this.onlySelected)
         {
