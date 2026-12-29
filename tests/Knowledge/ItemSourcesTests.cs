@@ -49,6 +49,23 @@ public class ItemSourcesTests
     }
 
     [Fact]
+    public void ShopPreviewPreservesOrderWithinEachGateAndCountsAllLocations()
+    {
+        var raw = new RawItemEvidenceCollector();
+        raw.AddSpecialCurrency("甲", true);
+        raw.AddSpecialCurrency("乙", true);
+        Assert.NotNull(Assert.Single(raw.BuildEvidences()).GateNote);
+        raw.AddSpecialCurrency("丙", false);
+        raw.AddSpecialCurrency("丁", false);
+        var entry = Assert.Single(raw.BuildEvidences());
+        Assert.Equal("丙；丁；甲 等（共 4 处）", entry.Detail);
+        Assert.Null(entry.GateNote);
+        raw.AddSpecialCurrency("戊", false);
+        raw.AddSpecialCurrency("己", false);
+        Assert.Equal("丙；丁；戊 等（共 6 处）", Assert.Single(raw.BuildEvidences()).Detail);
+    }
+
+    [Fact]
     public void DropPairsKeepDistinctIdsAndAllowZeroOnlyForAirships()
     {
         var bytes = Encoding.UTF8.GetBytes("#自定义\nItemId,BNpcId\n 20, 1 \n20,1\n20,3\n20,0\n0,3\n20,x\n");
@@ -57,6 +74,22 @@ public class ItemSourcesTests
         var routes = KnowledgeCsv.ReadPairs(new MemoryStream(bytes), default, allowZeroSecond: true);
         Assert.Equal([1u, 3u, 0u], routes[20]);
         Assert.Throws<OperationCanceledException>(() => KnowledgeCsv.ReadPairs(new MemoryStream(bytes), new(true)));
+    }
+
+    [Fact]
+    public void BuiltInFieldsKeepEmptyValuesAndHintRemainders()
+    {
+        Assert.False(KnowledgeCsv.TryReadItemFields("ItemId,Kind,Ref", out _, out _, out _));
+        Assert.False(KnowledgeCsv.TryReadItemFields("42,U", out _, out _, out _));
+        Assert.False(KnowledgeCsv.TryReadItemFields("0,U,", out _, out _, out _));
+        Assert.True(KnowledgeCsv.TryReadItemFields("42,U,", out var id, out var kind, out var value));
+        Assert.Equal(42u, id);
+        Assert.Equal("U", kind.ToString());
+        Assert.True(value.IsEmpty);
+        Assert.True(KnowledgeCsv.TryReadItemFields("42,D,7,8", out _, out _, out value));
+        Assert.Equal("7", value.ToString());
+        Assert.True(KnowledgeCsv.TryReadItemFields("42,O,甲,乙", out _, out _, out value, keepRemainder: true));
+        Assert.Equal("甲,乙", value.ToString());
     }
 
     [Fact]

@@ -342,9 +342,9 @@ public sealed partial class ItemKnowledgeService
 
             var sources = new ItemSources(evidence);
             target.Sources.Add(itemId, sources);
-            foreach (var type in sources.DistinctSources)
+            for (var i = 0; i < sources.DistinctSources.Count; i++)
             {
-                counts[(int)type]++;
+                counts[(int)sources.DistinctSources[i]]++;
             }
         }
 

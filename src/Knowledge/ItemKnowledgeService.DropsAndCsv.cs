@@ -54,7 +54,7 @@ public sealed partial class ItemKnowledgeService
                 }
 
                 var name = bnpc.Singular.ToString().Trim();
-                if (name.Length > 0 && !mobNames.Contains(name, StringComparer.Ordinal))
+                if (name.Length > 0 && !mobNames.Contains(name))
                 {
                     mobNames.Add(name);
                 }
@@ -99,7 +99,7 @@ public sealed partial class ItemKnowledgeService
                     : !string.IsNullOrEmpty(dest)
                         ? dest
                         : loc;
-                if (label.Length > 0 && !names.Contains(label, StringComparer.Ordinal))
+                if (label.Length > 0 && !names.Contains(label))
                 {
                     names.Add(label);
                 }
@@ -138,7 +138,7 @@ public sealed partial class ItemKnowledgeService
                     name = row.NameShort.ToString().Trim();
                 }
 
-                if (name.Length > 0 && !names.Contains(name, StringComparer.Ordinal))
+                if (name.Length > 0 && !names.Contains(name))
                 {
                     names.Add(name);
                 }
@@ -177,7 +177,7 @@ public sealed partial class ItemKnowledgeService
                 }
 
                 var name = row.Name.ToString().Trim();
-                if (name.Length > 0 && !names.Contains(name, StringComparer.Ordinal))
+                if (name.Length > 0 && !names.Contains(name))
                 {
                     names.Add(name);
                 }
@@ -250,24 +250,15 @@ public sealed partial class ItemKnowledgeService
         while (reader.ReadLine() is { } line)
         {
             token.ThrowIfCancellationRequested();
-            var trimmed = line.Trim();
-            if (trimmed.Length == 0 || trimmed.StartsWith('#') || trimmed.StartsWith("ItemId", StringComparison.Ordinal))
-            {
-                continue;
-            }
-
-            var parts = trimmed.Split(',');
-            if (parts.Length < 3
-                || !uint.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out var itemId)
-                || !uint.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out var cfcId)
-                || itemId == 0
+            if (!KnowledgeCsv.TryReadItemFields(line, out var itemId, out var cfc, out var kindText)
                 || itemId > MaxValidGameItemId
+                || !uint.TryParse(cfc, NumberStyles.Integer, CultureInfo.InvariantCulture, out var cfcId)
                 || cfcId == 0)
             {
                 continue;
             }
 
-            var kind = parts[2].Length > 0 ? parts[2][0] : 'D';
+            var kind = kindText.IsEmpty ? 'D' : kindText[0];
             if (!rowsByItem.TryGetValue(itemId, out var list))
             {
                 list = [];
@@ -277,10 +268,11 @@ public sealed partial class ItemKnowledgeService
             list.Add((cfcId, kind));
         }
 
+        var dutyNames = new List<string>();
         foreach (var (itemId, entries) in rowsByItem)
         {
             token.ThrowIfCancellationRequested();
-            var dutyNames = new List<string>();
+            dutyNames.Clear();
             var hasBoss = false;
             var hasChest = false;
             var hasMobDrop = false;
@@ -297,7 +289,7 @@ public sealed partial class ItemKnowledgeService
                     dutyNameCache.Add(cfcId, name);
                 }
 
-                if (name.Length > 0 && !dutyNames.Contains(name, StringComparer.Ordinal))
+                if (name.Length > 0 && !dutyNames.Contains(name))
                 {
                     dutyNames.Add(name);
                 }
@@ -333,23 +325,14 @@ public sealed partial class ItemKnowledgeService
         while (reader.ReadLine() is { } line)
         {
             token.ThrowIfCancellationRequested();
-            var trimmed = line.Trim();
-            if (trimmed.Length == 0 || trimmed.StartsWith('#') || trimmed.StartsWith("ItemId", StringComparison.Ordinal))
+            if (!KnowledgeCsv.TryReadItemFields(line, out var itemId, out var kind, out var source)
+                || itemId > MaxValidGameItemId
+                || !uint.TryParse(source, NumberStyles.Integer, CultureInfo.InvariantCulture, out var sampleSrcId))
             {
                 continue;
             }
 
-            var parts = trimmed.Split(',');
-            if (parts.Length < 3
-                || !uint.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out var itemId)
-                || !uint.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out var sampleSrcId)
-                || itemId == 0
-                || itemId > MaxValidGameItemId)
-            {
-                continue;
-            }
-
-            var targetDict = parts[1] == "R" ? reductionSamples : desynthSamples;
+            var targetDict = kind.SequenceEqual("R") ? reductionSamples : desynthSamples;
             if (!targetDict.TryGetValue(itemId, out var list))
             {
                 list = [];
@@ -362,10 +345,24 @@ public sealed partial class ItemKnowledgeService
             }
         }
 
+        var names = new List<string>(3);
+        void ReadSampleNames(List<uint> samples)
+        {
+            names.Clear();
+            for (var i = 0; i < Math.Min(3, samples.Count); i++)
+            {
+                var name = this.GetItemDisplayName(samples[i]);
+                if (!names.Contains(name))
+                {
+                    names.Add(name);
+                }
+            }
+        }
+
         foreach (var (itemId, samples) in reductionSamples)
         {
             token.ThrowIfCancellationRequested();
-            var names = samples.Take(3).Select(this.GetItemDisplayName).Distinct(StringComparer.Ordinal).ToList();
+            ReadSampleNames(samples);
             var detail = names.Count > 0 ? $"精选以下物品可获得：{string.Join("、", names)}" : "精选获得";
             GetCollector(collectors, itemId).AddDesynthOrReduction(detail, EvidenceOrigin.BuiltInRulePack);
         }
@@ -373,7 +370,7 @@ public sealed partial class ItemKnowledgeService
         foreach (var (itemId, samples) in desynthSamples)
         {
             token.ThrowIfCancellationRequested();
-            var names = samples.Take(3).Select(this.GetItemDisplayName).Distinct(StringComparer.Ordinal).ToList();
+            ReadSampleNames(samples);
             var detail = names.Count > 0 ? $"分解以下物品可获得：{string.Join("、", names)}" : "分解获得";
             GetCollector(collectors, itemId).AddDesynthOrReduction(detail, EvidenceOrigin.BuiltInRulePack);
         }
@@ -416,24 +413,13 @@ public sealed partial class ItemKnowledgeService
         while (reader.ReadLine() is { } line)
         {
             token.ThrowIfCancellationRequested();
-            var trimmed = line.Trim();
-            if (trimmed.Length == 0 || trimmed.StartsWith('#') || trimmed.StartsWith("ItemId", StringComparison.Ordinal))
-            {
-                continue;
-            }
-
-            var parts = trimmed.Split(',', 3);
-            if (parts.Length < 3
-                || !uint.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out var itemId)
-                || itemId == 0
+            if (!KnowledgeCsv.TryReadItemFields(line, out var itemId, out var kind, out var value, keepRemainder: true)
                 || itemId > MaxValidGameItemId)
             {
                 continue;
             }
 
-            var kind = parts[1];
-            var refVal = parts[2].Trim();
-
+            var refVal = value.Trim();
             switch (kind)
             {
                 case "U":
@@ -453,7 +439,7 @@ public sealed partial class ItemKnowledgeService
                             fateNamesByItem[itemId] = list;
                         }
 
-                        if (fateName.Length > 0 && !list.Contains(fateName, StringComparer.Ordinal))
+                        if (fateName.Length > 0 && !list.Contains(fateName))
                         {
                             list.Add(fateName);
                         }
@@ -511,7 +497,7 @@ public sealed partial class ItemKnowledgeService
             target.SupplementalNotesByItem[itemId] = list;
         }
 
-        if (!list.Contains(note, StringComparer.Ordinal))
+        if (!list.Contains(note))
         {
             list.Add(note);
         }
@@ -530,13 +516,13 @@ public sealed partial class ItemKnowledgeService
             map[itemId] = list;
         }
 
-        if (!list.Contains(tag, StringComparer.Ordinal))
+        if (!list.Contains(tag))
         {
             list.Add(tag);
         }
     }
 
-    private static string MapFieldOpLabel(string raw) => raw switch
+    private static string MapFieldOpLabel(ReadOnlySpan<char> raw) => raw switch
     {
         "Anemos" => "优雷卡常风宝箱",
         "Pagos" => "优雷卡恒冰宝箱",

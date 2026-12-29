@@ -25,6 +25,27 @@ internal static class KnowledgeCsv
         }
     }
 
+    // 内置的副本、分解和补充说明均以物品编号开头，逐行解析时直接引用原文。
+    public static bool TryReadItemFields(
+        string line, out uint itemId, out ReadOnlySpan<char> second, out ReadOnlySpan<char> third,
+        bool keepRemainder = false)
+    {
+        var text = line.AsSpan().Trim();
+        Span<Range> columns = stackalloc Range[keepRemainder ? 3 : 4];
+        itemId = 0;
+        if (text.Split(columns, ',') < 3
+            || !uint.TryParse(text[columns[0]], NumberStyles.Integer, CultureInfo.InvariantCulture, out itemId)
+            || itemId == 0)
+        {
+            second = third = default;
+            return false;
+        }
+
+        second = text[columns[1]];
+        third = text[columns[2]];
+        return true;
+    }
+
     public static Dictionary<uint, string> ReadTimedFish(string configDirectory, CancellationToken token)
     {
         var result = new Dictionary<uint, string>();

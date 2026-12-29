@@ -105,7 +105,7 @@ public sealed partial class ItemKnowledgeService
             {
                 if (!target.RecipesByResultItem.TryGetValue(resultId, out var list))
                 {
-                    list = [];
+                    list = new(1);
                     target.RecipesByResultItem[resultId] = list;
                 }
 

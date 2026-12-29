@@ -79,27 +79,27 @@ internal sealed class RawItemEvidenceCollector
     public bool HasMonsterDrop => this.monsterDrops is { Count: > 0 };
 
     public void AddGilShop(string label, bool hasGate, uint price) =>
-        AddUnique(this.gilShops ??= [], (label, hasGate, price));
+        AddUnique(this.gilShops ??= new(1), (label, hasGate, price));
 
-    public void AddSpecialCurrency(string label, bool hasGate) => AddUnique(this.specialCurrencies ??= [], (label, hasGate));
+    public void AddSpecialCurrency(string label, bool hasGate) => AddUnique(this.specialCurrencies ??= new(1), (label, hasGate));
 
     public void AddAnyTimeGathering(string label, EvidenceOrigin origin = EvidenceOrigin.GameTable) =>
-        AddUnique(this.anytimeGatherings ??= [], (label, origin));
+        AddUnique(this.anytimeGatherings ??= new(1), (label, origin));
 
     public void AddTimedGathering(string label, EvidenceOrigin origin = EvidenceOrigin.GameTable) =>
-        AddUnique(this.timedGatherings ??= [], (label, origin));
+        AddUnique(this.timedGatherings ??= new(1), (label, origin));
 
-    public void AddMonsterDrop(string label, EvidenceOrigin origin) => AddUnique(this.monsterDrops ??= [], (label, origin));
+    public void AddMonsterDrop(string label, EvidenceOrigin origin) => AddUnique(this.monsterDrops ??= new(1), (label, origin));
 
-    public void AddSubmarineAirship(string label, EvidenceOrigin origin) => AddUnique(this.submarineAirships ??= [], (label, origin));
+    public void AddSubmarineAirship(string label, EvidenceOrigin origin) => AddUnique(this.submarineAirships ??= new(1), (label, origin));
 
-    public void AddRetainerVenture(string label, EvidenceOrigin origin) => AddUnique(this.retainerVentures ??= [], (label, origin));
+    public void AddRetainerVenture(string label, EvidenceOrigin origin) => AddUnique(this.retainerVentures ??= new(1), (label, origin));
 
-    public void AddDungeonDrop(string label, EvidenceOrigin origin) => AddUnique(this.dungeonDrops ??= [], (label, origin));
+    public void AddDungeonDrop(string label, EvidenceOrigin origin) => AddUnique(this.dungeonDrops ??= new(1), (label, origin));
 
-    public void AddDesynthOrReduction(string label, EvidenceOrigin origin) => AddUnique(this.desynthReductions ??= [], (label, origin));
+    public void AddDesynthOrReduction(string label, EvidenceOrigin origin) => AddUnique(this.desynthReductions ??= new(1), (label, origin));
 
-    public void AddGardening(string label, EvidenceOrigin origin) => AddUnique(this.gardenings ??= [], (label, origin));
+    public void AddGardening(string label, EvidenceOrigin origin) => AddUnique(this.gardenings ??= new(1), (label, origin));
 
     public List<AcquisitionEvidence> BuildEvidences()
     {
@@ -150,11 +150,31 @@ internal sealed class RawItemEvidenceCollector
         }
 
         // 优先展示无前置门槛的商店，避免被带任务门槛的同价商店挤出前几条。
-        var ordered = entries.OrderBy(static e => e.HasGate).ToList();
-        var allGated = ordered.All(static e => e.HasGate);
-        var preview = ordered.Take(3).Select(static e => e.Label).ToList();
-        var detail = ordered.Count > 3
-            ? $"{string.Join("；", preview)} 等（共 {ordered.Count} 处）"
+        var preview = new List<string>(3);
+        void AppendLabels(bool hasGate)
+        {
+            foreach (var entry in entries)
+            {
+                if (entry.HasGate == hasGate)
+                {
+                    preview.Add(entry.Label);
+                    if (preview.Count == 3)
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+
+        AppendLabels(false);
+        var allGated = preview.Count == 0;
+        if (preview.Count < 3)
+        {
+            AppendLabels(true);
+        }
+
+        var detail = entries.Count > 3
+            ? $"{string.Join("；", preview)} 等（共 {entries.Count} 处）"
             : string.Join("；", preview);
         AppendShop(output, type, detail, allGated, unitPrice);
     }
