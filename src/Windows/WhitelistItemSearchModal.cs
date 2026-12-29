@@ -18,7 +18,29 @@ internal sealed record CatalogItemPickerMode(
     Func<uint, bool> IsAlreadySelected,
     Func<IReadOnlyList<uint>, int> AddItems,
     Func<uint, bool>? RemoveItem = null,
-    bool ExcludeNonMovable = true);
+    bool ExcludeNonMovable = true)
+{
+    public string AddButton { get; } = $"{SingleAddLabel}##catAdd";
+    public string RemoveButton { get; } = $"{SingleRemoveLabel}##catRm";
+    public string SelectedButton { get; } = $"{SelectedStatusLabel}##catAdd";
+}
+
+internal static class WhitelistCatalogUi
+{
+    public static bool DrawLoading(ItemKnowledgeService knowledge)
+    {
+        if (knowledge.EnsureCatalogReady())
+        {
+            return false;
+        }
+
+        var failed = knowledge.HasCatalogFailed;
+        UiFormat.DrawColoredText(
+            failed ? UiFormat.ColorWarning : UiFormat.ColorMuted,
+            failed ? "物品目录加载失败，请重新加载插件。" : "正在加载物品目录…");
+        return true;
+    }
+}
 
 /// <summary>
 /// 【白名单 → 搜索全部物品】嵌入式面板（亦复用于分仓规则指定物品选择）：
@@ -29,6 +51,7 @@ internal sealed class WhitelistItemSearchModal
     private const int MaxSearchResults = 250;
 
     private readonly Plugin plugin;
+    private readonly WhitelistQuantityCache quantities;
     private readonly Action<string>? onAppliedToast;
     private readonly CatalogItemPickerMode? pickerMode;
 
@@ -39,6 +62,8 @@ internal sealed class WhitelistItemSearchModal
     private string lastExecutedQuery = "\0";
     private CatalogSearchCategory lastExecutedCategory = (CatalogSearchCategory)(-1);
     private List<CatalogItemEntry> searchResults = [];
+    private readonly Dictionary<uint, string> categoryLabels = [];
+    private string resultSummary = string.Empty;
     private readonly HashSet<uint> checkedItemIds = [];
 
     // 单个成品（如食物/装备/爆发药）的配方材料展开子视图状态
@@ -53,14 +78,19 @@ internal sealed class WhitelistItemSearchModal
     private string? inlineToast;
     private long inlineToastTick;
 
-    public WhitelistItemSearchModal(Plugin plugin, Action<string>? onAppliedToast = null)
-        : this(plugin, pickerMode: null, onAppliedToast)
+    public WhitelistItemSearchModal(Plugin plugin, Action<string>? onAppliedToast = null, WhitelistQuantityCache? quantities = null)
+        : this(plugin, pickerMode: null, onAppliedToast, quantities)
     {
     }
 
-    public WhitelistItemSearchModal(Plugin plugin, CatalogItemPickerMode? pickerMode, Action<string>? onAppliedToast = null)
+    public WhitelistItemSearchModal(
+        Plugin plugin,
+        CatalogItemPickerMode? pickerMode,
+        Action<string>? onAppliedToast = null,
+        WhitelistQuantityCache? quantities = null)
     {
         this.plugin = plugin;
+        this.quantities = quantities ?? new WhitelistQuantityCache();
         this.pickerMode = pickerMode;
         this.onAppliedToast = onAppliedToast;
     }
@@ -161,6 +191,11 @@ internal sealed class WhitelistItemSearchModal
             ImGui.SameLine(0f, UiTheme.Scaled(12f));
         }
 
+        if (WhitelistCatalogUi.DrawLoading(this.plugin.Knowledge))
+        {
+            return;
+        }
+
         this.EnsureSearchResultsUpdated();
 
         if (ImGui.SmallButton("全选当前结果##catSelAll"u8))
@@ -178,13 +213,11 @@ internal sealed class WhitelistItemSearchModal
         }
 
         ImGui.SameLine(0f, UiTheme.Scaled(12f));
-        UiFormat.DrawColoredText(
-            UiFormat.ColorMuted,
-            $"显示 {this.searchResults.Count} 条{(this.searchResults.Count >= MaxSearchResults ? "，已达上限，请增加关键词" : string.Empty)}");
+        UiFormat.DrawColoredText(UiFormat.ColorMuted, this.resultSummary);
 
         ImGui.Separator();
 
-        var ownedMap = this.plugin.Inventory.GetOwnedQuantityByItem();
+        var ownedMap = this.quantities.Get(this.plugin.Inventory);
         var avail = ImGui.GetContentRegionAvail();
         var tableHeight = MathF.Max(UiTheme.Scaled(200f), avail.Y - UiTheme.Scaled(38f));
         var innerWidth = MathF.Max(avail.X, UiTheme.Scaled(760f));
@@ -213,7 +246,7 @@ internal sealed class WhitelistItemSearchModal
             ImGui.TableSetupColumn("快捷操作"u8, ImGuiTableColumnFlags.WidthFixed | ImGuiTableColumnFlags.NoResize, UiTheme.Scaled(168f));
             ImGui.TableHeadersRow();
 
-            foreach (var item in this.searchResults)
+            foreach (var item in UiFormat.VisibleRows(this.searchResults))
             {
                 ImGui.TableNextRow();
                 ImGui.PushID((int)item.ItemId);
@@ -256,10 +289,13 @@ internal sealed class WhitelistItemSearchModal
                 }
 
                 ImGui.TableNextColumn();
-                var catText = item.ItemLevel > 0
-                    ? $"{item.UiCategoryName} · i{item.ItemLevel}"
-                    : item.UiCategoryName;
-                UiFormat.DrawColoredText(UiFormat.ColorMuted, catText);
+                if (!this.categoryLabels.TryGetValue(item.ItemId, out var label))
+                {
+                    label = item.ItemLevel > 0 ? $"{item.UiCategoryName} · i{item.ItemLevel}" : item.UiCategoryName;
+                    this.categoryLabels.Add(item.ItemId, label);
+                }
+
+                UiFormat.DrawColoredText(UiFormat.ColorMuted, label);
 
                 ImGui.TableNextColumn();
                 if (ownedMap.TryGetValue(item.ItemId, out var qty) && qty > 0)
@@ -286,7 +322,7 @@ internal sealed class WhitelistItemSearchModal
                 {
                     if (isSelectedTarget && picker.RemoveItem is not null)
                     {
-                        if (ImGui.SmallButton($"{picker.SingleRemoveLabel}##catRm"))
+                        if (ImGui.SmallButton(picker.RemoveButton))
                         {
                             if (picker.RemoveItem(item.ItemId))
                             {
@@ -297,7 +333,7 @@ internal sealed class WhitelistItemSearchModal
                     else
                     {
                         ImGui.BeginDisabled(isSelectedTarget);
-                        if (ImGui.SmallButton(isSelectedTarget ? $"{picker.SelectedStatusLabel}##catAdd" : $"{picker.SingleAddLabel}##catAdd"))
+                        if (ImGui.SmallButton(isSelectedTarget ? picker.SelectedButton : picker.AddButton))
                         {
                             var added = picker.AddItems([item.ItemId]);
                             this.SetToast(added > 0 ? $"「{item.Name}」已加入规则。" : $"「{item.Name}」已在规则中。");
@@ -478,7 +514,7 @@ internal sealed class WhitelistItemSearchModal
         }
 
         var store = this.plugin.ManualOverrides;
-        var ownedMap = this.plugin.Inventory.GetOwnedQuantityByItem();
+        var ownedMap = this.quantities.Get(this.plugin.Inventory);
 
         if (ImGui.SmallButton("全选##expSelAll"u8))
         {
@@ -537,7 +573,7 @@ internal sealed class WhitelistItemSearchModal
             ImGui.TableSetupColumn("白名单"u8, ImGuiTableColumnFlags.WidthStretch, 0.65f);
             ImGui.TableHeadersRow();
 
-            foreach (var mat in this.expandedMaterials)
+            foreach (var mat in UiFormat.VisibleRows(this.expandedMaterials))
             {
                 ImGui.TableNextRow();
                 ImGui.PushID((int)mat.ItemId);
@@ -606,21 +642,23 @@ internal sealed class WhitelistItemSearchModal
 
         ImGui.Spacing();
 
-        var idsToApply = this.expandedMaterials
-            .Where(m => this.checkedExpandedIds.Contains(m.ItemId))
-            .Select(static m => m.ItemId)
-            .ToList();
-        if (this.expandAlsoProtectSelf && !idsToApply.Contains(target.ItemId))
-        {
-            idsToApply.Add(target.ItemId);
-        }
-
+        var addTarget = this.expandAlsoProtectSelf && !this.checkedExpandedIds.Contains(target.ItemId);
+        var selectedCount = this.checkedExpandedIds.Count + (addTarget ? 1 : 0);
         var expandTargetGroup = store.FindGroup(this.targetGroupId) ?? store.DefaultGroup;
         this.targetGroupId = expandTargetGroup.GroupId;
-        ImGui.BeginDisabled(idsToApply.Count == 0);
+        ImGui.BeginDisabled(selectedCount == 0);
         UiFormat.PushGoldButtonStyle();
-        if (ImGui.Button($"加入「{expandTargetGroup.Name}」（{idsToApply.Count} 种）##expApplyBtn"))
+        if (ImGui.Button($"加入「{expandTargetGroup.Name}」（{selectedCount} 种）##expApplyBtn"))
         {
+            var idsToApply = this.expandedMaterials
+                .Where(m => this.checkedExpandedIds.Contains(m.ItemId))
+                .Select(static m => m.ItemId)
+                .ToList();
+            if (addTarget)
+            {
+                idsToApply.Add(target.ItemId);
+            }
+
             var noteTag = this.expandAppendNote
                 ? (string.IsNullOrWhiteSpace(this.customNoteText) ? $"配方：{target.Name}" : this.customNoteText.Trim())
                 : null;
@@ -658,12 +696,15 @@ internal sealed class WhitelistItemSearchModal
             return;
         }
 
-        var raw = this.plugin.Knowledge.SearchCatalogItems(this.searchQuery, this.searchCategory, MaxSearchResults);
-        this.searchResults = this.pickerMode is { ExcludeNonMovable: true }
-            ? raw.Where(item => !item.IsCrystal
-                && !RetainerOrganizationRule.IsNonMovableUiCategory(item.ItemId, item.UiCategoryId)
-                && !this.plugin.Inventory.GetItemMetadata(item.ItemId).IsAlwaysCollectable).ToList()
-            : raw;
+        this.searchResults = this.plugin.Knowledge.SearchCatalogItems(this.searchQuery, this.searchCategory, MaxSearchResults);
+        if (this.pickerMode is { ExcludeNonMovable: true })
+        {
+            this.searchResults.RemoveAll(static item => item.IsCrystal || item.IsAlwaysCollectable
+                || RetainerOrganizationRule.IsNonMovableUiCategory(item.ItemId, item.UiCategoryId));
+        }
+
+        this.categoryLabels.Clear();
+        this.resultSummary = $"显示 {this.searchResults.Count} 条{(this.searchResults.Count >= MaxSearchResults ? "，已达上限，请增加关键词" : string.Empty)}";
         this.lastExecutedQuery = this.searchQuery;
         this.lastExecutedCategory = this.searchCategory;
     }

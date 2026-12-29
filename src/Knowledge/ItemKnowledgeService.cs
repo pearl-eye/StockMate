@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Dalamud.Plugin.Services;
@@ -34,7 +33,7 @@ public sealed record KnowledgeIndexStats(
 /// 基于本地 Lumina 游戏表与内置数据表构建材料范围判定、配方用途反查、十类获取来源证据库与全物品检索目录。
 /// 仅读取本地数据，不发送网络请求。
 /// </summary>
-public sealed partial class ItemKnowledgeService : IDisposable
+public sealed partial class ItemKnowledgeService : IAsyncDisposable
 {
     private const uint GilItemId = 1u;
     private const uint CrystalUiCategoryId = 59u;
@@ -52,22 +51,18 @@ public sealed partial class ItemKnowledgeService : IDisposable
 
     private static readonly KnowledgeIndexStats EmptyStats = new(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 
-    private readonly IDataManager dataManager;
+    private static readonly VerdictResult Pending = new(RuleVerdict.PendingReview, null, [], [], []);
+    private static readonly ItemEvaluationResult Unconfirmed = new(Pending, false, Pending, null, false);
+    private static readonly ItemEvaluationResult ProtectedWeapon =
+        Unconfirmed with { Verdict = Pending with { Verdict = RuleVerdict.HighDifficulty } };
+
+    private readonly ExcelModule excel;
+    private readonly Lazy<ExcelSheet<Item>> items;
     private readonly IPluginLog log;
     private readonly string configDirectory;
     private readonly SpecialWeaponCatalog specialWeapons;
-    private readonly Task indexBuildTask;
-    private readonly object catalogBuildLock = new();
-
-    private volatile KnowledgeIndexState currentState;
-    private volatile ExcelSheet<Item>? itemSheet;
-    private volatile bool disposed;
-    private long indexRevision;
-
-    private bool catalogBuilt;
-    private List<CatalogItemEntry> catalogItems = [];
-    private Dictionary<uint, CatalogItemEntry> catalogById = [];
-    private IReadOnlyList<WhitelistPresetDefinition> whitelistPresets = [];
+    private readonly BackgroundIndex<KnowledgeIndexState> index;
+    private readonly BackgroundIndex<CatalogSnapshot> catalog;
 
     public ItemKnowledgeService(
         IDataManager dataManager,
@@ -75,56 +70,67 @@ public sealed partial class ItemKnowledgeService : IDisposable
         string configDirectory,
         SpecialWeaponCatalog? specialWeapons = null)
     {
-        this.dataManager = dataManager;
+        // 后台只读取本地 Excel 表、内嵌资源和配置目录中的数据文件。
+        this.excel = dataManager.Excel;
+        this.items = new(() => this.excel.GetSheet<Item>());
         this.log = log;
         this.configDirectory = configDirectory;
         this.specialWeapons = specialWeapons ?? SpecialWeaponCatalog.Empty;
-        this.itemSheet = dataManager.GetExcelSheet<Item>();
-        this.currentState = this.CreateEmptyState(isReady: false);
-
-        // 启动时放到后台线程异步构建知识索引，避免加载插件时阻塞游戏主线程 300~400 ms。
-        this.indexBuildTask = Task.Run(this.BuildIndexBackground);
+        this.index = new(this.BuildIndex, ex => log.Error(ex, "[StockMate] 加载材料和获取来源失败。"));
+        this.catalog = new(this.BuildCatalog, ex => log.Error(ex, "[StockMate] 加载物品目录和白名单预设失败。"));
     }
 
-    public bool IsReady => this.currentState.IsReady;
+    public bool IsReady => this.index.Status == IndexBuildStatus.Ready;
+    public bool IsBuilding => this.index.Status == IndexBuildStatus.Building;
+    public bool HasFailed => this.index.Status == IndexBuildStatus.Failed;
 
-    public bool IsBuilding => !this.currentState.IsReady && !this.indexBuildTask.IsCompleted;
-
-    public long IndexRevision => Volatile.Read(ref this.indexRevision);
-
-    public KnowledgeIndexStats Stats => this.currentState.Stats;
-
-    public void Dispose()
+    public long IndexRevision => this.index.Status switch
     {
-        this.disposed = true;
+        IndexBuildStatus.Ready => 1,
+        IndexBuildStatus.Failed => -1,
+        _ => 0,
+    };
+
+    public KnowledgeIndexStats Stats => this.index.Value?.Stats ?? EmptyStats;
+
+    private ExcelSheet<Item> ItemSheet => this.items.Value;
+
+    internal void Start() => _ = this.index.Start();
+
+    public async ValueTask DisposeAsync()
+    {
+        // 目录依赖已发布的配方。停止新的目录请求，待正在读取的目录任务退出后再释放依赖。
+        try
+        {
+            await this.catalog.DisposeAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            await this.index.DisposeAsync().ConfigureAwait(false);
+        }
     }
 
-    /// <summary>
-    /// 结合直接获取来源、半成品子配方递归查询与特殊武器内置分类，按当前策略评估物品结论。
-    /// 结果按策略 Revision 缓存，后台索引就绪或修改规则后自动实时重算。
-    /// </summary>
     public ItemEvaluationResult EvaluateItem(uint itemId, RulePolicy policy)
     {
-        var result = this.currentState.RecursiveEvaluator.Evaluate(itemId, policy);
-        if (this.specialWeapons.IsSpecialWeapon(itemId)
-            && result.Verdict.Verdict is RuleVerdict.LowDifficulty or RuleVerdict.PendingReview)
+        if (this.index.Value is { } state)
         {
-            return result with { Verdict = result.Verdict with { Verdict = RuleVerdict.HighDifficulty } };
+            return state.RecursiveEvaluator.Evaluate(itemId, policy);
         }
 
-        return result;
+        return this.specialWeapons.IsSpecialWeapon(itemId) ? ProtectedWeapon : Unconfirmed;
     }
 
-    public IReadOnlyList<CraftingRecipeInfo> GetCraftingRecipes(uint itemId)
-    {
-        var state = this.currentState;
-        return state.RecipesByResultItem.TryGetValue(itemId, out var list) ? list : [];
-    }
+    public IReadOnlyList<CraftingRecipeInfo> GetCraftingRecipes(uint itemId) =>
+        this.index.Value?.RecipesByResultItem.TryGetValue(itemId, out var list) == true ? list : [];
 
-    public ItemKnowledgeProfile GetProfile(uint itemId)
-    {
-        return this.GetProfileFromState(this.currentState, itemId);
-    }
+    public ItemKnowledgeProfile GetProfile(uint itemId) =>
+        this.index.Value is { } state
+            ? this.GetProfileFromState(state, itemId)
+            : new ItemKnowledgeProfile
+            {
+                ItemId = itemId,
+                SpecialWeapon = this.specialWeapons.TryClassify(itemId, out var weapon) ? weapon : null,
+            };
 
     private ItemKnowledgeProfile GetProfileFromState(KnowledgeIndexState state, uint itemId)
     {
@@ -135,31 +141,30 @@ public sealed partial class ItemKnowledgeService : IDisposable
 
         var isIngredient = state.RecipeIngredientIds.Contains(itemId);
         var isCraftable = state.CraftableItemIds.Contains(itemId);
-        var isMaterial = this.EvaluateMaterialScope(itemId, isIngredient, out var exclusionReason);
+        var known = this.ItemSheet.TryGetRow(itemId, out var row);
+        string? reason;
+        if (known && itemId != 0)
+        {
+            ClassifyItemScope(row, isIngredient, out reason);
+        }
+        else
+        {
+            reason = itemId == 0 ? "未知物品" : IsCrystal(itemId, 0) ? "水晶" : !isIngredient ? "其他物品" : null;
+        }
 
-        IReadOnlyList<AcquisitionEvidence> evidences = state.EvidencesByItem.TryGetValue(itemId, out var rawList)
-            ? rawList
-            : [];
-        IReadOnlyList<AcquisitionSourceType> distinctSources = evidences.Count == 0
-            ? []
-            : evidences.Select(static e => e.SourceType).Distinct().ToArray();
-
-        var prices = evidences.Where(static e => e.SourceType == AcquisitionSourceType.NpcGilPurchase
-            && e.NpcBuyUnitPrice > 0);
-        var lowest = prices.Min(static e => e.NpcBuyUnitPrice);
+        state.Sources.TryGetValue(itemId, out var sources);
         var specialWeapon = this.specialWeapons.TryClassify(itemId, out var sw) ? sw : null;
         var profile = new ItemKnowledgeProfile
         {
             ItemId = itemId,
             IsRecipeIngredient = isIngredient,
-            IsMaterialInScope = isMaterial,
+            IsMaterialInScope = reason is null,
             IsCraftable = isCraftable,
-            ExclusionReason = exclusionReason,
-            Evidences = evidences,
-            LowestNpcBuyPrice = lowest,
-            LowestNpcBuyPriceHasGate = lowest.HasValue && prices
-                .Where(e => e.NpcBuyUnitPrice == lowest).All(static e => !string.IsNullOrEmpty(e.GateNote)),
-            DistinctSources = distinctSources,
+            ExclusionReason = reason,
+            Evidences = sources?.Evidences ?? [],
+            LowestNpcBuyPrice = sources?.LowestNpcBuyPrice,
+            LowestNpcBuyPriceHasGate = sources?.LowestNpcBuyPriceHasGate ?? false,
+            DistinctSources = sources?.DistinctSources ?? [],
             IsUnobtainable = state.UnobtainableItemIds.Contains(itemId),
             PrimaryGreyHintTag = state.PrimaryGreyTagByItem.TryGetValue(itemId, out var greyTag) ? greyTag : null,
             SupplementalNotes = state.SupplementalNotesByItem.TryGetValue(itemId, out var notes) ? notes : [],
@@ -167,38 +172,8 @@ public sealed partial class ItemKnowledgeService : IDisposable
             SpecialWeapon = specialWeapon,
         };
 
-        state.ProfileCache.TryAdd(itemId, profile);
-        return profile;
-    }
-
-    private ExcelSheet<Item>? GetItemSheet()
-    {
-        var sheet = this.itemSheet;
-        if (sheet is null)
-        {
-            sheet = this.dataManager.GetExcelSheet<Item>();
-            this.itemSheet = sheet;
-        }
-
-        return sheet;
-    }
-
-    private bool EvaluateMaterialScope(uint itemId, bool isIngredient, out string? exclusionReason)
-    {
-        if (itemId == 0)
-        {
-            exclusionReason = "未知物品";
-            return false;
-        }
-
-        var sheet = this.GetItemSheet();
-        if (sheet is not null && sheet.TryGetRow(itemId, out var item))
-        {
-            return ClassifyItemScope(item, isIngredient, out exclusionReason).IsMaterialInScope;
-        }
-
-        exclusionReason = IsCrystal(itemId, 0) ? "水晶" : !isIngredient ? "其他物品" : null;
-        return exclusionReason is null;
+        // 手动输入的不存在编号不进入长期缓存。
+        return known ? state.ProfileCache.GetOrAdd(itemId, profile) : profile;
     }
 
     private static bool IsCrystal(uint itemId, uint uiCategoryId) =>
@@ -223,182 +198,96 @@ public sealed partial class ItemKnowledgeService : IDisposable
         return (isCrystal, isGear, isConsumable, isMeal, isMedicine, exclusionReason is null);
     }
 
-    private bool IsCrystalItem(uint itemId)
-    {
-        if (IsCrystal(itemId, 0))
-        {
-            return true;
-        }
+    private bool IsCrystalItem(uint itemId) =>
+        IsCrystal(itemId, 0) || (this.ItemSheet.TryGetRow(itemId, out var row) && row.ItemUICategory.RowId == CrystalUiCategoryId);
 
-        var sheet = this.GetItemSheet();
-        return sheet is not null && sheet.TryGetRow(itemId, out var row)
-            && ClassifyItemScope(row, isIngredient: false, out _).IsCrystal;
-    }
-
-    private RecursiveRecipeEvaluator CreateRecursiveEvaluator(KnowledgeIndexState state) =>
-        new(
-            id => this.GetProfileFromState(state, id).DistinctSources,
-            id => state.RecipesByResultItem.TryGetValue(id, out var list) ? list : [],
-            this.GetItemDisplayName,
-            getLowestNpcBuyPrice: id => this.GetProfileFromState(state, id).LowestNpcBuyPrice);
-
-    private KnowledgeIndexState CreateEmptyState(bool isReady)
-    {
-        var state = new KnowledgeIndexState(isReady, EmptyStats);
-        state.RecursiveEvaluator = this.CreateRecursiveEvaluator(state);
-        return state;
-    }
-
-    private void BuildIndexBackground()
+    private KnowledgeIndexState BuildIndex(CancellationToken token)
     {
         var startedAt = Environment.TickCount64;
-        var built = new KnowledgeIndexState(isReady: true, EmptyStats);
+        var built = new KnowledgeIndexState();
         var rawCollectors = new Dictionary<uint, RawItemEvidenceCollector>();
-
-        try
-        {
-            _ = this.GetItemSheet();
-            this.BuildRecipeIndex(built);
-            var shopGraph = this.BuildActiveShopGraph();
-            this.IndexGilShops(shopGraph, rawCollectors);
-            this.IndexSpecialShops(shopGraph, rawCollectors);
-            this.IndexGcScripShops(rawCollectors);
-            this.IndexGatheringPoints(rawCollectors);
-            this.IndexSpearfishing(rawCollectors);
-            this.IndexRodFishing(rawCollectors);
-            this.IndexMonsterDrops(rawCollectors);
-            this.IndexSubmarineAndAirshipDrops(rawCollectors);
-            this.IndexRetainerVentures(built, rawCollectors);
-            this.IndexDungeonDrops(rawCollectors);
-            this.IndexDesynthAndReduction(rawCollectors);
-            this.IndexGardening(rawCollectors);
-            this.IndexGreyHints(built);
-            FinalizeEvidences(built, rawCollectors);
-        }
-        catch (Exception ex)
-        {
-            if (!this.disposed)
-            {
-                this.log.Error(ex, "[StockMate] 后台构建本地材料与获取来源知识索引时发生异常。");
-            }
-        }
+        this.BuildRecipeIndex(built, token);
+        var shopGraph = this.BuildActiveShopGraph(token);
+        this.IndexGilShops(shopGraph, rawCollectors, token);
+        this.IndexSpecialShops(shopGraph, rawCollectors, token);
+        this.IndexGcScripShops(rawCollectors, token);
+        this.IndexGatheringPoints(rawCollectors, token);
+        this.IndexSpearfishing(rawCollectors, token);
+        this.IndexRodFishing(rawCollectors, token);
+        this.IndexMonsterDrops(rawCollectors, token);
+        this.IndexSubmarineAndAirshipDrops(rawCollectors, token);
+        this.IndexRetainerVentures(built, rawCollectors, token);
+        this.IndexDungeonDrops(rawCollectors, token);
+        this.IndexDesynthAndReduction(rawCollectors, token);
+        this.IndexGardening(rawCollectors, token);
+        this.IndexGreyHints(built, token);
+        var counts = FinalizeEvidences(built, rawCollectors, token);
 
         var materialCount = 0;
         foreach (var id in built.RecipeIngredientIds)
         {
-            if (this.EvaluateMaterialScope(id, isIngredient: true, out _))
+            token.ThrowIfCancellationRequested();
+            if (this.ItemSheet.TryGetRow(id, out var row)
+                ? ClassifyItemScope(row, true, out _).IsMaterialInScope
+                : !IsCrystal(id, 0))
             {
                 materialCount++;
             }
         }
 
-        var gilCount = 0;
-        var specialCount = 0;
-        var anytimeCount = 0;
-        var timedCount = 0;
-        var mobCount = 0;
-        var submarineCount = 0;
-        var ventureCount = 0;
-        var dungeonCount = 0;
-        var desynthCount = 0;
-        var gardeningCount = 0;
-
-        foreach (var list in built.EvidencesByItem.Values)
-        {
-            var seen = new HashSet<AcquisitionSourceType>();
-            foreach (var ev in list)
-            {
-                if (!seen.Add(ev.SourceType))
-                {
-                    continue;
-                }
-
-                switch (ev.SourceType)
-                {
-                    case AcquisitionSourceType.NpcGilPurchase:
-                        gilCount++;
-                        break;
-                    case AcquisitionSourceType.AnyTimeGathering:
-                        anytimeCount++;
-                        break;
-                    case AcquisitionSourceType.TimedGathering:
-                        timedCount++;
-                        break;
-                    case AcquisitionSourceType.SpecialCurrencyExchange:
-                        specialCount++;
-                        break;
-                    case AcquisitionSourceType.MonsterDrop:
-                        mobCount++;
-                        break;
-                    case AcquisitionSourceType.SubmarineAirship:
-                        submarineCount++;
-                        break;
-                    case AcquisitionSourceType.RetainerVenture:
-                        ventureCount++;
-                        break;
-                    case AcquisitionSourceType.DungeonDrop:
-                        dungeonCount++;
-                        break;
-                    case AcquisitionSourceType.DesynthOrReduction:
-                        desynthCount++;
-                        break;
-                    case AcquisitionSourceType.Gardening:
-                        gardeningCount++;
-                        break;
-                }
-            }
-        }
+        built.RecursiveEvaluator = new RecursiveRecipeEvaluator(
+            id => this.GetProfileFromState(built, id),
+            id => built.RecipesByResultItem.TryGetValue(id, out var list) ? list : [],
+            this.GetItemDisplayName);
 
         var elapsedMs = Environment.TickCount64 - startedAt;
         var stats = new KnowledgeIndexStats(
             built.RecipeIngredientIds.Count,
             materialCount,
             built.RecipesByResultItem.Count,
-            gilCount,
-            specialCount,
-            anytimeCount,
-            timedCount,
-            mobCount,
-            submarineCount,
-            ventureCount,
-            dungeonCount,
-            desynthCount,
-            gardeningCount,
+            counts[(int)AcquisitionSourceType.NpcGilPurchase],
+            counts[(int)AcquisitionSourceType.SpecialCurrencyExchange],
+            counts[(int)AcquisitionSourceType.AnyTimeGathering],
+            counts[(int)AcquisitionSourceType.TimedGathering],
+            counts[(int)AcquisitionSourceType.MonsterDrop],
+            counts[(int)AcquisitionSourceType.SubmarineAirship],
+            counts[(int)AcquisitionSourceType.RetainerVenture],
+            counts[(int)AcquisitionSourceType.DungeonDrop],
+            counts[(int)AcquisitionSourceType.DesynthOrReduction],
+            counts[(int)AcquisitionSourceType.Gardening],
             built.UnobtainableItemIds.Count,
             elapsedMs);
 
         built.Stats = stats;
-        built.RecursiveEvaluator = this.CreateRecursiveEvaluator(built);
-
-        // 原子切换完整状态并递增修订号，所有 UI 视图下一帧自动刷新。
-        this.currentState = built;
-        Interlocked.Increment(ref this.indexRevision);
-
-        if (!this.disposed)
-        {
-            this.log.Information(
-                $"[StockMate] 知识索引后台加载完成（{elapsedMs} ms）：配方原料 {stats.RecipeIngredientCount}（范围材料 {stats.MaterialInScopeCount}，可递归子配方 {stats.CraftableRecipeItemCount}），"
-                + $"金币直购 {stats.GilShopItemCount}、随时采集 {stats.AnyTimeGatheringItemCount}、限时采集 {stats.TimedGatheringItemCount}、"
-                + $"特殊货币 {stats.SpecialCurrencyItemCount}、怪物掉落 {stats.MonsterDropItemCount}、潜水艇/飞空艇 {stats.SubmarineAirshipItemCount}、"
-                + $"雇员18h探索 {stats.RetainerVentureItemCount}、副本 {stats.DungeonDropItemCount}、分解/精选 {stats.DesynthOrReductionItemCount}、"
-                + $"园艺 {stats.GardeningItemCount}、绝版标记 {stats.UnobtainableItemCount}。");
-        }
+        token.ThrowIfCancellationRequested();
+        this.log.Information(
+            $"[StockMate] 知识索引后台加载完成（{elapsedMs} ms）：配方原料 {stats.RecipeIngredientCount}（范围材料 {stats.MaterialInScopeCount}，可递归子配方 {stats.CraftableRecipeItemCount}），"
+            + $"金币直购 {stats.GilShopItemCount}、随时采集 {stats.AnyTimeGatheringItemCount}、限时采集 {stats.TimedGatheringItemCount}、"
+            + $"特殊货币 {stats.SpecialCurrencyItemCount}、怪物掉落 {stats.MonsterDropItemCount}、潜水艇/飞空艇 {stats.SubmarineAirshipItemCount}、"
+            + $"雇员18h探索 {stats.RetainerVentureItemCount}、副本 {stats.DungeonDropItemCount}、分解/精选 {stats.DesynthOrReductionItemCount}、"
+            + $"园艺 {stats.GardeningItemCount}、绝版标记 {stats.UnobtainableItemCount}。");
+        return built;
     }
+
+    private string GetRawItemName(Item row) =>
+        this.index.Value?.RecipeNames.TryGetValue(row.RowId, out var name) == true ? name : row.Name.ToString().Trim();
 
     private string GetItemDisplayName(uint itemId)
     {
-        var sheet = this.GetItemSheet();
-        var name = sheet is not null && sheet.TryGetRow(itemId, out var row)
-            ? row.Name.ToString().Trim()
-            : null;
+        if (this.catalog.Value?.ById.TryGetValue(itemId, out var entry) == true)
+        {
+            return entry.Name;
+        }
+
+        var name = this.ItemSheet.TryGetRow(itemId, out var row) ? this.GetRawItemName(row) : null;
         return InventoryKeys.ResolveItemDisplayName(itemId, name);
     }
 
-    private sealed class KnowledgeIndexState(bool isReady, KnowledgeIndexStats stats)
+    private sealed class KnowledgeIndexState
     {
-        public bool IsReady { get; } = isReady;
+        public KnowledgeIndexStats Stats { get; set; } = EmptyStats;
 
-        public KnowledgeIndexStats Stats { get; set; } = stats;
+        public Dictionary<uint, string> RecipeNames { get; } = [];
 
         public HashSet<uint> RecipeIngredientIds { get; } = [];
 
@@ -410,7 +299,7 @@ public sealed partial class ItemKnowledgeService : IDisposable
 
         public Dictionary<uint, MaterialUsageSummary> UsageByItem { get; set; } = [];
 
-        public Dictionary<uint, List<AcquisitionEvidence>> EvidencesByItem { get; } = [];
+        public Dictionary<uint, ItemSources> Sources { get; } = [];
 
         public Dictionary<uint, List<string>> SupplementalNotesByItem { get; } = [];
 

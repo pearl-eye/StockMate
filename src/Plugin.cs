@@ -358,6 +358,8 @@ public sealed class Plugin : IAsyncDalamudPlugin
     public async Task LoadAsync(CancellationToken cancellationToken)
     {
         await this.uiHost.InitializeAsync(cancellationToken).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+        this.Knowledge.Start();
         this.log.Information($"[StockMate] 加载完成，附着侧边栏引擎：{this.uiHost.ActiveAttachedEngine}。");
     }
 
@@ -410,6 +412,8 @@ public sealed class Plugin : IAsyncDalamudPlugin
         }
 
         this.isDisposed = true;
+        // 即使其他服务清理失败，退出卸载流程前也必须等待所有索引任务结束。
+        await using var knowledge = this.Knowledge.ConfigureAwait(false);
         this.pluginInterface.UiBuilder.Draw -= this.DrawUi;
         this.pluginInterface.UiBuilder.OpenConfigUi -= this.OpenMainWindow;
         this.pluginInterface.UiBuilder.OpenMainUi -= this.OpenMainWindow;
@@ -433,7 +437,6 @@ public sealed class Plugin : IAsyncDalamudPlugin
         this.SaveConfiguration(userInitiated: false);
         await this.Market.DisposeAsync().ConfigureAwait(false);
         this.Inventory.Dispose();
-        this.Knowledge.Dispose();
         this.log.Information("[StockMate] 已卸载。");
     }
 

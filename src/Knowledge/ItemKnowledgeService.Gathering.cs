@@ -1,8 +1,7 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
-using System.IO;
 using System.Linq;
+using System.Threading;
 using Lumina.Excel;
 using Lumina.Excel.Sheets;
 using StockMate.Rules;
@@ -11,19 +10,17 @@ namespace StockMate.Knowledge;
 
 public sealed partial class ItemKnowledgeService
 {
-    private void IndexGatheringPoints(Dictionary<uint, RawItemEvidenceCollector> collectors)
+    private void IndexGatheringPoints(Dictionary<uint, RawItemEvidenceCollector> collectors, CancellationToken token)
     {
-        var gatherItemSheet = this.dataManager.GetExcelSheet<GatheringItem>();
-        var gatherPointSheet = this.dataManager.GetExcelSheet<GatheringPoint>();
-        var gatherTransientSheet = this.dataManager.GetExcelSheet<GatheringPointTransient>();
-        if (gatherItemSheet is null || gatherPointSheet is null)
-        {
-            return;
-        }
+        token.ThrowIfCancellationRequested();
+        var gatherItemSheet = this.excel.GetSheet<GatheringItem>();
+        var gatherPointSheet = this.excel.GetSheet<GatheringPoint>();
+        var gatherTransientSheet = this.excel.GetSheet<GatheringPointTransient>();
 
         var gatherItemMap = new Dictionary<uint, (uint ItemId, bool IsHidden)>();
         foreach (var gi in gatherItemSheet)
         {
+            token.ThrowIfCancellationRequested();
             var itemId = gi.Item.RowId;
             if (gi.RowId != 0 && itemId > 0 && itemId <= MaxValidGameItemId)
             {
@@ -36,6 +33,7 @@ public sealed partial class ItemKnowledgeService
         var timedBaseTags = new Dictionary<uint, string>();
         foreach (var gp in gatherPointSheet)
         {
+            token.ThrowIfCancellationRequested();
             if (gp.RowId == 0 || gp.GatheringPointBase.RowId == 0)
             {
                 continue;
@@ -52,6 +50,7 @@ public sealed partial class ItemKnowledgeService
         // 防止云杉原木、暗铁矿等未知点材料因旧空岛或共享 GatheringPointBase 的冗余节点行被误判为“随时采集”。
         foreach (var gp in gatherPointSheet)
         {
+            token.ThrowIfCancellationRequested();
             if (gp.RowId == 0 || gp.TerritoryType.RowId <= 1)
             {
                 continue;
@@ -158,18 +157,16 @@ public sealed partial class ItemKnowledgeService
         return false;
     }
 
-    private void IndexSpearfishing(Dictionary<uint, RawItemEvidenceCollector> collectors)
+    private void IndexSpearfishing(Dictionary<uint, RawItemEvidenceCollector> collectors, CancellationToken token)
     {
-        var notebookSheet = this.dataManager.GetExcelSheet<SpearfishingNotebook>();
-        var spearItemSheet = this.dataManager.GetExcelSheet<SpearfishingItem>();
-        var gatherItemSheet = this.dataManager.GetExcelSheet<GatheringItem>();
-        if (notebookSheet is null || spearItemSheet is null)
-        {
-            return;
-        }
+        token.ThrowIfCancellationRequested();
+        var notebookSheet = this.excel.GetSheet<SpearfishingNotebook>();
+        var spearItemSheet = this.excel.GetSheet<SpearfishingItem>();
+        var gatherItemSheet = this.excel.GetSheet<GatheringItem>();
 
         foreach (var note in notebookSheet)
         {
+            token.ThrowIfCancellationRequested();
             if (note.RowId == 0 || note.TerritoryType.RowId == 0)
             {
                 continue;
@@ -222,54 +219,50 @@ public sealed partial class ItemKnowledgeService
         }
     }
 
-    private void IndexRodFishing(Dictionary<uint, RawItemEvidenceCollector> collectors)
+    private void IndexRodFishing(Dictionary<uint, RawItemEvidenceCollector> collectors, CancellationToken token)
     {
-        var fishParamSheet = this.dataManager.GetExcelSheet<FishParameter>();
-        var fishingSpotSheet = this.dataManager.GetExcelSheet<FishingSpot>();
-        if (fishParamSheet is null)
-        {
-            return;
-        }
+        token.ThrowIfCancellationRequested();
+        var fishParamSheet = this.excel.GetSheet<FishParameter>();
+        var fishingSpotSheet = this.excel.GetSheet<FishingSpot>();
 
-        var timedFishOverrides = this.LoadUserTimedFishOverrides();
+        var timedFishOverrides = KnowledgeCsv.ReadTimedFish(this.configDirectory, token);
         var spotsByItem = new Dictionary<uint, List<(string PlaceName, bool IsRareOrOcean)>>();
 
-        if (fishingSpotSheet is not null)
+        foreach (var spot in fishingSpotSheet)
         {
-            foreach (var spot in fishingSpotSheet)
+            token.ThrowIfCancellationRequested();
+            if (spot.RowId == 0 || spot.TerritoryType.RowId == 0)
             {
-                if (spot.RowId == 0 || spot.TerritoryType.RowId == 0)
+                continue;
+            }
+
+            var placeName = spot.PlaceName.ValueNullable?.Name.ToString().Trim();
+            if (string.IsNullOrEmpty(placeName))
+            {
+                placeName = spot.TerritoryType.ValueNullable?.PlaceName.ValueNullable?.Name.ToString().Trim() ?? "未知钓场";
+            }
+
+            var isRareOrOcean = spot.Rare || spot.FishingSpotCategory == 2;
+            foreach (var itemRef in spot.Item)
+            {
+                if (itemRef.RowId == 0 || itemRef.RowId > MaxValidGameItemId)
                 {
                     continue;
                 }
 
-                var placeName = spot.PlaceName.ValueNullable?.Name.ToString().Trim();
-                if (string.IsNullOrEmpty(placeName))
+                if (!spotsByItem.TryGetValue(itemRef.RowId, out var list))
                 {
-                    placeName = spot.TerritoryType.ValueNullable?.PlaceName.ValueNullable?.Name.ToString().Trim() ?? "未知钓场";
+                    list = [];
+                    spotsByItem[itemRef.RowId] = list;
                 }
 
-                var isRareOrOcean = spot.Rare || spot.FishingSpotCategory == 2;
-                foreach (var itemRef in spot.Item)
-                {
-                    if (itemRef.RowId == 0 || itemRef.RowId > MaxValidGameItemId)
-                    {
-                        continue;
-                    }
-
-                    if (!spotsByItem.TryGetValue(itemRef.RowId, out var list))
-                    {
-                        list = [];
-                        spotsByItem[itemRef.RowId] = list;
-                    }
-
-                    list.Add((placeName, isRareOrOcean));
-                }
+                list.Add((placeName, isRareOrOcean));
             }
         }
 
         foreach (var fp in fishParamSheet)
         {
+            token.ThrowIfCancellationRequested();
             var itemId = fp.Item.RowId;
             if (itemId == 0 || itemId > MaxValidGameItemId)
             {
@@ -320,43 +313,6 @@ public sealed partial class ItemKnowledgeService
         }
     }
 
-    private Dictionary<uint, string> LoadUserTimedFishOverrides()
-    {
-        var result = new Dictionary<uint, string>();
-        var path = Path.Combine(this.configDirectory, "timed-fish.csv");
-        if (!File.Exists(path))
-        {
-            return result;
-        }
-
-        try
-        {
-            foreach (var line in File.ReadLines(path))
-            {
-                var trimmed = line.Trim();
-                if (trimmed.Length == 0 || trimmed.StartsWith('#'))
-                {
-                    continue;
-                }
-
-                var parts = trimmed.Split(',', 2);
-                if (uint.TryParse(parts[0].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var itemId) && itemId > 0)
-                {
-                    var reason = parts.Length > 1 && !string.IsNullOrWhiteSpace(parts[1])
-                        ? parts[1].Trim()
-                        : "限定时间或天气";
-                    result[itemId] = reason;
-                }
-            }
-        }
-        catch (Exception ex)
-        {
-            this.log.Warning(ex, $"[StockMate] 读取自定义限时鱼规则失败：{path}");
-        }
-
-        return result;
-    }
-
     private static RawItemEvidenceCollector GetCollector(Dictionary<uint, RawItemEvidenceCollector> map, uint itemId)
     {
         if (!map.TryGetValue(itemId, out var collector))
@@ -368,129 +324,30 @@ public sealed partial class ItemKnowledgeService
         return collector;
     }
 
-    private static void FinalizeEvidences(
+    private static int[] FinalizeEvidences(
         KnowledgeIndexState target,
-        Dictionary<uint, RawItemEvidenceCollector> collectors)
+        Dictionary<uint, RawItemEvidenceCollector> collectors,
+        CancellationToken token)
     {
+        var counts = new int[Enum.GetValues<AcquisitionSourceType>().Length];
+        target.Sources.EnsureCapacity(collectors.Count);
         foreach (var (itemId, collector) in collectors)
         {
-            var built = collector.BuildEvidences();
-            if (built.Count > 0)
+            token.ThrowIfCancellationRequested();
+            var evidence = collector.BuildEvidences();
+            if (evidence.Count == 0)
             {
-                target.EvidencesByItem[itemId] = built;
-            }
-        }
-    }
-
-    private sealed class RawItemEvidenceCollector
-    {
-        private readonly List<(string Label, bool HasGate, uint Price)> gilShops = [];
-        private readonly List<(string Label, bool HasGate)> specialCurrencies = [];
-        private readonly List<(string Label, EvidenceOrigin Origin)> anytimeGatherings = [];
-        private readonly List<(string Label, EvidenceOrigin Origin)> timedGatherings = [];
-        private readonly List<(string Label, EvidenceOrigin Origin)> monsterDrops = [];
-        private readonly List<(string Label, EvidenceOrigin Origin)> submarineAirships = [];
-        private readonly List<(string Label, EvidenceOrigin Origin)> retainerVentures = [];
-        private readonly List<(string Label, EvidenceOrigin Origin)> dungeonDrops = [];
-        private readonly List<(string Label, EvidenceOrigin Origin)> desynthReductions = [];
-        private readonly List<(string Label, EvidenceOrigin Origin)> gardenings = [];
-
-        public bool HasMonsterDrop => this.monsterDrops.Count > 0;
-
-        public void AddGilShop(string label, bool hasGate, uint price) =>
-            AddUnique(this.gilShops, (label, hasGate, price));
-
-        public void AddSpecialCurrency(string label, bool hasGate) => AddUnique(this.specialCurrencies, (label, hasGate));
-
-        public void AddAnyTimeGathering(string label, EvidenceOrigin origin = EvidenceOrigin.GameTable) =>
-            AddUnique(this.anytimeGatherings, (label, origin));
-
-        public void AddTimedGathering(string label, EvidenceOrigin origin = EvidenceOrigin.GameTable) =>
-            AddUnique(this.timedGatherings, (label, origin));
-
-        public void AddMonsterDrop(string label, EvidenceOrigin origin) => AddUnique(this.monsterDrops, (label, origin));
-
-        public void AddSubmarineAirship(string label, EvidenceOrigin origin) => AddUnique(this.submarineAirships, (label, origin));
-
-        public void AddRetainerVenture(string label, EvidenceOrigin origin) => AddUnique(this.retainerVentures, (label, origin));
-
-        public void AddDungeonDrop(string label, EvidenceOrigin origin) => AddUnique(this.dungeonDrops, (label, origin));
-
-        public void AddDesynthOrReduction(string label, EvidenceOrigin origin) => AddUnique(this.desynthReductions, (label, origin));
-
-        public void AddGardening(string label, EvidenceOrigin origin) => AddUnique(this.gardenings, (label, origin));
-
-        public List<AcquisitionEvidence> BuildEvidences()
-        {
-            var list = new List<AcquisitionEvidence>();
-
-            foreach (var group in this.gilShops.GroupBy(static shop => shop.Price).OrderBy(static group => group.Key))
-            {
-                AppendGroupedWithGate(list, AcquisitionSourceType.NpcGilPurchase,
-                    group.Select(static shop => (shop.Label, shop.HasGate)).ToList(),
-                    group.Key > 0 ? group.Key : null);
-            }
-            AppendGroupedByOrigin(list, AcquisitionSourceType.AnyTimeGathering, this.anytimeGatherings);
-            AppendGroupedByOrigin(list, AcquisitionSourceType.TimedGathering, this.timedGatherings);
-            AppendGroupedWithGate(list, AcquisitionSourceType.SpecialCurrencyExchange, this.specialCurrencies);
-            AppendGroupedByOrigin(list, AcquisitionSourceType.MonsterDrop, this.monsterDrops);
-            AppendGroupedByOrigin(list, AcquisitionSourceType.SubmarineAirship, this.submarineAirships);
-            AppendGroupedByOrigin(list, AcquisitionSourceType.RetainerVenture, this.retainerVentures);
-            AppendGroupedByOrigin(list, AcquisitionSourceType.DungeonDrop, this.dungeonDrops);
-            AppendGroupedByOrigin(list, AcquisitionSourceType.DesynthOrReduction, this.desynthReductions);
-            AppendGroupedByOrigin(list, AcquisitionSourceType.Gardening, this.gardenings);
-
-            return list;
-        }
-
-        private static void AppendGroupedWithGate(
-            List<AcquisitionEvidence> output,
-            AcquisitionSourceType type,
-            List<(string Label, bool HasGate)> entries,
-            uint? unitPrice = null)
-        {
-            if (entries.Count == 0)
-            {
-                return;
+                continue;
             }
 
-            // 优先展示无前置门槛的商店，避免被带任务门槛的同价商店挤出前几条。
-            var ordered = entries.OrderBy(static e => e.HasGate).ToList();
-            var allGated = ordered.All(static e => e.HasGate);
-            var preview = ordered.Take(3).Select(static e => e.Label).ToList();
-            var detail = ordered.Count > 3
-                ? $"{string.Join("；", preview)} 等（共 {ordered.Count} 处）"
-                : string.Join("；", preview);
-            var gateNote = allGated ? "需要完成任务、达成成就或达到指定军衔" : null;
-            output.Add(new AcquisitionEvidence(type, EvidenceOrigin.GameTable, detail, gateNote, unitPrice));
-        }
-
-        private static void AppendGroupedByOrigin(
-            List<AcquisitionEvidence> output,
-            AcquisitionSourceType type,
-            List<(string Label, EvidenceOrigin Origin)> entries)
-        {
-            if (entries.Count == 0)
+            var sources = new ItemSources(evidence);
+            target.Sources.Add(itemId, sources);
+            foreach (var type in sources.DistinctSources)
             {
-                return;
-            }
-
-            foreach (var group in entries.GroupBy(static e => e.Origin))
-            {
-                var labels = group.Select(static e => e.Label).Distinct(StringComparer.Ordinal).ToList();
-                var detail = labels.Count > 3
-                    ? $"{string.Join("；", labels.Take(3))} 等（共 {labels.Count} 处）"
-                    : string.Join("；", labels);
-                output.Add(new AcquisitionEvidence(type, group.Key, detail));
+                counts[(int)type]++;
             }
         }
 
-        private static void AddUnique<T>(List<T> list, T value)
-        {
-            if (!list.Contains(value))
-            {
-                list.Add(value);
-            }
-        }
+        return counts;
     }
 }

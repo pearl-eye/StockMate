@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.Linq;
+using System.Threading;
 using Lumina.Excel;
 using Lumina.Excel.Sheets;
 using StockMate.Rules;
@@ -50,7 +50,7 @@ public sealed partial class ItemKnowledgeService
             var map = new Dictionary<uint, string>(128);
             try
             {
-                var sheet = this.dataManager.GetExcelSheet<ItemUICategory>();
+                var sheet = this.excel.GetSheet<ItemUICategory>();
                 if (sheet is not null)
                 {
                     foreach (var row in sheet)
@@ -79,6 +79,8 @@ public sealed partial class ItemKnowledgeService
             catch (Exception ex)
             {
                 this.log.Warning(ex, "[StockMate] 读取 ItemUICategory 分类表失败。");
+                list.Clear();
+                map.Clear();
             }
 
             list.Sort(static (a, b) =>
@@ -99,17 +101,31 @@ public sealed partial class ItemKnowledgeService
         }
     }
 
-    public IReadOnlyList<WhitelistPresetDefinition> GetWhitelistPresets()
+    private sealed record CatalogSnapshot(
+        CatalogSearchIndex Index,
+        IReadOnlyDictionary<uint, CatalogItemEntry> ById,
+        IReadOnlyList<WhitelistPresetDefinition> Presets);
+
+    public bool HasCatalogFailed => this.HasFailed || this.catalog.Status == IndexBuildStatus.Failed;
+
+    public bool EnsureCatalogReady() => this.RequestCatalog() is not null;
+
+    private CatalogSnapshot? RequestCatalog()
     {
-        this.EnsureCatalogAndPresetsBuilt();
-        return this.whitelistPresets;
+        var snapshot = this.catalog.Value;
+        if (snapshot is null && this.IsReady && this.catalog.Status == IndexBuildStatus.NotStarted)
+        {
+            _ = this.catalog.Start();
+        }
+
+        return snapshot;
     }
 
-    public CatalogItemEntry? GetCatalogItem(uint itemId)
-    {
-        this.EnsureCatalogAndPresetsBuilt();
-        return this.catalogById.TryGetValue(itemId, out var entry) ? entry : null;
-    }
+    public IReadOnlyList<WhitelistPresetDefinition> GetWhitelistPresets() =>
+        this.RequestCatalog()?.Presets ?? [];
+
+    public CatalogItemEntry? GetCatalogItem(uint itemId) =>
+        this.RequestCatalog()?.ById.GetValueOrDefault(itemId);
 
     public uint GetItemUiCategoryId(uint itemId)
     {
@@ -118,13 +134,12 @@ public sealed partial class ItemKnowledgeService
             return 0u;
         }
 
-        if (this.catalogBuilt && this.catalogById.TryGetValue(itemId, out var cached))
+        if (this.catalog.Value is { } snapshot && snapshot.ById.TryGetValue(itemId, out var cached))
         {
             return cached.UiCategoryId;
         }
 
-        this.itemSheet ??= this.dataManager.GetExcelSheet<Item>();
-        return this.itemSheet is not null && this.itemSheet.TryGetRow(itemId, out var row)
+        return this.ItemSheet.TryGetRow(itemId, out var row)
             ? row.ItemUICategory.RowId
             : 0u;
     }
@@ -136,8 +151,7 @@ public sealed partial class ItemKnowledgeService
             return ItemSpecialSubtype.None;
         }
 
-        this.itemSheet ??= this.dataManager.GetExcelSheet<Item>();
-        if (this.itemSheet is null || !this.itemSheet.TryGetRow(itemId, out var row))
+        if (!this.ItemSheet.TryGetRow(itemId, out var row))
         {
             return ItemSpecialSubtype.None;
         }
@@ -153,8 +167,8 @@ public sealed partial class ItemKnowledgeService
         var actionRowId = row.ItemAction.RowId;
         if (actionRowId != 0)
         {
-            this.itemActionSheet ??= this.dataManager.GetExcelSheet<ItemAction>();
-            if (this.itemActionSheet is not null && this.itemActionSheet.TryGetRow(actionRowId, out var actionRow))
+            this.itemActionSheet ??= this.excel.GetSheet<ItemAction>();
+            if (this.itemActionSheet.TryGetRow(actionRowId, out var actionRow))
             {
                 actionType = (ushort)actionRow.Action.RowId;
                 if (actionRow.Data.Count > 1)
@@ -172,74 +186,33 @@ public sealed partial class ItemKnowledgeService
             actionData1);
     }
 
-    public int GetCatalogItemCount()
-    {
-        this.EnsureCatalogAndPresetsBuilt();
-        return this.catalogItems.Count;
-    }
+    public int GetCatalogItemCount() => this.RequestCatalog()?.ById.Count ?? 0;
 
     /// <summary>
-    /// 在本地全量游戏物品目录中按名称或 ID 模糊检索（支持搜索玩家尚未持有的物品）。
+    /// 按名称或 ID 模糊检索全部游戏物品。界面调用前通过 EnsureCatalogReady 检查加载状态。
     /// </summary>
     public List<CatalogItemEntry> SearchCatalogItems(
         string query,
         CatalogSearchCategory category,
-        int maxResults = 250)
-    {
-        this.EnsureCatalogAndPresetsBuilt();
-
-        var term = (query ?? string.Empty).Trim();
-        var hasTerm = term.Length > 0;
-        var parsedId = uint.TryParse(term, NumberStyles.None, CultureInfo.InvariantCulture, out var idVal)
-            ? idVal
-            : 0u;
-
-        var matched = new List<(CatalogItemEntry Item, int Score)>();
-        foreach (var item in this.catalogItems)
-        {
-            if (!MatchesCatalogCategory(item, category))
-            {
-                continue;
-            }
-
-            if (hasTerm)
-            {
-                var score = ScoreCatalogMatch(item, term, parsedId);
-                if (score < 0)
-                {
-                    continue;
-                }
-
-                matched.Add((item, score));
-            }
-            else
-            {
-                // 空搜索时按版本装等由新到旧展示热门/当前版本条目，方便直接浏览。
-                matched.Add((item, 0));
-            }
-        }
-
-        return matched
-            .OrderByDescending(static m => m.Score)
-            .ThenByDescending(static m => m.Item.ItemLevel)
-            .ThenByDescending(static m => m.Item.IsMaterialInScope)
-            .ThenBy(static m => m.Item.Name.Length)
-            .ThenBy(static m => m.Item.Name, StringComparer.CurrentCulture)
-            .Take(Math.Max(1, maxResults))
-            .Select(static m => m.Item)
-            .ToList();
-    }
+        int maxResults = 250) =>
+        this.RequestCatalog()?.Index.Search(query, category, maxResults) ?? [];
 
     public List<ExpandedRecipeMaterial> ExpandRecipeMaterials(
         IReadOnlyList<WhitelistPresetItem> targets,
         bool includeSubRecipeMaterials = true,
         bool leafMaterialsOnly = false)
     {
-        this.EnsureCatalogAndPresetsBuilt();
+        if (this.RequestCatalog() is not { } snapshot)
+        {
+            return [];
+        }
+
         return WhitelistPresetExpander.Expand(
             targets,
             this.GetCraftingRecipes,
-            this.ResolveCatalogExpandInfo,
+            id => snapshot.ById.TryGetValue(id, out var item)
+                ? (item.Name, item.IconId, item.IsCrystal)
+                : (this.GetItemDisplayName(id), 0u, this.IsCrystalItem(id)),
             includeSubRecipeMaterials,
             leafMaterialsOnly);
     }
@@ -249,8 +222,7 @@ public sealed partial class ItemKnowledgeService
         bool includeSubRecipeMaterials = true,
         bool leafMaterialsOnly = false)
     {
-        this.EnsureCatalogAndPresetsBuilt();
-        if (!this.catalogById.TryGetValue(itemId, out var entry) || !entry.IsCraftable)
+        if (this.GetCatalogItem(itemId) is not { IsCraftable: true } entry)
         {
             return [];
         }
@@ -259,189 +231,93 @@ public sealed partial class ItemKnowledgeService
         return this.ExpandRecipeMaterials([target], includeSubRecipeMaterials, leafMaterialsOnly);
     }
 
-    private (string Name, uint IconId, bool IsCrystal) ResolveCatalogExpandInfo(uint itemId)
+    private CatalogSnapshot BuildCatalog(CancellationToken token)
     {
-        if (this.catalogById.TryGetValue(itemId, out var entry))
+        token.ThrowIfCancellationRequested();
+        var state = this.index.Value!;
+        var startedAt = Environment.TickCount64;
+        var sheet = this.ItemSheet;
+        var items = new List<CatalogItemEntry>(sheet.Count);
+        var byId = new Dictionary<uint, CatalogItemEntry>(sheet.Count);
+        var itemFoodSheet = this.excel.GetSheet<ItemFood>();
+        var uiCategoryNameCache = new Dictionary<uint, string>();
+
+        foreach (var row in sheet)
         {
-            return (entry.Name, entry.IconId, entry.IsCrystal);
-        }
-
-        return (this.GetItemDisplayName(itemId), 0u, this.IsCrystalItem(itemId));
-    }
-
-    private static bool MatchesCatalogCategory(CatalogItemEntry item, CatalogSearchCategory category) => category switch
-    {
-        CatalogSearchCategory.CraftingMaterials => item.IsMaterialInScope,
-        CatalogSearchCategory.Meals => item.IsMeal,
-        CatalogSearchCategory.Medicines => item.IsMedicine,
-        CatalogSearchCategory.CraftableGear => item.IsGear && item.IsCraftable,
-        CatalogSearchCategory.CraftableOutputs => item.IsCraftable,
-        _ => true,
-    };
-
-    private static int ScoreCatalogMatch(CatalogItemEntry item, string term, uint parsedId)
-    {
-        if (parsedId > 0 && item.ItemId == parsedId)
-        {
-            return 1000;
-        }
-
-        if (string.Equals(item.Name, term, StringComparison.OrdinalIgnoreCase))
-        {
-            return 900;
-        }
-
-        if (item.Name.StartsWith(term, StringComparison.OrdinalIgnoreCase))
-        {
-            return 700;
-        }
-
-        if (item.Name.Contains(term, StringComparison.OrdinalIgnoreCase))
-        {
-            return 500;
-        }
-
-        // 支持空格分词组合搜索（例如“宫廷 爱人”“4级 宝药”）。
-        if (term.Contains(' ', StringComparison.Ordinal))
-        {
-            var tokens = term.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            if (tokens.Length >= 2 && tokens.All(t => item.Name.Contains(t, StringComparison.OrdinalIgnoreCase)))
+            token.ThrowIfCancellationRequested();
+            var itemId = row.RowId;
+            if (itemId == 0 || itemId > MaxValidGameItemId)
             {
-                return 450;
-            }
-        }
-
-        if (parsedId > 0 && item.ItemId.ToString(CultureInfo.InvariantCulture).StartsWith(term, StringComparison.Ordinal))
-        {
-            return 300;
-        }
-
-        return -1;
-    }
-
-    private void WaitForIndexReady()
-    {
-        if (this.currentState.IsReady)
-        {
-            return;
-        }
-
-        try
-        {
-            this.indexBuildTask.GetAwaiter().GetResult();
-        }
-        catch (Exception ex)
-        {
-            this.log.Warning(ex, "[StockMate] 等待后台知识索引完成时发生异常。");
-        }
-    }
-
-    private void EnsureCatalogAndPresetsBuilt()
-    {
-        if (this.catalogBuilt)
-        {
-            return;
-        }
-
-        this.WaitForIndexReady();
-
-        lock (this.catalogBuildLock)
-        {
-            if (this.catalogBuilt)
-            {
-                return;
+                continue;
             }
 
-            var state = this.currentState;
-            var startedAt = Environment.TickCount64;
-            var items = new List<CatalogItemEntry>(36000);
-            var byId = new Dictionary<uint, CatalogItemEntry>(36000);
-
-            try
+            var name = this.GetRawItemName(row);
+            if (string.IsNullOrEmpty(name))
             {
-                var sheet = this.GetItemSheet();
-                var itemFoodSheet = this.dataManager.GetExcelSheet<ItemFood>();
-                var uiCategoryNameCache = new Dictionary<uint, string>();
-
-                if (sheet is not null)
-                {
-                    foreach (var row in sheet)
-                    {
-                        var itemId = row.RowId;
-                        if (itemId == 0 || itemId > MaxValidGameItemId)
-                        {
-                            continue;
-                        }
-
-                        var name = row.Name.ToString().Trim();
-                        if (string.IsNullOrEmpty(name))
-                        {
-                            continue;
-                        }
-
-                        var uiCatId = row.ItemUICategory.RowId;
-                        if (!uiCategoryNameCache.TryGetValue(uiCatId, out var uiCatName))
-                        {
-                            uiCatName = row.ItemUICategory.ValueNullable?.Name.ToString().Trim() ?? string.Empty;
-                            uiCategoryNameCache[uiCatId] = uiCatName;
-                        }
-
-                        var (isCrystal, isGear, _, isMeal, isMedicine, isMaterial) =
-                            ClassifyItemScope(row, state.RecipeIngredientIds.Contains(itemId), out _);
-                        var isCraftable = state.RecipesByResultItem.ContainsKey(itemId);
-
-                        var itemLevel = row.LevelItem.RowId;
-                        var gearRole = CraftedGearRole.None;
-                        if (isGear && isCraftable && itemLevel >= 50u)
-                        {
-                            gearRole = ClassifyCraftedGearRole(row);
-                        }
-
-                        var isBurstTincture = false;
-                        var isDoHlDraught = false;
-                        if (isMedicine && isCraftable && row.ItemAction.RowId != 0)
-                        {
-                            ClassifyCraftedMedicine(row, itemFoodSheet, out isBurstTincture, out isDoHlDraught);
-                        }
-
-                        var entry = new CatalogItemEntry(
-                            itemId,
-                            name,
-                            row.Icon,
-                            itemLevel,
-                            row.LevelEquip,
-                            row.Rarity,
-                            uiCatId,
-                            uiCatName,
-                            isCraftable,
-                            isMaterial,
-                            isMeal,
-                            isMedicine,
-                            isGear,
-                            isCrystal,
-                            isBurstTincture,
-                            isDoHlDraught,
-                            gearRole);
-
-                        items.Add(entry);
-                        byId[itemId] = entry;
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                this.log.Error(ex, "[StockMate] 构建全物品检索目录与版本预设失败。");
+                continue;
             }
 
-            this.catalogItems = items;
-            this.catalogById = byId;
-            this.whitelistPresets = WhitelistPresetCatalogBuilder.Build(items);
-            this.catalogBuilt = true;
+            var uiCatId = row.ItemUICategory.RowId;
+            if (!uiCategoryNameCache.TryGetValue(uiCatId, out var uiCatName))
+            {
+                uiCatName = row.ItemUICategory.ValueNullable?.Name.ToString().Trim() ?? string.Empty;
+                uiCategoryNameCache[uiCatId] = uiCatName;
+            }
 
-            var elapsed = Environment.TickCount64 - startedAt;
-            this.log.Information(
-                $"[StockMate] 全物品目录与版本预设构建完成（{elapsed} ms）：可检索物品 {items.Count} 种，动态识别预设 {this.whitelistPresets.Count} 个。");
+            var (isCrystal, isGear, _, isMeal, isMedicine, isMaterial) =
+                ClassifyItemScope(row, state.RecipeIngredientIds.Contains(itemId), out _);
+            var isCraftable = state.RecipesByResultItem.ContainsKey(itemId);
+
+            var itemLevel = row.LevelItem.RowId;
+            var gearRole = CraftedGearRole.None;
+            if (isGear && isCraftable && itemLevel >= 50u)
+            {
+                gearRole = ClassifyCraftedGearRole(row);
+            }
+
+            var isBurstTincture = false;
+            var isDoHlDraught = false;
+            if (isMedicine && isCraftable && row.ItemAction.RowId != 0)
+            {
+                ClassifyCraftedMedicine(row, itemFoodSheet, out isBurstTincture, out isDoHlDraught);
+            }
+
+            var entry = new CatalogItemEntry(
+                itemId,
+                name,
+                row.Icon,
+                itemLevel,
+                row.LevelEquip,
+                row.Rarity,
+                uiCatId,
+                uiCatName,
+                isCraftable,
+                isMaterial,
+                isMeal,
+                isMedicine,
+                isGear,
+                isCrystal,
+                isBurstTincture,
+                isDoHlDraught,
+                gearRole)
+            {
+                IsAlwaysCollectable = row.AlwaysCollectable,
+            };
+
+            items.Add(entry);
+            byId.Add(itemId, entry);
         }
+
+        token.ThrowIfCancellationRequested();
+        var presets = WhitelistPresetCatalogBuilder.Build(items);
+        token.ThrowIfCancellationRequested();
+        var search = new CatalogSearchIndex(items);
+        token.ThrowIfCancellationRequested();
+
+        var elapsed = Environment.TickCount64 - startedAt;
+        this.log.Information(
+            $"[StockMate] 全物品目录与版本预设构建完成（{elapsed} ms）：可检索物品 {items.Count} 种，动态识别预设 {presets.Count} 个。");
+        return new CatalogSnapshot(search, byId, presets);
     }
 
     private static CraftedGearRole ClassifyCraftedGearRole(Item row)

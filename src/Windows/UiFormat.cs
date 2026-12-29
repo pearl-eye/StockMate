@@ -31,6 +31,35 @@ internal static class UiFormat
 
     public static string FormatQualityTag(bool isHq) => isHq ? "[HQ]" : "[NQ]";
 
+    public static void DrawKnowledgeStatus(ItemKnowledgeService knowledge)
+    {
+        var failed = knowledge.HasFailed;
+        DrawColoredText(failed ? ColorWarning : ColorMuted, failed
+            ? "材料和配方加载失败，请重新加载插件。"
+            : "正在加载材料和配方…");
+    }
+
+    /// <summary>只绘制表格可见范围内的等高行。</summary>
+    public static IEnumerable<T> VisibleRows<T>(IReadOnlyList<T> rows)
+    {
+        var clipper = ImGui.ImGuiListClipper();
+        try
+        {
+            clipper.Begin(rows.Count);
+            while (clipper.Step())
+            {
+                for (var i = clipper.DisplayStart; i < clipper.DisplayEnd; i++)
+                {
+                    yield return rows[i];
+                }
+            }
+        }
+        finally
+        {
+            clipper.Destroy();
+        }
+    }
+
     public static string GetVerdictFilterLabel(VerdictFilter filter) => filter switch
     {
         VerdictFilter.LowDifficulty => "可精简",
