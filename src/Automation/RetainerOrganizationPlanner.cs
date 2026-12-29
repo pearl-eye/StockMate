@@ -209,7 +209,8 @@ public static class RetainerOrganizationPlanner
         IReadOnlyList<OrganizationStorageTarget> storageTargets,
         Func<uint, OrganizationItemFact> resolveFact,
         IReadOnlySet<string>? selectedEntryKeysFilter = null,
-        Func<RetainerOrganizationRule, string>? resolveRuleTitle = null)
+        Func<RetainerOrganizationRule, string>? resolveRuleTitle = null,
+        OrganizationPlanningContext? context = null)
     {
         if (snapshot is null || storageTargets.Count == 0)
         {
@@ -218,361 +219,177 @@ public static class RetainerOrganizationPlanner
 
         string FormatTitle(RetainerOrganizationRule rule) => resolveRuleTitle?.Invoke(rule) ?? rule.GetEffectiveTitle();
 
-        var targetByKey = storageTargets.ToDictionary(static t => t.StorageKey, StringComparer.Ordinal);
-        var availableStorageKeys = storageTargets
-            .Where(static t => t.IsAvailable)
+        var storage = storageTargets.ToDictionary(
+            static target => target.StorageKey,
+            static target => new StorageSimState(target),
+            StringComparer.Ordinal);
+        var available = storageTargets.Where(static t => t.CanExecute)
             .Select(static t => t.StorageKey)
             .ToHashSet(StringComparer.Ordinal);
-
-        // 建立每个仓库节点（雇员 / 陆行鸟鞍囊 / 高级陆行鸟鞍囊）的模拟容量状态
-        var simByStorage = new Dictionary<string, StorageSimState>(StringComparer.Ordinal);
-        foreach (var target in storageTargets)
+        foreach (var (key, equipment) in snapshot.RetainerEquippedByKey)
         {
-            var assignedRule = rules.FirstOrDefault(rule => rule.AssignedRetainerKeys.Contains(target.StorageKey, StringComparer.Ordinal));
-            simByStorage[target.StorageKey] = new StorageSimState
+            if (storage.TryGetValue(key, out var retainer))
             {
-                Target = target,
-                AssignedRule = assignedRule,
-            };
+                retainer.ItemIds.UnionWith(equipment.ItemIds);
+            }
         }
 
-        var factCache = new Dictionary<uint, OrganizationItemFact>();
-        OrganizationItemFact GetFact(uint itemId)
+        var allowNonMaterials = rules.Any(r =>
+            r.Enabled && r.MatchesNonMaterials && r.AssignedRetainerKeys.Any(available.Contains));
+        var facts = new Dictionary<uint, OrganizationItemFact>();
+        var sources = new Dictionary<(string? Key, uint ItemId, bool IsHq), SourceGroup>();
+        var player = new PlayerState(context ?? new OrganizationPlanningContext(true, true), snapshot.ArmoryAndEquippedItemIds);
+
+        foreach (var page in snapshot.Containers)
         {
-            if (!factCache.TryGetValue(itemId, out var fact))
-            {
-                fact = resolveFact(itemId);
-                factCache[itemId] = fact;
-            }
-
-            return fact;
-        }
-
-        var hasActiveAllItemsRule = rules.Any(r =>
-            r.Enabled
-            && r.AssignedRetainerKeys.Any(availableStorageKeys.Contains)
-            && r.MatchesNonMaterials);
-
-        // 第 1 步：统计每个仓库当前的真实占格，并按 (来源, ItemId, IsHq) 聚合待评估物品
-        var bagMaterials = new Dictionary<(uint ItemId, bool IsHq), MutableSourceGroup>();
-        var storageMaterials = new Dictionary<(string StorageKey, uint ItemId, bool IsHq), MutableSourceGroup>();
-
-        foreach (var container in snapshot.Containers)
-        {
-            if (container.Scope == InventoryScope.PlayerBag)
-            {
-                foreach (var stack in container.Items)
-                {
-                    if (stack.ItemId == 0 || stack.Quantity <= 0 || stack.IsCollectable)
-                    {
-                        continue;
-                    }
-
-                    var fact = GetFact(stack.ItemId);
-                    if (!fact.CanOrganizeInAllItems || (!container.HasCollectableMetadata && fact.CanBeCollectable) || (!hasActiveAllItemsRule && !fact.IsMaterialInScope))
-                    {
-                        continue;
-                    }
-
-                    var key = (stack.ItemId, stack.IsHq);
-                    if (!bagMaterials.TryGetValue(key, out var grp))
-                    {
-                        grp = new MutableSourceGroup(
-                            InventoryScope.PlayerBag,
-                            null,
-                            "玩家背包",
-                            stack.ItemId,
-                            stack.IsHq,
-                            fact);
-                        bagMaterials[key] = grp;
-                    }
-
-                    grp.AddStack(stack.Quantity);
-                }
-
-                continue;
-            }
-
-            if (!TryResolveContainerStorageKey(container, out var storageKey)
-                || !simByStorage.TryGetValue(storageKey, out var sim))
+            StorageSimState? source = null;
+            if (page.Scope != InventoryScope.PlayerBag
+                && (!TryResolveContainerStorageKey(page, out var key) || !storage.TryGetValue(key, out source)))
             {
                 continue;
             }
 
-            foreach (var stack in container.Items)
+            var selected = OrganizationSourceScopesHelper.IncludesScope(sourceScopes, page.Scope)
+                && (source is null || source.Target.CanExecute);
+            foreach (var stack in page.Items)
             {
                 if (stack.ItemId == 0 || stack.Quantity <= 0)
                 {
                     continue;
                 }
 
-                sim.CurrentUsedSlots++;
-                if (stack.IsCollectable)
+                // 未勾选的自留物和收藏品仍占用格子，并参与珍稀冲突检查。
+                if (source is null)
                 {
-                    // 收藏品不可与普通物品堆叠，也不参与迁出
+                    player.AddStack(stack.ItemId);
+                }
+                else
+                {
+                    source.CurrentUsedSlots++;
+                    source.ItemIds.Add(stack.ItemId);
+                }
+
+                if (stack.IsCollectable || source is null && !selected)
+                {
                     continue;
                 }
 
-                var fact = GetFact(stack.ItemId);
-                if (!fact.CanOrganizeInAllItems || (!container.HasCollectableMetadata && fact.CanBeCollectable) || (!hasActiveAllItemsRule && !fact.IsMaterialInScope))
+                if (!facts.TryGetValue(stack.ItemId, out var fact))
                 {
-                    // 不可移动、旧版未确认收藏品标记或不在当前规则作用域内的物品留在原仓库，不参与迁出。
-                    sim.AddStayingStack(stack.ItemId, stack.IsHq, stack.Quantity);
+                    facts[stack.ItemId] = fact = resolveFact(stack.ItemId);
+                }
+
+                if (!fact.CanOrganizeInAllItems || (!page.HasCollectableMetadata && fact.CanBeCollectable)
+                    || (!allowNonMaterials && !fact.IsMaterialInScope))
+                {
                     continue;
                 }
 
-                var key = (storageKey, stack.ItemId, stack.IsHq);
-                if (!storageMaterials.TryGetValue(key, out var grp))
+                // 同物品总是命中同一规则。目标池内的同款物品已归位，其剩余容量可供所有来源共用。
+                source?.AddStackSpace(stack, fact.StackSize);
+                if (!selected)
                 {
-                    grp = new MutableSourceGroup(
-                        container.Scope,
-                        storageKey,
-                        sim.Target.Name,
-                        stack.ItemId,
-                        stack.IsHq,
-                        fact);
-                    storageMaterials[key] = grp;
+                    continue;
                 }
 
-                grp.AddStack(stack.Quantity);
+                var groupKey = (source?.Target.StorageKey, stack.ItemId, stack.IsHq);
+                if (!sources.TryGetValue(groupKey, out var group))
+                {
+                    sources[groupKey] = group = new SourceGroup(source, fact, stack.IsHq);
+                }
+
+                group.Slots.Add((page.Page, stack.Slot, stack.Quantity));
             }
         }
 
-        // 第 2 步：判定每组物品是否需要迁出；留在原仓库的物品先写入 StayingStacks
-        var pendingInbound = new List<(MutableSourceGroup Source, RetainerOrganizationRule Rule, string EntryKey)>();
+        var pending = new List<Allocation>();
         var alreadyInPlace = 0;
-        var unmatchedCount = 0;
-
-        foreach (var grp in storageMaterials.Values)
+        var unmatched = 0;
+        foreach (var group in sources.Values)
         {
-            var sim = simByStorage[grp.SourceStorageKey!];
-            var sourceEnabled = OrganizationSourceScopesHelper.IncludesScope(sourceScopes, grp.SourceScope);
-            if (!sourceEnabled || !sim.Target.IsAvailable)
+            var rule = MatchFirstActiveRule(rules, group.Fact, available);
+            if (rule is null)
             {
-                // 未勾选该来源或仓库不可用：现有物品留在原仓库（用于计算叠加和容量）
-                foreach (var q in grp.SlotQuantities)
-                {
-                    sim.AddStayingStack(grp.ItemId, grp.IsHq, q);
-                }
-
+                unmatched++;
                 continue;
             }
 
-            var matchedRule = MatchFirstActiveRule(rules, grp.Fact, availableStorageKeys);
-            if (matchedRule is null)
-            {
-                unmatchedCount++;
-                foreach (var q in grp.SlotQuantities)
-                {
-                    sim.AddStayingStack(grp.ItemId, grp.IsHq, q);
-                }
-
-                continue;
-            }
-
-            // 当前仓库已在命中规则的仓库池内，视为已归位，不在同规则的多个仓库之间重复转移。
-            if (matchedRule.AssignedRetainerKeys.Contains(grp.SourceStorageKey!, StringComparer.Ordinal))
+            if (group.Source is not null && rule.AssignedRetainerKeys.Contains(group.Source.Target.StorageKey, StringComparer.Ordinal))
             {
                 alreadyInPlace++;
-                foreach (var q in grp.SlotQuantities)
-                {
-                    sim.AddStayingStack(grp.ItemId, grp.IsHq, q);
-                }
-
                 continue;
             }
 
-            var entryKey = BuildEntryKey(grp.SourceScope, grp.SourceStorageKey, grp.ItemId, grp.IsHq);
-            if (selectedEntryKeysFilter is not null && !selectedEntryKeysFilter.Contains(entryKey))
+            if (selectedEntryKeysFilter is null || selectedEntryKeysFilter.Contains(group.SelectionKey))
             {
-                // 用户取消勾选该搬家项：留在原仓库
-                foreach (var q in grp.SlotQuantities)
-                {
-                    sim.AddStayingStack(grp.ItemId, grp.IsHq, q);
-                }
-
-                continue;
-            }
-
-            // 确认迁出
-            sim.OutboundSlots += grp.SlotQuantities.Count;
-            pendingInbound.Add((grp, matchedRule, entryKey));
-        }
-
-        if (OrganizationSourceScopesHelper.IncludesScope(sourceScopes, InventoryScope.PlayerBag))
-        {
-            foreach (var grp in bagMaterials.Values)
-            {
-                var matchedRule = MatchFirstActiveRule(rules, grp.Fact, availableStorageKeys);
-                if (matchedRule is null)
-                {
-                    unmatchedCount++;
-                    continue;
-                }
-
-                var entryKey = BuildEntryKey(InventoryScope.PlayerBag, null, grp.ItemId, grp.IsHq);
-                if (selectedEntryKeysFilter is not null && !selectedEntryKeysFilter.Contains(entryKey))
-                {
-                    continue;
-                }
-
-                pendingInbound.Add((grp, matchedRule, entryKey));
+                var candidates = rule.AssignedRetainerKeys.Where(available.Contains).Distinct(StringComparer.Ordinal)
+                    .Select(key => storage[key]).ToList();
+                pending.Add(new Allocation(group, rule, FormatTitle(rule), candidates));
             }
         }
 
-        // 初始化各仓库迁出后的基础占位
-        foreach (var sim in simByStorage.Values)
-        {
-            sim.ProjectedUsedSlots = Math.Max(0, sim.CurrentUsedSlots - sim.OutboundSlots);
-        }
-
-        // 第 3 步：按确定性顺序（优先背包 → 按数量降序 → 按名称）把待入仓物品分配给命中规则的仓库池
-        pendingInbound.Sort((a, b) =>
-        {
-            var cmp = (a.Source.SourceScope == InventoryScope.PlayerBag ? 0 : 1)
-                .CompareTo(b.Source.SourceScope == InventoryScope.PlayerBag ? 0 : 1);
-            if (cmp != 0)
-            {
-                return cmp;
-            }
-
-            cmp = b.Source.TotalQuantity.CompareTo(a.Source.TotalQuantity);
-            if (cmp != 0)
-            {
-                return cmp;
-            }
-
-            return StringComparer.CurrentCulture.Compare(a.Source.Fact.DisplayName, b.Source.Fact.DisplayName);
-        });
-
-        var moves = new List<OrganizationMoveEntry>(pendingInbound.Count);
-        var overflowByRule = new Dictionary<string, int>(StringComparer.Ordinal);
-
-        foreach (var (grp, rule, entryKey) in pendingInbound)
-        {
-            var candidateKeys = rule.AssignedRetainerKeys
-                .Where(availableStorageKeys.Contains)
-                .ToList();
-
-            var assigned = TryAssignToRulePool(candidateKeys, simByStorage, grp, out var chosenKey, out var effect, out var newSlotsUsed);
-            if (assigned && !string.IsNullOrEmpty(chosenKey))
-            {
-                var targetSim = simByStorage[chosenKey];
-                moves.Add(new OrganizationMoveEntry
-                {
-                    EntryKey = entryKey,
-                    ItemId = grp.ItemId,
-                    DisplayName = grp.Fact.DisplayName,
-                    IconId = grp.Fact.IconId,
-                    IsHq = grp.IsHq,
-                    TotalQuantity = grp.TotalQuantity,
-                    SourceSlotCount = grp.SlotQuantities.Count,
-                    StackSize = grp.StackSize,
-                    SourceScope = grp.SourceScope,
-                    SourceRetainerKey = grp.SourceStorageKey,
-                    SourceName = grp.SourceName,
-                    MatchedRuleId = rule.RuleId,
-                    MatchedRuleName = FormatTitle(rule),
-                    TargetScope = targetSim.Target.Scope,
-                    TargetRetainerKey = chosenKey,
-                    TargetRetainerName = targetSim.Target.Name,
-                    RuleCandidateRetainerKeys = candidateKeys,
-                    Effect = effect,
-                    EstimatedNewTargetSlots = newSlotsUsed,
-                });
-            }
-            else
-            {
-                // 规则下全部仓库均已满仓时，若物品位于源仓库，回滚其 OutboundSlots 与 ProjectedUsedSlots 以保留在原处。
-                var neededSlots = StackFragmentationAnalyzer.CalcMinSlots(grp.TotalQuantity, grp.StackSize);
-                if (grp.SourceScope != InventoryScope.PlayerBag
-                    && !string.IsNullOrEmpty(grp.SourceStorageKey)
-                    && simByStorage.TryGetValue(grp.SourceStorageKey, out var srcSim))
-                {
-                    srcSim.OutboundSlots = Math.Max(0, srcSim.OutboundSlots - grp.SlotQuantities.Count);
-                    srcSim.ProjectedUsedSlots += grp.SlotQuantities.Count;
-                }
-
-                overflowByRule.TryGetValue(rule.RuleId, out var prevOver);
-                overflowByRule[rule.RuleId] = prevOver + neededSlots;
-                var primaryScope = InventoryScope.Retainer;
-                if (candidateKeys.Count > 0 && simByStorage.TryGetValue(candidateKeys[0], out var primarySim))
-                {
-                    primarySim.OverflowSlotCount += neededSlots;
-                    primaryScope = primarySim.Target.Scope;
-                }
-
-                moves.Add(new OrganizationMoveEntry
-                {
-                    EntryKey = entryKey,
-                    ItemId = grp.ItemId,
-                    DisplayName = grp.Fact.DisplayName,
-                    IconId = grp.Fact.IconId,
-                    IsHq = grp.IsHq,
-                    TotalQuantity = grp.TotalQuantity,
-                    SourceSlotCount = grp.SlotQuantities.Count,
-                    StackSize = grp.StackSize,
-                    SourceScope = grp.SourceScope,
-                    SourceRetainerKey = grp.SourceStorageKey,
-                    SourceName = grp.SourceName,
-                    MatchedRuleId = rule.RuleId,
-                    MatchedRuleName = FormatTitle(rule),
-                    TargetScope = primaryScope,
-                    TargetRetainerKey = null,
-                    TargetRetainerName = $"{FormatTitle(rule)}（仓库已满）",
-                    RuleCandidateRetainerKeys = candidateKeys,
-                    Effect = OrganizationMoveEffect.TargetPoolFull,
-                    EstimatedNewTargetSlots = neededSlots,
-                });
-            }
-        }
-
-        // 按可执行状态、目标仓库顺序与名称整理搬家预览列表
-        moves.Sort((a, b) =>
-        {
-            var cmp = (a.CanExecute ? 0 : 1).CompareTo(b.CanExecute ? 0 : 1);
-            if (cmp != 0)
-            {
-                return cmp;
-            }
-
-            var ta = !string.IsNullOrEmpty(a.TargetRetainerKey) && targetByKey.TryGetValue(a.TargetRetainerKey, out var ra)
-                ? ra.SortOrder
-                : int.MaxValue;
-            var tb = !string.IsNullOrEmpty(b.TargetRetainerKey) && targetByKey.TryGetValue(b.TargetRetainerKey, out var rb)
-                ? rb.SortOrder
-                : int.MaxValue;
-            cmp = ta.CompareTo(tb);
-            if (cmp != 0)
-            {
-                return cmp;
-            }
-
-            return StringComparer.CurrentCulture.Compare(a.DisplayName, b.DisplayName);
-        });
-
-        var projections = simByStorage.Values
-            .OrderBy(static s => s.Target.SortOrder)
-            .Select(s => new RetainerCapacityProjection
-            {
-                RetainerKey = s.Target.StorageKey,
-                RetainerName = s.Target.Name,
-                Scope = s.Target.Scope,
-                SortOrder = s.Target.SortOrder,
-                IsAvailable = s.Target.IsAvailable,
-                AssignedRuleId = s.AssignedRule?.RuleId,
-                AssignedRuleName = s.AssignedRule is not null ? FormatTitle(s.AssignedRule) : null,
-                CurrentUsedSlots = s.CurrentUsedSlots,
-                MaxSlots = s.Target.MaxSlots,
-                OutboundSlots = s.OutboundSlots,
-                InboundNewSlots = s.InboundNewSlots,
-                InboundStackedGroups = s.InboundStackedGroups,
-                ProjectedUsedSlots = s.ProjectedUsedSlots,
-                OverflowSlotCount = s.OverflowSlotCount,
-            })
+        // 先安排背包迁出。只有目标能接收整堆才计入释放空间，避免将失败项或未勾选项算作空格。
+        var ordered = pending.OrderBy(static p => p.Group.Source is not null)
+            .ThenByDescending(static p => p.Group.Slots.Sum(static s => s.Quantity))
+            .ThenBy(static p => p.Group.Fact.DisplayName, StringComparer.CurrentCulture)
             .ToList();
+        // 本轮只使用开始时已有的空位。完成后再释放迁出的格子，让同轮条目可以按窗口顺序执行。
+        var round = 0;
+        bool progressed;
+        do
+        {
+            progressed = false;
+            foreach (var allocation in ordered)
+            {
+                progressed |= allocation.Assign(player, round);
+            }
 
-        return new OrganizationPlanResult(moves, projections, overflowByRule, alreadyInPlace, unmatchedCount);
+            player.CommitDepartures();
+            foreach (var sim in storage.Values)
+            {
+                sim.CommitDepartures();
+            }
+
+            round++;
+        }
+        while (progressed && ordered.Any(static p => p.Group.Slots.Count > 0));
+
+        var moves = new List<OrganizationMoveEntry>(pending.Count);
+        var overflowByRule = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var allocation in ordered)
+        {
+            allocation.AppendMoves(moves, overflowByRule);
+        }
+
+        var projections = new List<RetainerCapacityProjection>(storage.Count);
+        foreach (var sim in storage.Values.OrderBy(static s => s.Target.SortOrder))
+        {
+            var target = sim.Target;
+            var rule = rules.FirstOrDefault(r => r.AssignedRetainerKeys.Contains(target.StorageKey, StringComparer.Ordinal));
+            projections.Add(new RetainerCapacityProjection
+            {
+                RetainerKey = target.StorageKey,
+                RetainerName = target.Name,
+                Scope = target.Scope,
+                SortOrder = target.SortOrder,
+                IsAvailable = target.CanExecute,
+                AssignedRuleId = rule?.RuleId,
+                AssignedRuleName = rule is null ? null : FormatTitle(rule),
+                CurrentUsedSlots = sim.CurrentUsedSlots,
+                MaxSlots = target.MaxSlots,
+                OutboundSlots = sim.OutboundSlots,
+                InboundNewSlots = sim.InboundNewSlots,
+                InboundStackedGroups = sim.InboundStackedGroups,
+                ProjectedUsedSlots = sim.ProjectedUsedSlots,
+                OverflowSlotCount = sim.OverflowSlotCount,
+            });
+        }
+
+        var sorted = moves.OrderBy(static m => !m.CanExecute)
+            .ThenBy(m => m.TargetRetainerKey is null ? int.MaxValue : storage[m.TargetRetainerKey].Target.SortOrder)
+            .ThenBy(static m => m.DisplayName, StringComparer.CurrentCulture)
+            .ToList();
+        return new OrganizationPlanResult(sorted, projections, overflowByRule, alreadyInPlace, unmatched);
     }
 
     public static string BuildEntryKey(InventoryScope scope, string? storageKey, uint itemId, bool isHq)
@@ -591,210 +408,267 @@ public static class RetainerOrganizationPlanner
         return OrganizationStorageKeys.TryGetKeyForScope(container.Scope, out storageKey);
     }
 
-    private static bool TryAssignToRulePool(
-        IReadOnlyList<string> candidateKeys,
-        Dictionary<string, StorageSimState> simByStorage,
-        MutableSourceGroup grp,
-        out string? chosenKey,
-        out OrganizationMoveEffect effect,
-        out int newSlotsUsed)
+    private sealed class SourceGroup(StorageSimState? source, OrganizationItemFact fact, bool isHq)
     {
-        chosenKey = null;
-        effect = OrganizationMoveEffect.TargetPoolFull;
-        newSlotsUsed = 0;
+        public StorageSimState? Source { get; } = source;
+        public OrganizationItemFact Fact { get; } = fact;
+        public bool IsHq { get; } = isHq;
+        public string SelectionKey { get; } = BuildEntryKey(
+            source?.Target.Scope ?? InventoryScope.PlayerBag, source?.Target.StorageKey, fact.ItemId, isHq);
+        public List<(int Page, int Slot, int Quantity)> Slots { get; } = [];
+    }
 
-        bool TryCommitToStorage(StorageSimState sim, out int slots)
+    private sealed class PlayerState(OrganizationPlanningContext context, IReadOnlyList<uint> armory)
+    {
+        private readonly Dictionary<uint, int> stacks = [];
+        private int freeSlots = InventoryValidityEvaluator.PlayerBagPageCount * InventoryValidityEvaluator.LocalPageSize;
+        public List<uint> Departures { get; } = [];
+
+        public void AddStack(uint itemId)
         {
-            slots = 0;
-            if (grp.Fact.IsUnique && sim.HasAnyItem(grp.ItemId))
-            {
-                return false;
-            }
-
-            var needed = sim.CalculateNewSlotsNeeded(grp.ItemId, grp.IsHq, grp.TotalQuantity, grp.StackSize);
-            if (sim.ProjectedUsedSlots + needed > sim.Target.MaxSlots)
-            {
-                return false;
-            }
-
-            sim.CommitInbound(grp.ItemId, grp.IsHq, grp.TotalQuantity, grp.StackSize, out slots);
-            return true;
+            this.stacks[itemId] = this.stacks.GetValueOrDefault(itemId) + 1;
+            this.freeSlots--;
         }
 
-        // 依次优先未满堆叠、已有同物品、任意可容纳的仓库。每轮保留规则中的顺序。
-        for (var priority = 0; priority < 3; priority++)
+        public void CommitDepartures()
         {
-            foreach (var key in candidateKeys)
+            foreach (var itemId in this.Departures)
             {
-                var sim = simByStorage[key];
-                if ((priority == 0 && !sim.HasPartialStack(grp.ItemId, grp.IsHq, grp.StackSize))
-                    || (priority == 1 && !sim.HasAnyStack(grp.ItemId, grp.IsHq))
-                    || !TryCommitToStorage(sim, out newSlotsUsed))
+                this.stacks[itemId]--;
+                this.freeSlots++;
+            }
+
+            this.Departures.Clear();
+        }
+
+        public string CheckRoute(SourceGroup group, StorageSimState destination)
+        {
+            if (!context.PlayerBagReady)
+            {
+                return "背包尚未完整读取，请刷新背包鸟包库存";
+            }
+
+            if (group.Source is null || (group.Source.Target.IsSaddleBag && destination.Target.IsSaddleBag))
+            {
+                return string.Empty;
+            }
+
+            if (group.Fact.IsUnique)
+            {
+                if (!context.ArmoryReady)
                 {
+                    return "未能确认已装备物品和兵装库，暂时无法中转珍稀物品";
+                }
+
+                if (this.stacks.GetValueOrDefault(group.Fact.ItemId) > 0 || armory.Contains(group.Fact.ItemId))
+                {
+                    return "背包、已装备物品或兵装库中已有同款珍稀物品";
+                }
+            }
+
+            return this.freeSlots >= 2 ? string.Empty : "背包中转需要至少 2 个空格（预留 1 格）";
+        }
+    }
+
+    private sealed class Allocation(
+        SourceGroup group,
+        RetainerOrganizationRule rule,
+        string ruleTitle,
+        IReadOnlyList<StorageSimState> candidates)
+    {
+        private readonly Dictionary<(StorageSimState Target, int Round), Destination> assigned = [];
+        private readonly List<string> candidateKeys = candidates.Select(static s => s.Target.StorageKey).ToList();
+        private string blockedReason = string.Empty;
+
+        public SourceGroup Group { get; } = group;
+
+        // 游戏的移动接口不能指定数量。每个来源格只交给一个目标，允许在该目标内部依次填充多个未满堆叠。
+        public bool Assign(PlayerState player, int round)
+        {
+            var remaining = this.Group.Slots;
+            if (remaining.Count == 0)
+            {
+                return false;
+            }
+
+            var before = remaining.Count;
+            this.blockedReason = string.Empty;
+            foreach (var target in candidates)
+            {
+                var issue = player.CheckRoute(this.Group, target);
+                if (issue.Length > 0)
+                {
+                    this.blockedReason = issue;
                     continue;
                 }
 
-                chosenKey = key;
-                effect = newSlotsUsed == 0 ? OrganizationMoveEffect.StackIntoExisting : OrganizationMoveEffect.UseEmptySlot;
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    private sealed class MutableSourceGroup
-    {
-        public MutableSourceGroup(
-            InventoryScope sourceScope,
-            string? sourceStorageKey,
-            string sourceName,
-            uint itemId,
-            bool isHq,
-            OrganizationItemFact fact)
-        {
-            this.SourceScope = sourceScope;
-            this.SourceStorageKey = sourceStorageKey;
-            this.SourceName = sourceName;
-            this.ItemId = itemId;
-            this.IsHq = isHq;
-            this.Fact = fact;
-            this.StackSize = Math.Max(1u, fact.StackSize);
-        }
-
-        public InventoryScope SourceScope { get; }
-
-        public string? SourceStorageKey { get; }
-
-        public string SourceName { get; }
-
-        public uint ItemId { get; }
-
-        public bool IsHq { get; }
-
-        public OrganizationItemFact Fact { get; }
-
-        public uint StackSize { get; }
-
-        public int TotalQuantity { get; private set; }
-
-        public List<int> SlotQuantities { get; } = [];
-
-        public void AddStack(int quantity)
-        {
-            this.TotalQuantity += quantity;
-            this.SlotQuantities.Add(quantity);
-        }
-    }
-
-    private sealed class StorageSimState
-    {
-        private readonly Dictionary<(uint ItemId, bool IsHq), List<int>> stayingStacks = [];
-
-        public required OrganizationStorageTarget Target { get; init; }
-
-        public RetainerOrganizationRule? AssignedRule { get; init; }
-
-        public int CurrentUsedSlots { get; set; }
-
-        public int OutboundSlots { get; set; }
-
-        public int InboundNewSlots { get; set; }
-
-        public int InboundStackedGroups { get; set; }
-
-        public int ProjectedUsedSlots { get; set; }
-
-        public int OverflowSlotCount { get; set; }
-
-        public void AddStayingStack(uint itemId, bool isHq, int qty)
-        {
-            var key = (itemId, isHq);
-            if (!this.stayingStacks.TryGetValue(key, out var list))
-            {
-                list = [];
-                this.stayingStacks[key] = list;
-            }
-
-            list.Add(qty);
-        }
-
-        public bool HasAnyStack(uint itemId, bool isHq)
-        {
-            return this.stayingStacks.TryGetValue((itemId, isHq), out var list) && list.Count > 0;
-        }
-
-        public bool HasAnyItem(uint itemId)
-        {
-            return (this.stayingStacks.TryGetValue((itemId, false), out var nq) && nq.Count > 0)
-                || (this.stayingStacks.TryGetValue((itemId, true), out var hq) && hq.Count > 0);
-        }
-
-        public bool HasPartialStack(uint itemId, bool isHq, uint stackSize)
-        {
-            return this.stayingStacks.TryGetValue((itemId, isHq), out var list)
-                && list.Any(q => q > 0 && q < stackSize);
-        }
-
-        public int CalculateNewSlotsNeeded(uint itemId, bool isHq, int incomingQty, uint stackSize)
-        {
-            var remaining = incomingQty;
-            if (this.stayingStacks.TryGetValue((itemId, isHq), out var list))
-            {
-                foreach (var q in list)
+                for (var i = 0; i < remaining.Count;)
                 {
-                    if (q > 0 && q < stackSize)
+                    var slot = remaining[i];
+                    if (this.Group.Fact.IsUnique && target.ItemIds.Contains(this.Group.Fact.ItemId))
                     {
-                        var room = (int)stackSize - q;
-                        var absorbed = Math.Min(remaining, room);
-                        remaining -= absorbed;
-                        if (remaining <= 0)
-                        {
-                            return 0;
-                        }
+                        this.blockedReason = "目标仓库已有同款珍稀物品";
+                        break;
+                    }
+
+                    if (!target.TryReceive(this.Group, slot.Quantity, out var newSlots))
+                    {
+                        i++;
+                        continue;
+                    }
+
+                    if (!this.assigned.TryGetValue((target, round), out var destination))
+                    {
+                        this.assigned[(target, round)] = destination = new Destination();
+                    }
+
+                    destination.Slots.Add(slot);
+                    destination.NewSlots += newSlots;
+                    remaining.RemoveAt(i);
+                    if (this.Group.Source is null)
+                    {
+                        player.Departures.Add(this.Group.Fact.ItemId);
+                    }
+                    else
+                    {
+                        this.Group.Source.Departures++;
                     }
                 }
-            }
 
-            return StackFragmentationAnalyzer.CalcMinSlots(remaining, stackSize);
-        }
-
-        public void CommitInbound(uint itemId, bool isHq, int incomingQty, uint stackSize, out int newSlotsUsed)
-        {
-            var key = (itemId, isHq);
-            if (!this.stayingStacks.TryGetValue(key, out var list))
-            {
-                list = [];
-                this.stayingStacks[key] = list;
-            }
-
-            var remaining = incomingQty;
-            for (var i = 0; i < list.Count && remaining > 0; i++)
-            {
-                if (list[i] > 0 && list[i] < stackSize)
+                if (remaining.Count == 0)
                 {
-                    var room = (int)stackSize - list[i];
-                    var absorbed = Math.Min(remaining, room);
-                    list[i] += absorbed;
-                    remaining -= absorbed;
+                    break;
                 }
             }
 
-            newSlotsUsed = 0;
-            while (remaining > 0)
+            return before != remaining.Count;
+        }
+
+        public void AppendMoves(List<OrganizationMoveEntry> moves, Dictionary<string, int> overflowByRule)
+        {
+            foreach (var ((target, round), destination) in this.assigned)
             {
-                var chunk = (int)Math.Min(remaining, stackSize);
-                list.Add(chunk);
-                remaining -= chunk;
-                newSlotsUsed++;
+                if (destination.NewSlots == 0)
+                {
+                    target.InboundStackedGroups++;
+                }
+
+                moves.Add(this.CreateEntry(target, destination.Slots, destination.NewSlots,
+                    destination.NewSlots == 0 ? OrganizationMoveEffect.StackIntoExisting : OrganizationMoveEffect.UseEmptySlot,
+                    string.Empty, round));
             }
 
-            this.ProjectedUsedSlots += newSlotsUsed;
-            this.InboundNewSlots += newSlotsUsed;
-            if (newSlotsUsed == 0)
+            var remaining = this.Group.Slots;
+            if (remaining.Count == 0)
             {
-                this.InboundStackedGroups++;
+                return;
             }
+
+            if (this.blockedReason.Length > 0)
+            {
+                moves.Add(this.CreateEntry(null, remaining, 0, OrganizationMoveEffect.Blocked, this.blockedReason));
+                return;
+            }
+
+            var needed = StackFragmentationAnalyzer.CalcMinSlots(remaining.Sum(static s => s.Quantity), this.Group.Fact.StackSize);
+            overflowByRule[rule.RuleId] = overflowByRule.GetValueOrDefault(rule.RuleId) + needed;
+            candidates[0].OverflowSlotCount += needed;
+            moves.Add(this.CreateEntry(null, remaining, 0, OrganizationMoveEffect.TargetPoolFull, "目标仓库没有足够空间"));
+        }
+
+        private OrganizationMoveEntry CreateEntry(
+            StorageSimState? destination,
+            IReadOnlyList<(int Page, int Slot, int Quantity)> slots,
+            int newSlots,
+            OrganizationMoveEffect effect,
+            string reason,
+            int round = 0)
+        {
+            var source = this.Group.Source?.Target;
+            var target = destination?.Target;
+            var fact = this.Group.Fact;
+            var selectionKey = this.Group.SelectionKey;
+            var split = this.assigned.Count + (this.Group.Slots.Count > 0 ? 1 : 0) > 1;
+            return new OrganizationMoveEntry
+            {
+                EntryKey = split ? $"{selectionKey}:{target?.StorageKey}:{round}" : selectionKey,
+                SelectionKey = selectionKey,
+                ExecutionOrder = round,
+                ItemId = fact.ItemId,
+                DisplayName = fact.DisplayName,
+                IconId = fact.IconId,
+                IsHq = this.Group.IsHq,
+                IsUnique = fact.IsUnique,
+                TotalQuantity = slots.Sum(static s => s.Quantity),
+                SourceSlotCount = slots.Count,
+                SourceSlots = slots,
+                StackSize = Math.Max(1u, fact.StackSize),
+                SourceScope = source?.Scope ?? InventoryScope.PlayerBag,
+                SourceRetainerKey = source?.StorageKey,
+                SourceName = source?.Name ?? "玩家背包",
+                MatchedRuleId = rule.RuleId,
+                MatchedRuleName = ruleTitle,
+                TargetScope = target?.Scope ?? candidates[0].Target.Scope,
+                TargetRetainerKey = target?.StorageKey,
+                TargetRetainerName = target?.Name ?? ruleTitle,
+                RuleCandidateRetainerKeys = this.candidateKeys,
+                Effect = effect,
+                BlockedReason = reason,
+                EstimatedNewTargetSlots = newSlots,
+            };
+        }
+
+        private sealed class Destination
+        {
+            public int NewSlots { get; set; }
+            public List<(int Page, int Slot, int Quantity)> Slots { get; } = [];
+        }
+    }
+
+    private sealed class StorageSimState(OrganizationStorageTarget target)
+    {
+        private readonly Dictionary<(uint ItemId, bool IsHq), long> stackSpace = [];
+
+        public OrganizationStorageTarget Target { get; } = target;
+        public HashSet<uint> ItemIds { get; } = [];
+        public int CurrentUsedSlots { get; set; }
+        public int Departures { get; set; }
+        public int OutboundSlots { get; private set; }
+        public int InboundNewSlots { get; private set; }
+        public int InboundStackedGroups { get; set; }
+        public int OverflowSlotCount { get; set; }
+        public int ProjectedUsedSlots => this.CurrentUsedSlots - this.OutboundSlots + this.InboundNewSlots;
+
+        public void CommitDepartures()
+        {
+            this.OutboundSlots += this.Departures;
+            this.Departures = 0;
+        }
+
+        public void AddStackSpace(ItemStackSnapshot stack, uint stackSize)
+        {
+            if (stack.Quantity < stackSize)
+            {
+                var key = (stack.ItemId, stack.IsHq);
+                this.stackSpace[key] = this.stackSpace.GetValueOrDefault(key) + stackSize - stack.Quantity;
+            }
+        }
+
+        public bool TryReceive(SourceGroup group, int quantity, out int newSlots)
+        {
+            var key = (group.Fact.ItemId, group.IsHq);
+            var space = this.stackSpace.GetValueOrDefault(key);
+            var stackSize = Math.Max(1u, group.Fact.StackSize);
+            newSlots = quantity > space ? 1 : 0;
+            if (quantity > stackSize || this.ProjectedUsedSlots + newSlots > this.Target.MaxSlots)
+            {
+                return false;
+            }
+
+            this.stackSpace[key] = space + newSlots * (long)stackSize - quantity;
+            this.ItemIds.Add(group.Fact.ItemId);
+            this.InboundNewSlots += newSlots;
+            return true;
         }
     }
 }

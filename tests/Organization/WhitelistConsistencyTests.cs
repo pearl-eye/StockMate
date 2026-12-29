@@ -432,8 +432,8 @@ public sealed class WhitelistConsistencyTests
         };
         OrganizationStorageTarget[] targets =
         [
-            new("a", InventoryScope.Retainer, "一号仓库", 0, true, 175, 0),
-            new("b", InventoryScope.Retainer, "二号仓库", 1, true, 175, 0),
+            new("a", InventoryScope.Retainer, "一号仓库", 0, true, 175, 0, IsScannedThisSession: true),
+            new("b", InventoryScope.Retainer, "二号仓库", 1, true, 175, 0, IsScannedThisSession: true),
         ];
         OrganizationPlanResult Plan(IReadOnlySet<string>? selected = null) =>
             RetainerOrganizationPlanner.BuildPlan(

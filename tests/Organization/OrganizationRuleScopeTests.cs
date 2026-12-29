@@ -330,8 +330,8 @@ public sealed class OrganizationRuleScopeTests
 
         var targets = new List<OrganizationStorageTarget>
         {
-            new(OrganizationStorageKeys.SaddleBagKey, InventoryScope.SaddleBag, "陆行鸟鞍囊", 1000, true, 70, 3),
-            new(RetainerA, InventoryScope.Retainer, "雇员A", 0, true, 175, 0),
+            new(OrganizationStorageKeys.SaddleBagKey, InventoryScope.SaddleBag, "陆行鸟鞍囊", 1000, true, 70, 3, IsScannedThisSession: true),
+            new(RetainerA, InventoryScope.Retainer, "雇员A", 0, true, 175, 0, IsScannedThisSession: true),
         };
 
         OrganizationItemFact Resolve(uint id) => id switch
@@ -409,8 +409,8 @@ public sealed class OrganizationRuleScopeTests
 
         var targets = new List<OrganizationStorageTarget>
         {
-            new(RetainerA, InventoryScope.Retainer, "雇员A", 0, true, 175, 1),
-            new(RetainerB, InventoryScope.Retainer, "雇员B", 1, true, 175, 0),
+            new(RetainerA, InventoryScope.Retainer, "雇员A", 0, true, 175, 1, IsScannedThisSession: true),
+            new(RetainerB, InventoryScope.Retainer, "雇员B", 1, true, 175, 0, IsScannedThisSession: true),
         };
 
         var plan = RetainerOrganizationPlanner.BuildPlan(

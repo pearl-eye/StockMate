@@ -430,73 +430,47 @@ public sealed partial class InventoryScanService : IDisposable
     }
 
     /// <summary>
-    /// 返回分仓整理可用的全部仓库节点（雇员、陆行鸟鞍囊，以及已开通或已有缓存的高级陆行鸟鞍囊）。
+    /// 分仓预演需要当前角色的完整背包快照。珍稀物品经背包中转时还需确认已装备与兵装库。
     /// </summary>
-    public unsafe IReadOnlyList<OrganizationStorageTarget> GetOrganizationStorageTargets() =>
+    public OrganizationPlanningContext GetOrganizationPlanningContext() => this.IsCurrentCharacterReady
+        ? new OrganizationPlanningContext(
+            this.lifecycle.IsLocalInventoryCurrent(unlocked: false, premium: false),
+            !this.lifecycle.ArmoryRefreshRequested && this.CurrentSnapshot?.ArmoryScannedAtUtc >= this.SessionStartedAtUtc)
+        : default;
+
+    /// <summary>保留不可用节点供规则编辑和历史容量展示，实际搬运仅允许本次登录已完整扫描的仓库。</summary>
+    public IReadOnlyList<OrganizationStorageTarget> GetOrganizationStorageTargets() =>
         this.GetOrganizationStorageTargets(this.GetRetainers());
 
-    public unsafe IReadOnlyList<OrganizationStorageTarget> GetOrganizationStorageTargets(IReadOnlyList<RetainerScanInfo> retainers)
+    public IReadOnlyList<OrganizationStorageTarget> GetOrganizationStorageTargets(IReadOnlyList<RetainerScanInfo> retainers)
     {
         var result = new List<OrganizationStorageTarget>(retainers.Count + 2);
-        for (var i = 0; i < retainers.Count; i++)
-        {
-            result.Add(OrganizationStorageTarget.FromRetainer(retainers[i]));
-        }
-
-        if (this.CurrentSnapshot is null)
+        if (!this.IsCurrentCharacterReady)
         {
             return result;
         }
 
-        var liveContext = this.GetLiveContext();
-        result.Add(this.BuildSaddleBagTarget(
-            OrganizationStorageKeys.SaddleBagKey,
-            InventoryScope.SaddleBag,
-            "陆行鸟鞍囊",
-            sortOrder: 1000,
-            isAvailable: true,
-            liveContext));
-
-        var premiumAvailable = liveContext.PremiumSaddleBagAvailable is true;
-        var premiumTarget = this.BuildSaddleBagTarget(
-            OrganizationStorageKeys.PremiumSaddleBagKey,
-            InventoryScope.PremiumSaddleBag,
-            "高级陆行鸟鞍囊",
-            sortOrder: 1001,
-            isAvailable: premiumAvailable,
-            liveContext);
-        if (premiumAvailable || premiumTarget.CachedItemCount > 0)
+        foreach (var retainer in retainers)
         {
-            result.Add(premiumTarget);
+            var pending = retainer.IsActive && this.lifecycle.RetainerRefreshRequested;
+            result.Add(OrganizationStorageTarget.FromRetainer(retainer, pending));
         }
 
+        var unlocked = Automation.LocalInventoryRuntime.IsSaddleBagUnlocked();
+        var context = new InventoryLiveContext
+        {
+            SessionStartedAtUtc = this.SessionStartedAtUtc,
+            PremiumSaddleBagAvailable = TryGetPremiumSaddleBagAvailability(),
+        };
+        AddSaddleBag(InventoryScope.SaddleBag, this.lifecycle.IsSaddleBagRefreshPending);
+        AddSaddleBag(InventoryScope.PremiumSaddleBag, this.lifecycle.IsPremiumSaddleBagRefreshPending);
         return result;
-    }
 
-    private OrganizationStorageTarget BuildSaddleBagTarget(
-        string storageKey,
-        InventoryScope scope,
-        string name,
-        int sortOrder,
-        bool isAvailable,
-        InventoryLiveContext liveContext)
-    {
-        var status = InventoryValidityEvaluator.EvaluateLogicalContainer(
-            this.CurrentSnapshot,
-            scope,
-            retainerKey: null,
-            liveContext);
-
-        return new OrganizationStorageTarget(
-            storageKey,
-            scope,
-            name,
-            sortOrder,
-            isAvailable,
-            OrganizationStorageKeys.SaddleBagMaxSlots,
-            status.CachedItemCount,
-            status.LatestScannedAtUtc,
-            status.IsScannedThisSession);
+        void AddSaddleBag(InventoryScope scope, bool pending)
+        {
+            var status = InventoryValidityEvaluator.EvaluateLogicalContainer(this.CurrentSnapshot, scope, null, context);
+            result.Add(OrganizationStorageTarget.FromSaddleBag(status, unlocked, context.PremiumSaddleBagAvailable, pending));
+        }
     }
 
     /// <summary>读取游戏原生雇员备注，保留原文中的空格与标点。</summary>

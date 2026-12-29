@@ -396,7 +396,7 @@ public sealed class InventoryValidityAndPlannersTests
             Name = "材料",
             AssignedRetainerKeys = ["ret1"],
         };
-        var target = new OrganizationStorageTarget("ret1", InventoryScope.Retainer, "雇员甲", 0, true, 175, 0);
+        var target = new OrganizationStorageTarget("ret1", InventoryScope.Retainer, "雇员甲", 0, true, 175, 0, IsScannedThisSession: true);
 
         OrganizationItemFact ResolveFact(uint id) => new(
             id,

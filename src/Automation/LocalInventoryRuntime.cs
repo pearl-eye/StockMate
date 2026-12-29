@@ -82,14 +82,13 @@ internal sealed class LocalInventoryRuntime(
     public bool PendingOperations => InventoryScanService.HasPendingInventoryOperations();
     public bool? Premium => InventoryScanService.TryGetPremiumSaddleBagAvailability();
 
-    public unsafe bool? Unlocked
+    public bool? Unlocked => IsSaddleBagUnlocked();
+
+    internal static unsafe bool? IsSaddleBagUnlocked()
     {
-        get
-        {
-            var ui = UIState.Instance();
-            var state = PlayerState.Instance();
-            return ui == null || state == null || !state->IsLoaded ? null : ui->IsUnlockLinkUnlocked(CompanionUnlockLink);
-        }
+        var ui = UIState.Instance();
+        var state = PlayerState.Instance();
+        return ui == null || state == null || !state->IsLoaded ? null : ui->IsUnlockLinkUnlocked(CompanionUnlockLink);
     }
 
     public InventoryRefreshScopes PendingScopes => inventory.PendingLocalScopes;

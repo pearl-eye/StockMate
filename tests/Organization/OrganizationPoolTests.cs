@@ -576,7 +576,7 @@ public sealed class OrganizationPoolTests
     };
 
     private static OrganizationStorageTarget CreateRetainerTarget(string key, string name, int order, int used, bool isAvailable = true) =>
-        new(key, InventoryScope.Retainer, name, order, isAvailable, OrganizationStorageKeys.RetainerMaxSlots, used);
+        new(key, InventoryScope.Retainer, name, order, isAvailable, OrganizationStorageKeys.RetainerMaxSlots, used, IsScannedThisSession: true);
 
     private static OrganizationStorageTarget CreateSaddleTarget(bool premium, int used, bool isAvailable) =>
         new(
@@ -586,7 +586,8 @@ public sealed class OrganizationPoolTests
             premium ? 1001 : 1000,
             isAvailable,
             OrganizationStorageKeys.SaddleBagMaxSlots,
-            used);
+            used,
+            IsScannedThisSession: true);
 
     private static OrganizationItemFact CreateFact(uint itemId, bool isMaterial, uint uiCategoryId = 48u) =>
         new(
