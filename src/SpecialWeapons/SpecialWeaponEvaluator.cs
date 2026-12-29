@@ -109,6 +109,12 @@ public static class SpecialWeaponEvaluator
                 var itemId = j < stage.ItemIds.Count ? stage.ItemIds[j] : 0u;
                 var shieldId = jobId == SpecialWeaponCatalog.PaladinJobId ? stage.ShieldItemId : 0u;
 
+                if (itemId == 0 && shieldId != 0)
+                {
+                    itemId = shieldId;
+                    shieldId = 0u;
+                }
+
                 if (itemId == 0)
                 {
                     row[s] = new SpecialWeaponSlotStatus

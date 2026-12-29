@@ -16,13 +16,30 @@ internal sealed partial class OrganizationView
     {
         this.autoBell.Draw(this.plugin);
         var swapService = this.plugin.RetainerSwap;
-        if (!swapService.IsRunning && this.swapCharKey != charKey)
+        var sessionStartedAt = this.plugin.Inventory.SessionStartedAtUtc;
+        if (!swapService.IsRunning && (this.swapCharKey != charKey || this.swapSessionStartedAt != sessionStartedAt))
         {
             this.swapCharKey = charKey;
+            this.swapSessionStartedAt = sessionStartedAt;
             this.selectedSwapKeyA = string.Empty;
             this.selectedSwapKeyB = string.Empty;
             this.cachedSwapPreview = null;
             this.lastSwapError = null;
+        }
+
+        if (!swapService.IsRunning)
+        {
+            if (this.selectedSwapKeyA.Length > 0 && !retainers.Any(r => r.RetainerKey == this.selectedSwapKeyA))
+            {
+                this.selectedSwapKeyA = string.Empty;
+                this.cachedSwapPreview = null;
+            }
+
+            if (this.selectedSwapKeyB.Length > 0 && !retainers.Any(r => r.RetainerKey == this.selectedSwapKeyB))
+            {
+                this.selectedSwapKeyB = string.Empty;
+                this.cachedSwapPreview = null;
+            }
         }
 
         UiFormat.DrawColoredTextWrapped(UiFormat.ColorMuted,

@@ -95,6 +95,7 @@ public sealed partial class MarketPriceCache : IDisposable
     internal void StartBackgroundLoad(Task? prerequisite = null)
     {
         long targetEpoch;
+        CancellationToken token;
         lock (this.updateLock)
         {
             if (this.initialLoadStarted || this.disposed)
@@ -104,10 +105,10 @@ public sealed partial class MarketPriceCache : IDisposable
 
             this.initialLoadStarted = true;
             targetEpoch = this.epoch;
+            Interlocked.Increment(ref this.loadCtsRefs);
+            token = this.loadCts.Token;
         }
 
-        Interlocked.Increment(ref this.loadCtsRefs);
-        var token = this.loadCts.Token;
         this.initialLoadTask = Task.Run(async () =>
         {
             try
@@ -349,9 +350,21 @@ public sealed partial class MarketPriceCache : IDisposable
         this.CancelTimerSafe();
         this.saveTimer.Dispose();
 
-        var needFlush = this.HasUnsavedChanges;
-        if (!needFlush)
+        lock (this.saveLock)
         {
+            bool needFlush;
+            lock (this.updateLock)
+            {
+                if (this.disposed)
+                {
+                    return;
+                }
+
+                this.disposed = true;
+                this.saveScheduled = false;
+                needFlush = this.HasUnsavedChanges;
+            }
+
             try
             {
                 this.loadCts.Cancel();
@@ -359,30 +372,13 @@ public sealed partial class MarketPriceCache : IDisposable
             catch (ObjectDisposedException)
             {
             }
-        }
 
-        lock (this.saveLock)
-        {
-            if (this.disposed)
+            if (needFlush)
             {
-                this.ReleaseLoadCts();
-                return;
-            }
-
-            if (!needFlush)
-            {
-                lock (this.updateLock)
-                {
-                    this.disposed = true;
-                }
-
-                this.initialLoadTcs.TrySetResult();
-                this.ReleaseLoadCts();
-                return;
+                this.SaveLockedCore();
             }
         }
 
-        this.Save(stopping: true);
         this.initialLoadTcs.TrySetResult();
         this.ReleaseLoadCts();
     }

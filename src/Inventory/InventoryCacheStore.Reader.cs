@@ -130,9 +130,11 @@ public sealed partial class InventoryCacheStore
 
             if (name.Equals("CharacterKey", StringComparison.OrdinalIgnoreCase))
             {
-                if (TryReadString(val, out var keyText, ref corruptionCount) && !string.IsNullOrWhiteSpace(keyText))
+                if (TryReadString(val, out var keyText, ref corruptionCount)
+                    && !string.IsNullOrWhiteSpace(keyText)
+                    && !string.Equals(keyText, dictKey, StringComparison.Ordinal))
                 {
-                    snapshot.CharacterKey = keyText;
+                    corruptionCount++;
                 }
             }
             else if (name.Equals("CharacterName", StringComparison.OrdinalIgnoreCase))
@@ -151,15 +153,33 @@ public sealed partial class InventoryCacheStore
                 if (val.ValueKind == JsonValueKind.Array)
                 {
                     hasContainersArray = true;
+                    var seenPages = new Dictionary<(InventoryScope Scope, string? RetainerKey, int Page), int>();
                     foreach (var containerEl in val.EnumerateArray())
                     {
                         var parsed = ParseContainer(containerEl, fileVersion, ref corruptionCount);
-                        if (parsed is not null)
+                        if (parsed is null)
                         {
-                            snapshot.Containers.Add(parsed);
-                            totalContainers++;
-                            totalStacks += parsed.Items.Count;
+                            continue;
                         }
+
+                        var dedupKey = (parsed.Scope, parsed.Scope == InventoryScope.Retainer ? parsed.RetainerKey : null, parsed.Page);
+                        if (seenPages.TryGetValue(dedupKey, out var existingIndex))
+                        {
+                            corruptionCount++;
+                            var existing = snapshot.Containers[existingIndex];
+                            if (parsed.LastScannedAtUtc > existing.LastScannedAtUtc)
+                            {
+                                totalStacks = totalStacks - existing.Items.Count + parsed.Items.Count;
+                                snapshot.Containers[existingIndex] = parsed;
+                            }
+
+                            continue;
+                        }
+
+                        seenPages[dedupKey] = snapshot.Containers.Count;
+                        snapshot.Containers.Add(parsed);
+                        totalContainers++;
+                        totalStacks += parsed.Items.Count;
                     }
                 }
                 else if (val.ValueKind != JsonValueKind.Null)
@@ -368,7 +388,11 @@ public sealed partial class InventoryCacheStore
             }
         }
 
-        if (string.IsNullOrWhiteSpace(containerKey) || !scope.HasValue || !page.HasValue
+        if (string.IsNullOrWhiteSpace(containerKey)
+            || !scope.HasValue
+            || !page.HasValue
+            || page.Value > InventoryValidityEvaluator.GetExpectedPageCount(scope.Value)
+            || (scope.Value == InventoryScope.Retainer && string.IsNullOrWhiteSpace(retainerKey))
             || (fileVersion >= 2 && !hasItemsArray))
         {
             corruptionCount++;

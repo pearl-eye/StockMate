@@ -13,5 +13,7 @@
     <Compile Include="../../src/Presentation/InventoryUiHelpers.cs" />
     <Compile Include="../../src/Presentation/UiFontSettings.cs" />
     <Compile Include="../../src/Presentation/AchievementArmoireUiHelpers.cs" />
+    <Compile Include="../../src/Achievements/AchievementArmoireModels.cs" />
+    <Compile Include="../../src/Achievements/AchievementArmoireEvaluator.cs" />
   </ItemGroup>
 </Project>

@@ -339,6 +339,9 @@ internal static unsafe partial class RetainerAddonHelper
     /// </summary>
     public static bool TrySelectNpcSellInContextMenu(
         AtkUnitBase* contextMenuAddon,
+        InventoryType expectedInventoryType,
+        int expectedSlot,
+        uint expectedOwnerAddonId,
         out string matchedText,
         out string diagnostic)
     {
@@ -348,6 +351,17 @@ internal static unsafe partial class RetainerAddonHelper
         if (!IsAddonReady(contextMenuAddon) || contextMenuAddon->AtkValues is null || contextMenuAddon->AtkValuesCount <= 8)
         {
             diagnostic = "右键菜单尚未就绪。";
+            return false;
+        }
+
+        var agent = AgentInventoryContext.Instance();
+        if (agent is null
+            || !agent->IsAgentActive()
+            || agent->TargetInventoryId != expectedInventoryType
+            || agent->TargetInventorySlotId != expectedSlot
+            || (expectedOwnerAddonId != 0 && agent->OwnerAddonId != expectedOwnerAddonId))
+        {
+            diagnostic = "右键菜单目标与待售卖槽位不一致。";
             return false;
         }
 
@@ -365,8 +379,7 @@ internal static unsafe partial class RetainerAddonHelper
         }
 
         const int textOffset = 8;
-        var agent = AgentInventoryContext.Instance();
-        var nativeLimit = agent is not null && agent->ContextItemCount > 0
+        var nativeLimit = agent->ContextItemCount > 0
             ? Math.Min(entryCount, agent->ContextItemCount)
             : entryCount;
 
@@ -525,13 +538,27 @@ internal static unsafe partial class RetainerAddonHelper
             return false;
         }
 
+        var prompt = ReadSelectYesnoPrompt(selectYesnoAddon);
+        if (prompt.Contains("市场", StringComparison.Ordinal)
+            || prompt.Contains("丢弃", StringComparison.Ordinal)
+            || prompt.Contains("扔", StringComparison.Ordinal)
+            || prompt.Contains("出售", StringComparison.Ordinal)
+            || prompt.Contains("售卖", StringComparison.Ordinal)
+            || prompt.Contains("回购", StringComparison.Ordinal)
+            || prompt.Contains("分解", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
         var agent = AgentInventoryContext.Instance();
-        if (agent is not null && agent->DialogType == 2)
+        if (agent is not null
+            && agent->DialogType == 2
+            && agent->BlockingAddonId == selectYesnoAddon->Id
+            && !string.IsNullOrWhiteSpace(prompt))
         {
             return true;
         }
 
-        var prompt = ReadSelectYesnoPrompt(selectYesnoAddon);
         if (string.IsNullOrWhiteSpace(prompt))
         {
             return false;

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
@@ -121,21 +122,21 @@ public sealed class UniversalisClient : IDisposable
                 }
 
                 var offers = new List<MarketWorldOffer>();
-                foreach (var group in response.Listings.Where(x => x is { WorldId: > 0, PricePerUnit: > 0 })
+                foreach (var group in response.Listings.Where(x => x is { WorldId: > 0, PricePerUnit: > 0, Quantity: > 0 })
                              .GroupBy(x => x.WorldId))
                 {
                     var id = group.Key;
                     MarketWorldCatalog.TryGetTraditionalDataCenter(id, out var center);
                     var name = worldNameResolver?.Invoke(id);
                     long? minNq = null;
-                    var nqQty = 0;
+                    long nqQty = 0;
                     long? minHq = null;
-                    var hqQty = 0;
+                    long hqQty = 0;
                     foreach (var listing in group)
                     {
                         if (listing.Hq)
                         {
-                            hqQty += listing.Quantity;
+                            hqQty = Math.Min(int.MaxValue, hqQty + listing.Quantity);
                             if (!minHq.HasValue || listing.PricePerUnit < minHq.Value)
                             {
                                 minHq = listing.PricePerUnit;
@@ -143,7 +144,7 @@ public sealed class UniversalisClient : IDisposable
                         }
                         else
                         {
-                            nqQty += listing.Quantity;
+                            nqQty = Math.Min(int.MaxValue, nqQty + listing.Quantity);
                             if (!minNq.HasValue || listing.PricePerUnit < minNq.Value)
                             {
                                 minNq = listing.PricePerUnit;
@@ -152,7 +153,7 @@ public sealed class UniversalisClient : IDisposable
                     }
 
                     offers.Add(new(id, string.IsNullOrWhiteSpace(name) ? MarketWorldCatalog.GetFallbackWorldName(id) : name,
-                        center, minNq, nqQty, minHq, hqQty,
+                        center, minNq, (int)nqQty, minHq, (int)hqQty,
                         Timestamp(response.WorldUploadTimes?.GetValueOrDefault(id))));
                 }
 
@@ -259,7 +260,7 @@ public sealed class UniversalisClient : IDisposable
             return ct.IsCancellationRequested ? new(MarketFetchStatus.Cancelled)
                 : new(MarketFetchStatus.TransientError, Error: "市价查询超时，请稍后重试。");
         }
-        catch (Exception ex) when (ex is HttpRequestException or JsonException or OverflowException or ObjectDisposedException)
+        catch (Exception ex) when (ex is HttpRequestException or IOException or JsonException or OverflowException or ObjectDisposedException)
         {
             return new(MarketFetchStatus.TransientError, Error: "暂时无法获取市价，请稍后重试。");
         }

@@ -334,7 +334,10 @@ public sealed partial class StackMergeService : IDisposable
                 TargetHqLowered = !req.LowerQualityToNq || req.Target.Scope != InventoryScope.Retainer,
             };
 
-            // 扫描玩家背包当前槽位：保护原有满组不被误存入目标雇员（降质模式下满组 HQ 也绝不降质）。
+            // 扫描玩家背包当前槽位：保护原有满组不被误存入外部仓库（降质模式下满组 HQ 也绝不降质；未勾选背包碎格时保护全部已有碎格）。
+            var targetIsExternal = req.Target.Scope is InventoryScope.Retainer
+                or InventoryScope.SaddleBag
+                or InventoryScope.PremiumSaddleBag;
             var effectiveQuality = req.LowerQualityToNq ? false : req.IsHq;
             var bagSlots = RetainerAddonHelper.FindLiveItemSlots(InventoryScope.PlayerBag, req.ItemId, effectiveQuality);
             foreach (var bagSlot in bagSlots)
@@ -344,7 +347,7 @@ public sealed partial class StackMergeService : IDisposable
                 {
                     itemState.ProtectedPlayerBagSlots.Add(((int)bagSlot.InventoryType, bagSlot.Slot));
                 }
-                else if (req.Target.Scope == InventoryScope.Retainer)
+                else if (targetIsExternal)
                 {
                     if (req.IncludePlayerBagPartials)
                     {
@@ -366,9 +369,16 @@ public sealed partial class StackMergeService : IDisposable
                     {
                         itemState.ProtectedPlayerBagSlots.Add(((int)hqSlot.InventoryType, hqSlot.Slot));
                     }
-                    else if (req.Target.Scope == InventoryScope.Retainer)
+                    else if (targetIsExternal)
                     {
-                        itemState.PendingDepositQuantity += hqSlot.Quantity;
+                        if (req.IncludePlayerBagPartials)
+                        {
+                            itemState.PendingDepositQuantity += hqSlot.Quantity;
+                        }
+                        else
+                        {
+                            itemState.ProtectedPlayerBagSlots.Add(((int)hqSlot.InventoryType, hqSlot.Slot));
+                        }
                     }
                 }
             }
@@ -453,56 +463,64 @@ public sealed partial class StackMergeService : IDisposable
             return;
         }
 
-        var now = DateTime.UtcNow;
-        if (!this.CheckRuntimeSafety(now))
+        try
         {
-            return;
+            var now = DateTime.UtcNow;
+            if (!this.CheckRuntimeSafety(now))
+            {
+                return;
+            }
+
+            switch (this.state)
+            {
+                case ExecState.ClosingBellForSaddleBag:
+                case ExecState.OpeningSaddleBag:
+                case ExecState.ClosingSaddleBagForBell:
+                case ExecState.OpeningBellFromSaddleBag:
+                    this.TickWindowSwitch(now);
+                    break;
+
+                case ExecState.DirectExecuteMove:
+                    this.TickDirectExecuteMove(now);
+                    break;
+
+                case ExecState.DirectWaitMoveVerified:
+                    this.TickDirectWaitMoveVerified(now);
+                    break;
+
+                case ExecState.DirectWaitLowerQuality:
+                    this.TickWaitLowerQuality(now, isDirectState: true);
+                    break;
+
+                case ExecState.NavigatingToRetainer:
+                    this.TickNavigatingToRetainer(now);
+                    break;
+
+                case ExecState.RetainerExecuteMove:
+                    this.TickRetainerExecuteMove(now);
+                    break;
+
+                case ExecState.RetainerWaitMoveVerified:
+                    this.TickRetainerWaitMoveVerified(now);
+                    break;
+
+                case ExecState.RetainerWaitLowerQuality:
+                    this.TickWaitLowerQuality(now, isDirectState: false);
+                    break;
+
+                case ExecState.RetainerSettleAndRefresh:
+                    this.TickRetainerSettleAndRefresh(now);
+                    break;
+
+                case ExecState.ClosingRetainer:
+                    this.TickClosingRetainer(now);
+                    break;
+            }
         }
-
-        switch (this.state)
+        catch (Exception ex)
         {
-            case ExecState.ClosingBellForSaddleBag:
-            case ExecState.OpeningSaddleBag:
-            case ExecState.ClosingSaddleBagForBell:
-            case ExecState.OpeningBellFromSaddleBag:
-                this.TickWindowSwitch(now);
-                break;
-
-            case ExecState.DirectExecuteMove:
-                this.TickDirectExecuteMove(now);
-                break;
-
-            case ExecState.DirectWaitMoveVerified:
-                this.TickDirectWaitMoveVerified(now);
-                break;
-
-            case ExecState.DirectWaitLowerQuality:
-                this.TickWaitLowerQuality(now, isDirectState: true);
-                break;
-
-            case ExecState.NavigatingToRetainer:
-                this.TickNavigatingToRetainer(now);
-                break;
-
-            case ExecState.RetainerExecuteMove:
-                this.TickRetainerExecuteMove(now);
-                break;
-
-            case ExecState.RetainerWaitMoveVerified:
-                this.TickRetainerWaitMoveVerified(now);
-                break;
-
-            case ExecState.RetainerWaitLowerQuality:
-                this.TickWaitLowerQuality(now, isDirectState: false);
-                break;
-
-            case ExecState.RetainerSettleAndRefresh:
-                this.TickRetainerSettleAndRefresh(now);
-                break;
-
-            case ExecState.ClosingRetainer:
-                this.TickClosingRetainer(now);
-                break;
+            this.log.Error(ex, "[StockMate] 自动合并物品状态机发生异常。");
+            this.Finish(StackMergeStatus.Aborted, "合并物品时出现异常，任务已停止，请核对背包和仓库库存。", printChat: true);
         }
     }
 

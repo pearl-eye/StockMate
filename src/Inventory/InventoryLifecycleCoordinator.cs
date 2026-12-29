@@ -377,9 +377,11 @@ public sealed partial class InventoryLifecycleCoordinator
             this.premiumSaddleBagState.Needed = false;
             this.premiumSaddleBagState.ForceTimestamp = false;
         }
-        else if (premiumAvailable is true && (this.changedSaddleBags & InventoryRefreshScopes.PremiumSaddleBag) != 0)
+        else if (premiumAvailable is true
+            && (!this.premiumSaddleBagFreshThisSession
+                || (this.changedSaddleBags & InventoryRefreshScopes.PremiumSaddleBag) != 0))
         {
-            // 权限短暂不可用期间停止轮询，恢复后仍需采集尚未提交的变更。
+            // 权限短暂不可用或显式清理后恢复时，恢复高级鞍囊本会话轮询与变更采集。
             this.premiumSaddleBagState.Needed = true;
         }
 

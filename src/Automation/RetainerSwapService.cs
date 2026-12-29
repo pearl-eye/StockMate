@@ -48,6 +48,7 @@ public sealed partial class RetainerSwapService : IDisposable
         public AutoScanRetainerTarget Target { get; } = target;
         public string OriginalComment { get; } = originalComment;
         public List<SwapItemSnapshot>? InitialItems { get; set; }
+        public HashSet<uint>? OtherHeldUniqueIds { get; set; }
         public Dictionary<SwapSlotRef, SwapItemSnapshot> PendingSource { get; } = [];
         public Dictionary<SwapSlotRef, SwapItemSnapshot> BagTransit { get; } = [];
         public HashSet<SwapSlotRef> FinalizedSlots { get; } = [];
@@ -170,10 +171,33 @@ public sealed partial class RetainerSwapService : IDisposable
             };
         }
 
+        var equippedUniqueA = ReadCachedEquippedUniqueIds(snapshot!, retainerKeyA);
+        var equippedUniqueB = ReadCachedEquippedUniqueIds(snapshot!, retainerKeyB);
         return RetainerSwapPlanner.BuildPreview(
             retainerKeyA, a!.Name, a.Comment, this.ReadCachedSlots(snapshot!, retainerKeyA),
             retainerKeyB, b!.Name, b.Comment, this.ReadCachedSlots(snapshot!, retainerKeyB),
-            RetainerAddonHelper.ReadPlayerHeldUniqueItemLocations(this.inventory.GetItemMetadata), bagEmpty, swapComments);
+            RetainerAddonHelper.ReadPlayerHeldUniqueItemLocations(this.inventory.GetItemMetadata), bagEmpty, swapComments,
+            equippedUniqueA, equippedUniqueB);
+    }
+
+    private HashSet<uint>? ReadCachedEquippedUniqueIds(CharacterInventorySnapshot snapshot, string retainerKey)
+    {
+        if (!snapshot.RetainerEquippedByKey.TryGetValue(retainerKey, out var equipped) || equipped.ItemIds.Count == 0)
+        {
+            return null;
+        }
+
+        HashSet<uint>? uniqueIds = null;
+        foreach (var itemId in equipped.ItemIds)
+        {
+            if (itemId != 0 && this.inventory.GetItemMetadata(itemId).IsUnique)
+            {
+                uniqueIds ??= [];
+                uniqueIds.Add(itemId);
+            }
+        }
+
+        return uniqueIds;
     }
 
     public bool CanStart(string retainerKeyA, string retainerKeyB, bool swapComments, out string reason)

@@ -116,6 +116,7 @@ public sealed partial class ConfigurationStore
                 if (primary.IsMigrated)
                 {
                     preMigrationArchive = this.ArchivePreMigrationFile(this.primaryPath, primary.RawEffectivePolicyVersion);
+                    this.blockAutomaticOverwrite = preMigrationArchive is null;
                     this.primaryNeedsWrite = true;
                     this.directoryBackupNeedsWrite = true;
                     this.lastPersistedPayloadJson = null;
@@ -376,12 +377,13 @@ public sealed partial class ConfigurationStore
                 EnsureParentDirectory(this.primaryPath);
                 EnsureParentDirectory(this.directoryBackupPath);
 
-                // 仅当现有主文件干净完整且内容与本次写入不同时，才轮转至同目录 .bak，绝不让损坏文件覆盖健康 .bak
+                // 仅当现有主文件干净完整且内容与本次写入不同（或属于待迁移的旧版结构）时，才轮转至同目录 .bak，绝不让损坏文件覆盖健康 .bak
                 if (primaryExists)
                 {
                     var currentPrimary = this.InspectFile(this.primaryPath, ConfigurationLoadSource.Primary);
                     if (currentPrimary.Kind == FileReadKind.Clean
-                        && !string.Equals(currentPrimary.CanonicalPayload, candidatePayload, StringComparison.Ordinal))
+                        && (currentPrimary.IsMigrated
+                            || !string.Equals(currentPrimary.CanonicalPayload, candidatePayload, StringComparison.Ordinal)))
                     {
                         this.TrackObservedSequence(currentPrimary);
                         TryCopyAtomic(this.primaryPath, this.siblingBackupPath);

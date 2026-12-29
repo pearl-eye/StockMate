@@ -96,7 +96,8 @@ internal sealed record InventorySlotRef(
     int Slot,
     uint ItemId,
     bool IsHq,
-    int Quantity);
+    int Quantity,
+    bool IsCollectable = false);
 
 internal sealed class InventoryRowViewModel
 {

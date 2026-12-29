@@ -46,7 +46,7 @@ public sealed partial class InventoryLifecycleCoordinator
         }
 
         var hasExisting = this.currentSnapshot.RetainerEquippedByKey.TryGetValue(retainerKey, out var existing);
-        if (!capture.IsLoaded && capture.ItemIds.Count == 0 && hasExisting && existing!.ItemIds.Count > 0)
+        if (!capture.IsLoaded && capture.ItemIds.Count == 0)
         {
             return false;
         }

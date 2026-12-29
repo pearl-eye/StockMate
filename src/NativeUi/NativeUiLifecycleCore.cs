@@ -222,12 +222,22 @@ internal sealed class NativeUiLifecycleCore : IAsyncDisposable
 
     public void TrackAddon(IAsyncDisposable addon)
     {
+        var disposeImmediately = false;
         lock (this.trackedLock)
         {
-            if (!this.trackedAddons.Contains(addon))
+            if (this.isDisposed)
+            {
+                disposeImmediately = true;
+            }
+            else if (!this.trackedAddons.Contains(addon))
             {
                 this.trackedAddons.Add(addon);
             }
+        }
+
+        if (disposeImmediately)
+        {
+            _ = this.DisposeLeakedAddonAsync(addon);
         }
     }
 
@@ -242,10 +252,37 @@ internal sealed class NativeUiLifecycleCore : IAsyncDisposable
             return;
         }
 
-        await addon.DisposeAsync().AsTask().WaitAsync(token).ConfigureAwait(false);
-        lock (this.trackedLock)
+        try
         {
-            this.trackedAddons.Remove(addon);
+            await addon.DisposeAsync().AsTask().WaitAsync(token).ConfigureAwait(false);
+            lock (this.trackedLock)
+            {
+                this.trackedAddons.Remove(addon);
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            this.logWarning($"[StockMate][NativeUi] 重建风格关闭旧原生窗体时出现异常：{ex.Message}");
+            lock (this.trackedLock)
+            {
+                this.trackedAddons.Remove(addon);
+            }
+        }
+    }
+
+    private async Task DisposeLeakedAddonAsync(IAsyncDisposable addon)
+    {
+        try
+        {
+            await addon.DisposeAsync().ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            this.logWarning($"[StockMate][NativeUi] 释放滞后注册的原生窗体时出现异常：{ex.Message}");
         }
     }
 

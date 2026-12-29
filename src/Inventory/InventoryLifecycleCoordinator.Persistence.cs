@@ -323,6 +323,11 @@ public sealed partial class InventoryLifecycleCoordinator
                 }
 
                 this.PollPendingSaveCompletion(nowUtc);
+                if (this.pendingSaveTask is { IsCompleted: false })
+                {
+                    // 等待超时后分离并取消在途任务，改由同步写完成本次保存，避免残留任务阻塞后续自动保存。
+                    this.DetachAndCancelObsoletePendingSave();
+                }
             }
         }
 

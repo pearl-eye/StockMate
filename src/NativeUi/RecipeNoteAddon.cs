@@ -214,41 +214,29 @@ internal sealed partial class RecipeNoteAddon : AttachedAddon
 
         var isCompact = this.plugin.Configuration.RecipeNoteDockMode == RecipeNoteDockMode.SummaryOnly
             && !this.controller.ExpandedFromSummary;
-        var restock = this.plugin.RecipeRestock;
-        var restockRunning = restock.IsRunning || restock.IsOpeningBell;
-        var restockProgress = restock.Progress;
-        var restockStep = restock.IsOpeningBell ? "正在使用传唤铃" : restock.CurrentStepDescription;
-        var toast = this.controller.ActiveToastMessage;
-
+        var modeChanged = this.isCompactSummaryActive != isCompact;
         var needsContentSync = force
             || this.lastSyncedStateVersion != this.controller.StateVersion
-            || this.isCompactSummaryActive != isCompact;
-        var needsRestockSync = force
-            || restockRunning != this.lastRestockRunning
-            || MathF.Abs(restockProgress - this.lastRestockProgress) > 0.005f
-            || !string.Equals(restockStep, this.lastRestockStep, StringComparison.Ordinal);
-        var needsToastSync = force || !string.Equals(toast, this.lastToast, StringComparison.Ordinal);
-
-        if (!needsContentSync && !needsRestockSync && !needsToastSync)
-        {
-            return;
-        }
-
-        var needsResize = force || this.isCompactSummaryActive != isCompact;
-        this.isCompactSummaryActive = isCompact;
-
-        if (this.summaryRoot is not null)
-        {
-            this.summaryRoot.IsVisible = isCompact;
-        }
-
-        if (this.panelRoot is not null)
-        {
-            this.panelRoot.IsVisible = !isCompact;
-        }
+            || modeChanged;
 
         if (isCompact)
         {
+            if (!needsContentSync)
+            {
+                return;
+            }
+
+            this.isCompactSummaryActive = true;
+            if (this.summaryRoot is not null)
+            {
+                this.summaryRoot.IsVisible = true;
+            }
+
+            if (this.panelRoot is not null)
+            {
+                this.panelRoot.IsVisible = false;
+            }
+
             if (this.summaryTextNode is not null)
             {
                 var summaryLabel = $"制作 {data.CraftCount} 次 · 背包可制作 {data.DirectCraftableFromBag} 次 · 待提取 {data.NeedWithdrawKinds} 种 · 缺少 {data.ShortageKinds} 种";
@@ -257,7 +245,7 @@ internal sealed partial class RecipeNoteAddon : AttachedAddon
             }
 
             this.lastSyncedStateVersion = this.controller.StateVersion;
-            if (needsResize && this.summaryRoot is not null)
+            if ((force || modeChanged) && this.summaryRoot is not null)
             {
                 this.summaryRoot.RecalculateLayout();
                 // ShowWindowHeader=false 时 ContentStartPosition.Y 已含 1×ContentPadding.Y，SetContentSize 仅补 1×，故补足对称底边距。
@@ -265,6 +253,39 @@ internal sealed partial class RecipeNoteAddon : AttachedAddon
             }
 
             return;
+        }
+
+        var restock = this.plugin.RecipeRestock;
+        var restockRunning = restock.IsRunning || restock.IsOpeningBell;
+        var restockProgress = restock.Progress;
+        var restockStep = restock.IsOpeningBell ? "正在使用传唤铃" : restock.CurrentStepDescription;
+        var toast = this.controller.ActiveToastMessage;
+
+        var needsRestockSync = force
+            || modeChanged
+            || restockRunning != this.lastRestockRunning
+            || MathF.Abs(restockProgress - this.lastRestockProgress) > 0.005f
+            || !string.Equals(restockStep, this.lastRestockStep, StringComparison.Ordinal);
+        var needsToastSync = force
+            || modeChanged
+            || !string.Equals(toast, this.lastToast, StringComparison.Ordinal);
+
+        if (!needsContentSync && !needsRestockSync && !needsToastSync)
+        {
+            return;
+        }
+
+        var needsResize = force || modeChanged;
+        this.isCompactSummaryActive = false;
+
+        if (this.summaryRoot is not null)
+        {
+            this.summaryRoot.IsVisible = false;
+        }
+
+        if (this.panelRoot is not null)
+        {
+            this.panelRoot.IsVisible = true;
         }
 
         if (needsContentSync)
@@ -357,6 +378,7 @@ internal sealed partial class RecipeNoteAddon : AttachedAddon
                     else
                     {
                         rowNodes.Shortage.Role = UITextRole.Secondary;
+                        rowNodes.Shortage.TextColorID = this.Style.GetTextStyle(UITextRole.Secondary).TextColorID;
                     }
                 }
                 else

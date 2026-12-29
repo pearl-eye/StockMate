@@ -60,7 +60,8 @@ internal static class InventoryTransferPlanner
             storage.ItemIds.UnionWith(equipped.ItemIds);
         }
 
-        var targetIssue = !warehouses.TryGetValue(destination.StorageKey, out var current) || current != destination
+        var targetIssue = string.IsNullOrEmpty(destination.StorageKey)
+            || !warehouses.TryGetValue(destination.StorageKey, out var current) || current != destination
             || destination.Scope != ResolveScope(destination.StorageKey) || destination.MaxSlots != GetMaxSlots(destination.Scope)
             ? "目标仓库已变化，请重新选择"
             : !destination.CanExecute ? destination.UnavailableReason

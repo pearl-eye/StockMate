@@ -64,6 +64,7 @@ internal sealed partial class OrganizationView
     private string? lastExecError;
 
     private string? swapCharKey;
+    private DateTime swapSessionStartedAt;
     private string selectedSwapKeyA = string.Empty;
     private string selectedSwapKeyB = string.Empty;
     private bool swapCommentsOption = true;

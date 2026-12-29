@@ -112,9 +112,13 @@ public static class RecipeRestockPlanner
             .Select(g =>
             {
                 var depth = g.Min(i => i.Depth);
-                return new RecipeIngredientSpec(g.Key, g.Where(i => i.Depth == depth).Sum(i => i.AmountPerCraft),
+                var amountPerCraft = (int)Math.Min(g.Where(i => i.Depth == depth).Sum(i => (long)i.AmountPerCraft), int.MaxValue);
+                var requiredTotal = (int)Math.Min(
+                    g.Sum(i => i.RequiredTotalOverride > 0 ? (long)i.RequiredTotalOverride : (long)i.AmountPerCraft * craftCount),
+                    int.MaxValue);
+                return new RecipeIngredientSpec(g.Key, amountPerCraft,
                     g.Key is >= 2 and <= 19 || g.Any(i => i.IsCrystal), depth,
-                    g.Sum(i => i.RequiredTotalOverride > 0 ? i.RequiredTotalOverride : i.AmountPerCraft * craftCount));
+                    requiredTotal);
             })
             .ToList();
         var wanted = specs.Where(i => !i.IsCrystal).Select(i => i.ItemId).ToHashSet();
@@ -148,23 +152,23 @@ public static class RecipeRestockPlanner
                              ? live.SortOrder : g.First().page.RetainerOrder ?? int.MaxValue))
             {
                 var (scope, key) = group.Key;
-                var quantity = group.Sum(x => x.stack.Quantity);
-                var hq = group.Where(x => x.stack.IsHq).Sum(x => x.stack.Quantity);
+                var quantity = (int)Math.Min(group.Sum(x => (long)x.stack.Quantity), int.MaxValue);
+                var hq = (int)Math.Min(group.Where(x => x.stack.IsHq).Sum(x => (long)x.stack.Quantity), int.MaxValue);
                 string name;
                 switch (scope)
                 {
                     case InventoryScope.PlayerBag:
-                        bag += quantity;
+                        bag = (int)Math.Min((long)bag + quantity, int.MaxValue);
                         name = "背包";
                         break;
                     case InventoryScope.Retainer:
-                        retainers += quantity;
+                        retainers = (int)Math.Min((long)retainers + quantity, int.MaxValue);
                         name = key != null && effectiveContext.LiveRetainers != null && effectiveContext.LiveRetainers.TryGetValue(key, out var live)
                             ? live.Name : group.First().page.RetainerName ?? "雇员";
                         break;
                     case InventoryScope.SaddleBag:
                     case InventoryScope.PremiumSaddleBag:
-                        saddle += quantity;
+                        saddle = (int)Math.Min((long)saddle + quantity, int.MaxValue);
                         name = scope == InventoryScope.SaddleBag ? "陆行鸟鞍囊" : "高级陆行鸟鞍囊";
                         break;
                     default:
@@ -172,7 +176,7 @@ public static class RecipeRestockPlanner
                 }
 
                 var pages = group.GroupBy(x => x.page.Page).OrderBy(g => g.Key)
-                    .Select(g => $"第{g.Key}页×{g.Sum(x => x.stack.Quantity)}");
+                    .Select(g => $"第{g.Key}页×{g.Sum(x => (long)x.stack.Quantity)}");
                 var logical = logicalStatuses.TryGetValue((scope, key), out var foundStatus)
                     ? foundStatus
                     : InventoryValidityEvaluator.EvaluateLogicalContainer(snapshot, scope, key, effectiveContext);
@@ -182,13 +186,13 @@ public static class RecipeRestockPlanner
             }
 
             var missing = Math.Max(0, required - bag);
-            var shortage = Math.Max(0, missing - retainers - saddle);
+            var shortage = (int)Math.Max(0L, (long)missing - retainers - saddle);
             if (shortage > 0)
                 shortages++;
             if (spec.Depth == 0)
             {
                 direct = Math.Min(direct, bag / spec.AmountPerCraft);
-                total = Math.Min(total, (bag + retainers + saddle) / spec.AmountPerCraft);
+                total = Math.Min(total, (int)Math.Min(((long)bag + retainers + saddle) / spec.AmountPerCraft, int.MaxValue));
             }
             (spec.IsCrystal ? crystals : materials).Add(new(spec.ItemId, meta.Name, meta.IconId, spec.IsCrystal,
                 spec.AmountPerCraft, required, bag, retainers, saddle, Math.Min(missing, retainers), shortage, sources, spec.Depth));

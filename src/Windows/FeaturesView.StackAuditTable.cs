@@ -264,8 +264,6 @@ internal sealed partial class FeaturesView
         }
 
         ImGui.EndTable();
-
-        this.DrawLowerQualityConfirmModal();
     }
 
     private void DrawLowerQualityConfirmModal()
@@ -280,6 +278,29 @@ internal sealed partial class FeaturesView
         if (!ImGui.BeginPopupModal(LowerQualityConfirmPopupId, ref this.lowerQualityConfirmPopupOpen, ImGuiWindowFlags.None))
         {
             return;
+        }
+
+        var inventory = this.plugin.Inventory;
+        if (!inventory.IsCurrentCharacterReady
+            || !string.Equals(inventory.ActiveCharacterKey, this.pendingConfirmCharKey, StringComparison.Ordinal)
+            || inventory.SessionStartedAtUtc != this.pendingConfirmSessionStartedAt
+            || this.pendingMergeRequests.Count == 0)
+        {
+            this.lowerQualityConfirmPopupOpen = false;
+            this.pendingMergeRequests = [];
+            this.pendingLowerPreviewRows = [];
+            ImGui.CloseCurrentPopup();
+            ImGui.EndPopup();
+            return;
+        }
+
+        var isStale = inventory.SnapshotRevision != this.pendingConfirmSnapshotRev
+            || this.plugin.ManualOverrides.Revision != this.pendingConfirmOverrideRev;
+        var blockedReason = string.Empty;
+        var canStart = !isStale && this.plugin.StackMerge.CanStart(this.pendingMergeRequests, out blockedReason);
+        if (isStale)
+        {
+            blockedReason = "库存或白名单已发生变化，请关闭窗口后重新核对合并清单。";
         }
 
         var lowerCount = this.pendingLowerPreviewRows.Count;
@@ -352,16 +373,22 @@ internal sealed partial class FeaturesView
         }
 
         ImGui.Spacing();
+        if (!canStart && !string.IsNullOrEmpty(blockedReason))
+        {
+            UiFormat.DrawColoredTextWrapped(UiFormat.ColorWarning, $"暂时无法开始：{blockedReason}");
+            ImGui.Spacing();
+        }
+
         ImGui.Checkbox("我已核对清单，了解降低品质后无法恢复##confirmLowerAck"u8, ref this.lowerQualityConfirmAcknowledged);
         ImGui.Spacing();
 
-        ImGui.BeginDisabled(!this.lowerQualityConfirmAcknowledged);
+        ImGui.BeginDisabled(!this.lowerQualityConfirmAcknowledged || !canStart);
         UiFormat.PushAmberButtonStyle();
         if (UiControls.HoldButton(
                 "长按确认降低品质并合并##confirmLowerHold",
                 new Vector2(UiTheme.Scaled(214f), 0f),
                 duration: 0.9f,
-                holdTooltip: "按住鼠标左键约 0.9 秒开始合并，提前松开可取消。"))
+                holdTooltip: "按住鼠标左键约 0.9 秒开始合并，提前松开可取消。") && canStart)
         {
             this.lastMergeError = this.plugin.StackMerge.TryStart(
                 this.pendingMergeMode,

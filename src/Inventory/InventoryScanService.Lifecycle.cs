@@ -131,6 +131,8 @@ public sealed partial class InventoryScanService
 
         if (!this.clientState.IsLoggedIn || !this.playerState.IsLoaded)
         {
+            this.cachedCurrentCharacterReady = false;
+            this.cachedHomeWorldId = 0u;
             if (this.ActiveCharacterKey is not null || this.activeContentId != 0)
             {
                 this.LeaveCharacter(now);
@@ -143,6 +145,8 @@ public sealed partial class InventoryScanService
         var contentId = this.playerState.ContentId;
         if (contentId == 0)
         {
+            this.cachedCurrentCharacterReady = false;
+            this.cachedHomeWorldId = 0u;
             this.lifecycle.FlushSaveIfDue(now);
             return;
         }
@@ -162,6 +166,16 @@ public sealed partial class InventoryScanService
         else if (this.CurrentSnapshot is { CharacterName.Length: 0 })
         {
             this.lifecycle.UpdateCharacterName(this.playerState.CharacterName, now);
+        }
+
+        this.cachedCurrentCharacterReady = this.CurrentSnapshot is not null && contentId == this.activeContentId;
+        try
+        {
+            this.cachedHomeWorldId = this.playerState.HomeWorld.RowId;
+        }
+        catch (InvalidOperationException)
+        {
+            // 切换阶段保留上次已知服务器编号。
         }
 
         if (!this.SuspendPassiveLocalScan)
@@ -223,6 +237,15 @@ public sealed partial class InventoryScanService
     {
         this.lifecycle.SwitchCharacter(characterKey, characterName, now);
         this.activeContentId = contentId;
+        this.cachedCurrentCharacterReady = contentId != 0 && this.CurrentSnapshot is not null;
+        try
+        {
+            this.cachedHomeWorldId = this.IsLoggedIn ? this.playerState.HomeWorld.RowId : 0u;
+        }
+        catch (InvalidOperationException)
+        {
+            this.cachedHomeWorldId = 0u;
+        }
         this.activeRetainerId = 0;
         this.lastScannedRetainerId = 0;
         this.activeRetainerDetectedAtUtc = default;
@@ -242,6 +265,8 @@ public sealed partial class InventoryScanService
     {
         this.lifecycle.LeaveCharacter(now);
         this.activeContentId = 0;
+        this.cachedCurrentCharacterReady = false;
+        this.cachedHomeWorldId = 0u;
         this.activeRetainerId = 0;
         this.lastScannedRetainerId = 0;
         this.activeRetainerDetectedAtUtc = default;

@@ -61,7 +61,7 @@ public sealed class CharacterItemOwnershipReader
     {
         var snapshot = this.inventory.CurrentSnapshot;
         var wardrobeSync = this.inventory.ReadAndSyncWardrobe(nowUtc, forceTimestampUpdate: forceRefresh);
-        var isLoggedIn = this.inventory.IsLoggedIn;
+        var isLoggedIn = this.inventory.IsCurrentCharacterReady;
         var liveContext = isLoggedIn ? this.inventory.GetLiveContext(forceRefresh) : null;
         var liveContextHash = liveContext is not null ? InventoryScanService.ComputeLiveContextSignature(liveContext) : 0;
         var activeRetainerKey = isLoggedIn ? this.inventory.ActiveRetainerKey : null;

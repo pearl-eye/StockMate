@@ -440,14 +440,22 @@ public sealed partial class InventoryCacheStore
             this.primaryOnDiskVerifiedValid = HasMeaningfulData(snapshot);
 
             // 若此前磁盘尚无有效备份（不存在或已损坏），首次写入健康主文件后补齐一份原子备份。
+            // 主文件已提交完成，补齐备份失败不得阻断版本号推进或覆盖失败状态。
             if (this.primaryOnDiskVerifiedValid && !this.backupOnDiskVerifiedValid)
             {
-                backupTempPath = $"{this.backupPath}.{token}.seed.tmp";
-                File.Copy(this.filePath, backupTempPath, overwrite: true);
-                this.BeforeBackupReplaceHook?.Invoke();
-                MoveWithRetry(backupTempPath, this.backupPath);
-                backupTempPath = null;
-                this.backupOnDiskVerifiedValid = true;
+                try
+                {
+                    backupTempPath = $"{this.backupPath}.{token}.seed.tmp";
+                    File.Copy(this.filePath, backupTempPath, overwrite: true);
+                    this.BeforeBackupReplaceHook?.Invoke();
+                    MoveWithRetry(backupTempPath, this.backupPath);
+                    backupTempPath = null;
+                    this.backupOnDiskVerifiedValid = true;
+                }
+                catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+                {
+                    this.logWarning?.Invoke($"[StockMate] 主缓存已写入，但补齐初始备份失败，将在下次保存时重试：{ex.Message}");
+                }
             }
         }
         finally

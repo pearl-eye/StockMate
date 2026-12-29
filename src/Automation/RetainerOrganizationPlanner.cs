@@ -46,12 +46,12 @@ public static class RetainerOrganizationPlanner
             return false;
         }
 
-        if (rule.MinItemLevel.HasValue && fact.ItemLevel < (uint)rule.MinItemLevel.Value)
+        if (rule.MinItemLevel.HasValue && (long)fact.ItemLevel < rule.MinItemLevel.Value)
         {
             return false;
         }
 
-        if (rule.MaxItemLevel.HasValue && fact.ItemLevel > (uint)rule.MaxItemLevel.Value)
+        if (rule.MaxItemLevel.HasValue && (long)fact.ItemLevel > rule.MaxItemLevel.Value)
         {
             return false;
         }

@@ -232,6 +232,11 @@ public sealed partial class InventoryScanService
 
         var sortedIds = uniqueIds.ToList();
         sortedIds.Sort();
+        if (!isLoaded && sortedIds.Count == 0)
+        {
+            return null;
+        }
+
         return new RetainerEquippedCapture(isLoaded, sortedIds);
     }
 
@@ -450,7 +455,7 @@ public sealed partial class InventoryScanService
     internal bool TrySyncArmoryAndEquipped(
         DateTime nowUtc, bool forceTimestampUpdate, HashSet<uint>? requested, Dictionary<uint, int>? counts)
     {
-        if (!this.IsLoggedIn || this.CurrentSnapshot is null || !AreAllArmoryAndEquippedLoaded())
+        if (!this.IsCurrentCharacterReady || this.CurrentSnapshot is null || !AreAllArmoryAndEquippedLoaded())
         {
             return false;
         }
@@ -497,7 +502,7 @@ public sealed partial class InventoryScanService
     internal unsafe WardrobeSyncResult ReadAndSyncWardrobe(
         DateTime nowUtc, bool forceTimestampUpdate = false)
     {
-        if (!this.IsLoggedIn)
+        if (!this.IsCurrentCharacterReady)
         {
             return default;
         }

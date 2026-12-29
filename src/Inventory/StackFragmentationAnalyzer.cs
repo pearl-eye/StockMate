@@ -316,7 +316,8 @@ public static class StackFragmentationAnalyzer
                 }
 
                 var metaCheck = resolveMetadata(stack.ItemId);
-                if (InventoryValidityEvaluator.IsStackEffectivelyCollectable(stack, metaCheck))
+                if (InventoryValidityEvaluator.IsStackEffectivelyCollectable(stack, metaCheck)
+                    || InventoryValidityEvaluator.IsCollectableUncertain(container, stack, metaCheck))
                 {
                     continue;
                 }
@@ -431,8 +432,9 @@ public static class StackFragmentationAnalyzer
 
             var minNq = CalcMinSlots(bucket.NqQuantity, stackSize);
             var minHq = CalcMinSlots(bucket.HqQuantity, stackSize);
-            var totalQty = bucket.NqQuantity + bucket.HqQuantity;
-            var minCombined = CalcMinSlots(totalQty, stackSize);
+            var totalQtyLong = (long)bucket.NqQuantity + bucket.HqQuantity;
+            var totalQty = (int)Math.Min(int.MaxValue, totalQtyLong);
+            var minCombined = CalcMinSlotsLong(totalQtyLong, stackSize);
             var extraSave = (minNq + minHq) - minCombined;
             if (extraSave <= 0)
             {
@@ -495,7 +497,10 @@ public static class StackFragmentationAnalyzer
         return new StackFragmentationReport(mergeableList, mixedList, mergeLookup, mixedLookup);
     }
 
-    public static int CalcMinSlots(int totalQuantity, uint stackSize)
+    public static int CalcMinSlots(int totalQuantity, uint stackSize) =>
+        CalcMinSlotsLong(totalQuantity, stackSize);
+
+    private static int CalcMinSlotsLong(long totalQuantity, uint stackSize)
     {
         if (totalQuantity <= 0)
         {
@@ -503,7 +508,14 @@ public static class StackFragmentationAnalyzer
         }
 
         var cap = Math.Max(1L, stackSize);
-        return (int)((totalQuantity + cap - 1L) / cap);
+        var slots = (totalQuantity + cap - 1L) / cap;
+        return slots >= int.MaxValue ? int.MaxValue : (int)slots;
+    }
+
+    private static int SaturateAdd(int left, int right)
+    {
+        var sum = (long)left + right;
+        return sum >= int.MaxValue ? int.MaxValue : (int)sum;
     }
 
     private static StackLocationSlice SelectRecommendedTarget(IReadOnlyList<StackLocationSlice> slices)
@@ -528,8 +540,8 @@ public static class StackFragmentationAnalyzer
             {
                 Representative = g.First(),
                 Scope = g.First().Scope,
-                NqQuantity = g.Where(static s => s.QualitySuffix == false).Sum(static s => s.TotalQuantity),
-                TotalQuantity = g.Sum(static s => s.TotalQuantity),
+                NqQuantity = g.Where(static s => s.QualitySuffix == false).Sum(static s => (long)s.TotalQuantity),
+                TotalQuantity = g.Sum(static s => (long)s.TotalQuantity),
                 SortOrder = g.Min(static s => s.SortOrder),
                 BaseName = g.First().BaseLocationName,
             })
@@ -623,10 +635,10 @@ public static class StackFragmentationAnalyzer
         public void Add(int page, int quantity)
         {
             this.SlotCount++;
-            this.TotalQuantity += quantity;
+            this.TotalQuantity = SaturateAdd(this.TotalQuantity, quantity);
             this.slotQuantities.Add(quantity);
             this.qtyByPage.TryGetValue(page, out var existing);
-            this.qtyByPage[page] = existing + quantity;
+            this.qtyByPage[page] = SaturateAdd(existing, quantity);
         }
 
         public StackLocationSlice ToSlice(uint stackSize)
@@ -638,7 +650,7 @@ public static class StackFragmentationAnalyzer
                 if (qty > 0 && qty < stackSize)
                 {
                     partialSlots++;
-                    partialQty += qty;
+                    partialQty = SaturateAdd(partialQty, qty);
                 }
             }
 
@@ -684,7 +696,7 @@ public static class StackFragmentationAnalyzer
         public void AddSlot(InventoryScope scope, string locKey, string locName, int locOrder, int page, int qty)
         {
             this.TotalSlots++;
-            this.TotalQuantity += qty;
+            this.TotalQuantity = SaturateAdd(this.TotalQuantity, qty);
 
             if (!this.locations.TryGetValue(locKey, out var loc))
             {
@@ -726,12 +738,12 @@ public static class StackFragmentationAnalyzer
             if (isHq)
             {
                 this.HqSlots++;
-                this.HqQuantity += qty;
+                this.HqQuantity = SaturateAdd(this.HqQuantity, qty);
             }
             else
             {
                 this.NqSlots++;
-                this.NqQuantity += qty;
+                this.NqQuantity = SaturateAdd(this.NqQuantity, qty);
             }
 
             var qSuffix = isHq ? "HQ" : "NQ";

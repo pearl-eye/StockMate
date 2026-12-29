@@ -38,6 +38,12 @@ internal sealed partial class FeaturesView
     private bool pendingOpenTargetAfterRetrieve;
     private List<StackMergeItemRequest> pendingMergeRequests = [];
     private List<LowerQualityConfirmPreviewRow> pendingLowerPreviewRows = [];
+    private string? auditCharKey;
+    private DateTime auditSessionStartedAt;
+    private string pendingConfirmCharKey = string.Empty;
+    private DateTime pendingConfirmSessionStartedAt;
+    private long pendingConfirmSnapshotRev;
+    private long pendingConfirmOverrideRev;
     private string? lastMergeError;
 
     private sealed record LowerQualityConfirmPreviewRow(
@@ -391,7 +397,7 @@ internal sealed partial class FeaturesView
         }
 
         UiFormat.DrawSkippedDetailsPanel("分仓整理的提示和跳过原因", orgExec.SkippedDetails, "StockMateOrgSkippedDetails", UiFormat.ColorGold, 100f);
-        UiFormat.DrawSkippedDetailsPanel("上次合并物品的提示和跳过原因", stackMerge.SkippedDetails, "StockMateMergeSkippedDetails", UiFormat.ColorGold, UiTheme.Scaled(100f));
+        UiFormat.DrawSkippedDetailsPanel("上次合并物品的提示和跳过原因", stackMerge.SkippedDetails, "StockMateMergeSkippedDetails", UiFormat.ColorGold, 100f);
         UiFormat.DrawSkippedDetailsPanel("上次取出材料的提示和跳过原因", restock.SkippedDetails, "StockMateRestockSkippedDetails", UiFormat.ColorGold);
         UiFormat.DrawSkippedDetailsPanel("上次批量处理跳过的物品", disposal.SkippedDetails, "StockMateSkippedDetails", UiFormat.ColorWarning);
         UiFormat.DrawSkippedDetailsPanel("上次整仓对换跳过的物品", swapExec.SkippedDetails, "StockMateSwapStatusSkipped", UiFormat.ColorWarning);

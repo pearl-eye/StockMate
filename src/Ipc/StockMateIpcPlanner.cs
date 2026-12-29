@@ -77,7 +77,8 @@ public static class StockMateIpcPlanner
         CharacterInventorySnapshot? snapshot,
         Func<uint, ItemMetadata> resolveMetadata,
         IReadOnlyDictionary<(InventoryScope Scope, uint ItemId), (int Nq, int Hq)>? liveSaddleOverrides = null,
-        InventoryLiveContext? liveContext = null)
+        InventoryLiveContext? liveContext = null,
+        IReadOnlySet<InventoryScope>? liveOverriddenScopes = null)
     {
         var tasks = new List<SaddleBagWithdrawTask>();
         if (requests.Count == 0)
@@ -85,8 +86,10 @@ public static class StockMateIpcPlanner
             return tasks;
         }
 
-        var saddleCounts = CollectSaddleCounts(snapshot, liveSaddleOverrides, liveContext);
-        foreach (var req in requests)
+        var saddleCounts = CollectSaddleCounts(snapshot, liveSaddleOverrides, liveContext, liveOverriddenScopes);
+        // 优先规划 RequireHq == true 的请求并扣减库存，避免同一物品同时存在 HQ 与不限品质请求时重复分配同一批 HQ。
+        var orderedRequests = OrderRequestsHqFirst(requests);
+        foreach (var req in orderedRequests)
         {
             if (!req.IncludeSaddleBag || req.ItemId <= 19 || req.Quantity <= 0)
             {
@@ -117,7 +120,9 @@ public static class StockMateIpcPlanner
                     continue;
                 }
 
-                var available = req.RequireHq ? counts.Hq : counts.Nq + counts.Hq;
+                var available = req.RequireHq
+                    ? Math.Max(0, counts.Hq)
+                    : SaturateAdd(Math.Max(0, counts.Nq), Math.Max(0, counts.Hq));
                 if (available <= 0)
                 {
                     continue;
@@ -125,6 +130,7 @@ public static class StockMateIpcPlanner
 
                 var take = Math.Min(remaining, available);
                 tasks.Add(new SaddleBagWithdrawTask(scope, req.ItemId, itemName, stackSize, take, req.RequireHq));
+                saddleCounts[(scope, req.ItemId)] = ConsumeQualityCounts(counts, take, req.RequireHq);
                 remaining -= take;
             }
         }
@@ -148,7 +154,8 @@ public static class StockMateIpcPlanner
         }
 
         var retainerStock = CollectRetainerCounts(snapshot, liveRetainerMap, liveActiveRetainer, filterIds: null, liveContext);
-        foreach (var req in requests)
+        var orderedRequests = OrderRequestsHqFirst(requests);
+        foreach (var req in orderedRequests)
         {
             if (req.ItemId <= 19 || req.Quantity <= 0)
             {
@@ -171,28 +178,34 @@ public static class StockMateIpcPlanner
 
             var sources = retainerStock
                 .Where(entry => entry.ItemCounts.TryGetValue(req.ItemId, out var c)
-                    && (req.RequireHq ? c.Hq : c.Nq + c.Hq) > 0)
+                    && (req.RequireHq
+                        ? Math.Max(0, c.Hq)
+                        : SaturateAdd(Math.Max(0, c.Nq), Math.Max(0, c.Hq))) > 0)
                 .Select(entry =>
                 {
                     var c = entry.ItemCounts[req.ItemId];
-                    var available = req.RequireHq ? c.Hq : c.Nq + c.Hq;
-                    return (entry.RetainerKey, entry.Name, entry.SortOrder, Available: available);
+                    var available = req.RequireHq
+                        ? Math.Max(0, c.Hq)
+                        : SaturateAdd(Math.Max(0, c.Nq), Math.Max(0, c.Hq));
+                    return (Entry: entry, Available: available);
                 })
                 .OrderByDescending(static x => x.Available)
-                .ThenBy(static x => x.SortOrder)
+                .ThenBy(static x => x.Entry.SortOrder)
                 .ToList();
 
             foreach (var source in sources)
             {
                 var take = Math.Min(remaining, source.Available);
                 tasks.Add(new RecipeWithdrawTask(
-                    source.RetainerKey,
-                    source.Name,
+                    source.Entry.RetainerKey,
+                    source.Entry.Name,
                     req.ItemId,
                     itemName,
                     stackSize,
                     take,
                     req.RequireHq));
+                var currentCounts = source.Entry.ItemCounts[req.ItemId];
+                source.Entry.ItemCounts[req.ItemId] = ConsumeQualityCounts(currentCounts, take, req.RequireHq);
                 remaining -= take;
                 if (remaining == 0)
                 {
@@ -202,6 +215,61 @@ public static class StockMateIpcPlanner
         }
 
         return tasks;
+    }
+
+    /// <summary>
+    /// 按物品的背包 NQ/HQ 增量计算各提取请求的已满足数量：
+    /// 优先用新增 HQ 满足 RequireHq == true 的请求，剩余 HQ 再与新增 NQ 合并满足不限品质请求，避免同一批新增 HQ 被重复计入。
+    /// </summary>
+    public static Dictionary<(uint ItemId, bool RequireHq), int> ComputeSatisfiedFromBagDelta(
+        IReadOnlyList<IpcWithdrawItemRequest> requests,
+        IReadOnlyDictionary<uint, (int Nq, int Hq)> beforeBagByItem,
+        IReadOnlyDictionary<uint, (int Nq, int Hq)> afterBagByItem)
+    {
+        var satisfied = new Dictionary<(uint ItemId, bool RequireHq), int>();
+        if (requests.Count == 0)
+        {
+            return satisfied;
+        }
+
+        var remainingDelta = new Dictionary<uint, (int Nq, int Hq)>();
+        foreach (var req in requests)
+        {
+            if (req.ItemId <= 19 || remainingDelta.ContainsKey(req.ItemId))
+            {
+                continue;
+            }
+
+            var before = beforeBagByItem.GetValueOrDefault(req.ItemId);
+            var after = afterBagByItem.GetValueOrDefault(req.ItemId);
+            remainingDelta[req.ItemId] = (
+                Math.Max(0, after.Nq - before.Nq),
+                Math.Max(0, after.Hq - before.Hq));
+        }
+
+        foreach (var req in OrderRequestsHqFirst(requests))
+        {
+            if (req.ItemId <= 19 || req.Quantity <= 0)
+            {
+                continue;
+            }
+
+            var key = (req.ItemId, req.RequireHq);
+            if (!remainingDelta.TryGetValue(req.ItemId, out var delta))
+            {
+                satisfied[key] = 0;
+                continue;
+            }
+
+            var available = req.RequireHq
+                ? delta.Hq
+                : SaturateAdd(delta.Nq, delta.Hq);
+            var used = Math.Min(req.Quantity, available);
+            satisfied[key] = used;
+            remainingDelta[req.ItemId] = ConsumeQualityCounts(delta, used, req.RequireHq);
+        }
+
+        return satisfied;
     }
 
     public static bool ComputeHasFreshRetainerScan(
@@ -531,19 +599,67 @@ public static class StockMateIpcPlanner
 
     private static long Positive(long? value) => value is > 0 ? value.Value : 0L;
 
+    private static int SaturateAdd(int a, int b) => (int)Math.Min((long)a + b, int.MaxValue);
+
+    private static List<IpcWithdrawItemRequest> OrderRequestsHqFirst(IReadOnlyList<IpcWithdrawItemRequest> requests)
+    {
+        var ordered = new List<IpcWithdrawItemRequest>(requests.Count);
+        foreach (var req in requests)
+        {
+            if (req.RequireHq)
+            {
+                ordered.Add(req);
+            }
+        }
+
+        foreach (var req in requests)
+        {
+            if (!req.RequireHq)
+            {
+                ordered.Add(req);
+            }
+        }
+
+        return ordered;
+    }
+
+    private static (int Nq, int Hq) ConsumeQualityCounts((int Nq, int Hq) counts, int take, bool requireHq)
+    {
+        var nq = Math.Max(0, counts.Nq);
+        var hq = Math.Max(0, counts.Hq);
+        if (take <= 0)
+        {
+            return (nq, hq);
+        }
+
+        if (requireHq)
+        {
+            return (nq, Math.Max(0, hq - take));
+        }
+
+        var takeNq = Math.Min(take, nq);
+        var takeHq = take - takeNq;
+        return (nq - takeNq, Math.Max(0, hq - takeHq));
+    }
+
     private static void AddCounts(Dictionary<uint, (int Nq, int Hq)> map, uint itemId, bool isHq, int qty)
     {
         map.TryGetValue(itemId, out var cur);
-        map[itemId] = isHq ? (cur.Nq, cur.Hq + qty) : (cur.Nq + qty, cur.Hq);
+        map[itemId] = isHq
+            ? (cur.Nq, SaturateAdd(cur.Hq, qty))
+            : (SaturateAdd(cur.Nq, qty), cur.Hq);
     }
 
     private static Dictionary<(InventoryScope Scope, uint ItemId), (int Nq, int Hq)> CollectSaddleCounts(
         CharacterInventorySnapshot? snapshot,
         IReadOnlyDictionary<(InventoryScope Scope, uint ItemId), (int Nq, int Hq)>? liveOverrides,
-        InventoryLiveContext? liveContext = null)
+        InventoryLiveContext? liveContext = null,
+        IReadOnlySet<InventoryScope>? liveOverriddenScopes = null)
     {
         var map = new Dictionary<(InventoryScope Scope, uint ItemId), (int Nq, int Hq)>();
-        var overriddenScopes = new HashSet<InventoryScope>();
+        var overriddenScopes = liveOverriddenScopes is not null
+            ? new HashSet<InventoryScope>(liveOverriddenScopes)
+            : new HashSet<InventoryScope>();
         if (liveOverrides is not null)
         {
             foreach (var (key, value) in liveOverrides)
@@ -589,7 +705,9 @@ public static class StockMateIpcPlanner
 
                 var key = (container.Scope, stack.ItemId);
                 map.TryGetValue(key, out var cur);
-                map[key] = stack.IsHq ? (cur.Nq, cur.Hq + stack.Quantity) : (cur.Nq + stack.Quantity, cur.Hq);
+                map[key] = stack.IsHq
+                    ? (cur.Nq, SaturateAdd(cur.Hq, stack.Quantity))
+                    : (SaturateAdd(cur.Nq, stack.Quantity), cur.Hq);
             }
         }
 

@@ -51,6 +51,8 @@ internal sealed partial class WhitelistView
 
     private bool requestClearAllPopup;
     private bool clearAllPopupOpen;
+    private uint rowGroupPopupItemId;
+    private bool requestRowGroupPopup;
     private int requestedSubTab = -1;
     private string? toastMessage;
     private long toastTick;

@@ -431,66 +431,66 @@ public sealed partial class MarketPriceCache
     {
         lock (this.saveLock)
         {
-            if (this.disposed)
-            {
-                return;
-            }
-
-            if (stopping)
-            {
-                lock (this.updateLock)
-                {
-                    this.disposed = true;
-                    this.saveScheduled = false;
-                }
-            }
-            else
-            {
-                lock (this.updateLock)
-                {
-                    this.saveScheduled = false;
-                }
-            }
-
-            var currentMutation = Volatile.Read(ref this.mutationVersion);
-            if (currentMutation == Volatile.Read(ref this.savedMutationVersion))
-            {
-                return;
-            }
-
-            bool needDiskMerge;
-            bool isCleared;
-            long currentEpoch;
             lock (this.updateLock)
             {
-                isCleared = this.clearedExplicitly;
-                currentEpoch = this.epoch;
-                needDiskMerge = !isCleared && (!this.initialLoadCompleted || this.loadHadIoFailure) && File.Exists(this.path);
-            }
-
-            if (needDiskMerge)
-            {
-                // 写入前确保磁盘中仍可读的历史记录已合并，避免覆盖老用户报价。
-                var diskSnapshots = this.ReadFileSnapshots(this.path, currentEpoch, CancellationToken.None, out var stillFailed, out _);
-                if (stillFailed)
+                if (this.disposed)
                 {
                     return;
                 }
 
-                lock (this.updateLock)
+                if (stopping)
                 {
-                    if (!this.clearedExplicitly && currentEpoch == this.epoch)
-                    {
-                        for (var i = 0; i < diskSnapshots.Count; i++)
-                        {
-                            this.UpsertLocked(diskSnapshots[i]);
-                        }
+                    this.disposed = true;
+                }
 
-                        this.loadHadIoFailure = false;
-                        this.initialLoadCompleted = true;
+                this.saveScheduled = false;
+            }
+
+            this.SaveLockedCore();
+        }
+    }
+
+    private void SaveLockedCore()
+    {
+        var currentMutation = Volatile.Read(ref this.mutationVersion);
+        if (currentMutation == Volatile.Read(ref this.savedMutationVersion))
+        {
+            return;
+        }
+
+        bool needDiskMerge;
+        bool isCleared;
+        long currentEpoch;
+        lock (this.updateLock)
+        {
+            isCleared = this.clearedExplicitly;
+            currentEpoch = this.epoch;
+            needDiskMerge = !isCleared && (!this.initialLoadCompleted || this.loadHadIoFailure) && File.Exists(this.path);
+        }
+
+        if (needDiskMerge)
+        {
+            // 写入前确保磁盘中仍可读的历史记录已合并，避免覆盖老用户报价。
+            var diskSnapshots = this.ReadFileSnapshots(this.path, currentEpoch, CancellationToken.None, out var stillFailed, out _);
+            if (stillFailed)
+            {
+                return;
+            }
+
+            lock (this.updateLock)
+            {
+                if (!this.clearedExplicitly && currentEpoch == this.epoch)
+                {
+                    for (var i = 0; i < diskSnapshots.Count; i++)
+                    {
+                        this.UpsertLocked(diskSnapshots[i]);
                     }
+
+                    this.loadHadIoFailure = false;
+                    this.initialLoadCompleted = true;
                 }
             }
+        }
 
             var cutoff = this.clock.GetUtcNow().AddDays(-RetentionDays);
             var pruned = false;
@@ -593,7 +593,6 @@ public sealed partial class MarketPriceCache
                 {
                 }
             }
-        }
     }
 
     private bool HasNonEmptyFile(string filePath)

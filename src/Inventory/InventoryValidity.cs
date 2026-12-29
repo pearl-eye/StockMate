@@ -521,9 +521,13 @@ public static class InventoryValidityEvaluator
         }
         else
         {
-            if (presentCount == expectedPages && hasCollectableMetadata)
+            if (presentCount == expectedPages && freshCount == expectedPages && hasCollectableMetadata)
             {
                 freshness = InventoryDataFreshness.Current;
+            }
+            else if (freshCount > 0)
+            {
+                freshness = InventoryDataFreshness.Partial;
             }
             else if (!hasCollectableMetadata)
             {
@@ -531,7 +535,7 @@ public static class InventoryValidityEvaluator
             }
             else
             {
-                freshness = InventoryDataFreshness.Partial;
+                freshness = InventoryDataFreshness.Historical;
             }
         }
 

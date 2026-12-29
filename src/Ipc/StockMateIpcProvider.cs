@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
+using System.Threading;
 using Dalamud.Game.Inventory;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Ipc;
@@ -89,7 +90,10 @@ public sealed class StockMateIpcProvider : IDisposable
     private readonly ICallGateProvider<string, bool> cancelLocalRefreshProvider;
     private readonly ICallGateProvider<long> inventoryRevisionProvider;
 
-    private bool disposed;
+    private static readonly TimeSpan MainThreadCallTimeout = TimeSpan.FromSeconds(3);
+
+    private readonly CancellationTokenSource disposeCts = new();
+    private volatile bool disposed;
 
     public StockMateIpcProvider(
         IDalamudPluginInterface pluginInterface,
@@ -150,6 +154,14 @@ public sealed class StockMateIpcProvider : IDisposable
         }
 
         this.disposed = true;
+        try
+        {
+            this.disposeCts.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+
         this.UnregisterSafe(IpcApiVersion, () => this.apiVersionProvider.UnregisterFunc());
         this.UnregisterSafe(IpcIsReady, () => this.isReadyProvider.UnregisterFunc());
         this.UnregisterSafe(IpcIsBusy, () => this.isBusyProvider.UnregisterFunc());
@@ -166,6 +178,13 @@ public sealed class StockMateIpcProvider : IDisposable
         this.UnregisterSafe(IpcGetLocalInventoryRefreshStatus, () => this.localRefreshStatusProvider.UnregisterFunc());
         this.UnregisterSafe(IpcCancelLocalInventoryRefresh, () => this.cancelLocalRefreshProvider.UnregisterFunc());
         this.UnregisterSafe(IpcInventoryRevision, () => this.inventoryRevisionProvider.UnregisterFunc());
+        try
+        {
+            this.disposeCts.Dispose();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
     }
 
     private void UnregisterSafe(string name, Action unregister)
@@ -514,7 +533,26 @@ public sealed class StockMateIpcProvider : IDisposable
                 return func();
             }
 
-            return this.framework.RunOnFrameworkThread(func).GetAwaiter().GetResult();
+            using var timeoutCts = new CancellationTokenSource(MainThreadCallTimeout);
+            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(this.disposeCts.Token, timeoutCts.Token);
+            return this.framework
+                .RunOnFrameworkThread(() => this.disposed || this.framework.IsFrameworkUnloading ? fallbackFactory() : func())
+                .WaitAsync(linkedCts.Token)
+                .GetAwaiter()
+                .GetResult();
+        }
+        catch (OperationCanceledException)
+        {
+            if (!this.disposed && !this.framework.IsFrameworkUnloading)
+            {
+                this.log.Warning("[StockMate] IPC 主线程调用等待超时或被取消，已返回回退结果。");
+            }
+
+            return fallbackFactory();
+        }
+        catch (ObjectDisposedException)
+        {
+            return fallbackFactory();
         }
         catch (Exception ex)
         {

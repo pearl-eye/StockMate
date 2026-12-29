@@ -45,6 +45,7 @@ internal sealed class StockMateUiHost : IStockMateUiHost
     private bool isNativeInitializing;
     private long transitionVersion;
     private bool notifyNextFailure;
+    private CancellationToken activeInitExternalToken;
     private CancellationTokenSource? activeInitCts;
     private Task? activationLoopTask;
     private bool isDisposing;
@@ -178,22 +179,29 @@ internal sealed class StockMateUiHost : IStockMateUiHost
             this.nativeFallbackActive = false;
             this.nativeFallbackReason = null;
             this.notifyNextFailure = true;
-            var cts = this.CreateOrReuseInitCancellationLocked();
-            if (cancellationToken.CanBeCanceled)
-            {
-                externalCancelReg = cancellationToken.Register(static state => CancelSafe((CancellationTokenSource)state!), cts);
-            }
-
+            this.activeInitExternalToken = cancellationToken;
+            this.CreateOrReuseInitCancellationLocked();
             waitTask = this.EnsureActivationLoopRunningLocked();
         }
 
         try
         {
+            if (cancellationToken.CanBeCanceled)
+            {
+                externalCancelReg = cancellationToken.Register(
+                    static state => ((StockMateUiHost)state!).CancelActiveInit(),
+                    this);
+            }
+
             await waitTask.ConfigureAwait(false);
         }
         finally
         {
             externalCancelReg.Dispose();
+            lock (this.stateLock)
+            {
+                this.activeInitExternalToken = CancellationToken.None;
+            }
         }
 
         cancellationToken.ThrowIfCancellationRequested();
@@ -274,7 +282,7 @@ internal sealed class StockMateUiHost : IStockMateUiHost
             else
             {
                 var backend = this.GetOrCreateNativeBackendLocked();
-                if (backend is not null && backend.IsReady && this.activationLoopTask is null)
+                if (backend is not null && backend.IsReady && this.activationLoopTask is null or { IsCompleted: true })
                 {
                     this.activeAttachedEngine = UiRenderEngine.NativeAddonToolkit;
                     this.isNativeInitializing = false;
@@ -463,12 +471,33 @@ internal sealed class StockMateUiHost : IStockMateUiHost
     {
         if (this.activeInitCts is { IsCancellationRequested: false } existing)
         {
+            if (this.activeInitExternalToken.IsCancellationRequested)
+            {
+                CancelSafe(existing);
+            }
+
             return existing;
         }
 
         var next = new CancellationTokenSource();
+        if (this.activeInitExternalToken.IsCancellationRequested)
+        {
+            CancelSafe(next);
+        }
+
         this.activeInitCts = next;
         return next;
+    }
+
+    private void CancelActiveInit()
+    {
+        CancellationTokenSource? cts;
+        lock (this.stateLock)
+        {
+            cts = this.activeInitCts;
+        }
+
+        CancelSafe(cts);
     }
 
     private Task EnsureActivationLoopRunningLocked()
@@ -479,7 +508,7 @@ internal sealed class StockMateUiHost : IStockMateUiHost
         }
 
         this.isNativeInitializing = true;
-        var task = this.RunNativeActivationLoopAsync();
+        var task = Task.Run(this.RunNativeActivationLoopAsync);
         this.activationLoopTask = task;
         return task;
     }

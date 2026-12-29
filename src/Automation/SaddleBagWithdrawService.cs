@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Plugin.Services;
 using StockMate.Inventory;
 
@@ -135,7 +136,7 @@ public sealed class SaddleBagWithdrawService : IDisposable
         {
             this.work.Enqueue(task);
             var key = (task.ItemId, task.RequireHq);
-            this.remaining[key] = this.remaining.GetValueOrDefault(key) + task.QuantityNeeded;
+            this.remaining[key] = (int)Math.Min((long)this.remaining.GetValueOrDefault(key) + task.QuantityNeeded, int.MaxValue);
         }
 
         this.taskLog.RecentLogs.Clear();
@@ -187,7 +188,10 @@ public sealed class SaddleBagWithdrawService : IDisposable
     }
 
     private bool IsBellSessionPresent() =>
-        this.navigation.IsBellInterfaceAvailable() || this.bellInteract?.IsBellEngaged == true;
+        this.navigation.IsBellInterfaceAvailable()
+        || this.bellInteract?.IsBellEngaged == true
+        || RetainerAddonHelper.IsAddonVisible(this.gameGui, RetainerAddonHelper.TalkAddon)
+        || this.condition[ConditionFlag.OccupiedSummoningBell];
 
     private void Enter(Phase next, DateTime now, string description)
     {
@@ -245,6 +249,13 @@ public sealed class SaddleBagWithdrawService : IDisposable
             return;
         }
 
+        if (this.phase is Phase.Moving or Phase.Verifying
+            && !RetainerAddonHelper.IsAnySaddleBagOpen(this.gameGui))
+        {
+            this.Abort("陆行鸟鞍囊已关闭，已停止从陆行鸟鞍囊提取物品。");
+            return;
+        }
+
         switch (this.phase)
         {
             case Phase.ClosingBell:
@@ -297,7 +308,9 @@ public sealed class SaddleBagWithdrawService : IDisposable
             RetainerAddonHelper.TryCloseAddon(this.gameGui, RetainerAddonHelper.RetainerListAddon);
             this.navigation.LastActionAtUtc = now;
         }
-        else if (this.navigation.IsBellInterfaceAvailable())
+        else if (this.closingActiveRetainer
+            || this.navigation.IsBellInterfaceAvailable()
+            || RetainerAddonHelper.IsAddonVisible(this.gameGui, RetainerAddonHelper.TalkAddon))
         {
             if (!this.closingActiveRetainer)
             {

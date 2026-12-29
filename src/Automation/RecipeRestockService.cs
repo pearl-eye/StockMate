@@ -141,7 +141,7 @@ public sealed class RecipeRestockService : IDisposable
         foreach (var task in this.plan)
         {
             var key = (task.ItemId, task.RequireHq);
-            this.remaining[key] = this.remaining.GetValueOrDefault(key) + task.QuantityNeeded;
+            this.remaining[key] = (int)Math.Min((long)this.remaining.GetValueOrDefault(key) + task.QuantityNeeded, int.MaxValue);
         }
         this.taskLog.RecentLogs.Clear();
         this.taskLog.SkippedDetails.Clear();

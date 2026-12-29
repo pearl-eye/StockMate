@@ -5,6 +5,7 @@ using Dalamud.Bindings.ImGui;
 using StockMate.Inventory;
 using StockMate.Market;
 using StockMate.Presentation;
+using StockMate.Ui;
 
 namespace StockMate.Windows;
 
@@ -92,9 +93,18 @@ internal sealed partial class InventoryView
         }
 
         this.RequestSelected();
-        this.confirmModal.Open(this.scope, action, this.model.GetSelectionSummary().Rows,
-            () => this.model.ClearSelection(), () => this.model.GetSelectionSummary().Rows,
-            this.model.UnselectDisposalHighValueWarningItems);
+        this.confirmModal.Open(
+            this.scope,
+            action,
+            this.model.GetSelectionSummary().Rows,
+            () => this.model.ClearSelection(),
+            () =>
+            {
+                InventoryPageModelBinder.EnsureSynced(this.model, this.plugin);
+                return this.model.GetSelectionSummary().Rows;
+            },
+            this.model.UnselectDisposalHighValueWarningItems,
+            () => !this.model.TransferOnly);
     }
 
     private void RequestVisible()

@@ -45,6 +45,7 @@ public sealed class RetainerAutoScanService : IDisposable
     private int currentIndex;
     private ulong startContentId;
     private DateTime stateEnteredAtUtc;
+    private DateTime bellEngagedAtUtc;
     private DateTime bellLostSinceUtc;
 
     public RetainerAutoScanService(
@@ -172,6 +173,7 @@ public sealed class RetainerAutoScanService : IDisposable
         this.CompletedCount = 0;
         this.SkippedCount = 0;
         this.startContentId = this.playerState.ContentId;
+        this.bellEngagedAtUtc = default;
         this.bellLostSinceUtc = default;
 
         if (!this.navigation.IsListReady())
@@ -353,6 +355,11 @@ public sealed class RetainerAutoScanService : IDisposable
             return;
         }
 
+        if (this.bellEngagedAtUtc == default)
+        {
+            this.bellEngagedAtUtc = now;
+        }
+
         if (this.IsOtherTaskRunning?.Invoke() == true)
         {
             this.Finish(AutoScanStatus.Aborted, "其他自动任务已启动，已取消扫描。", printChat: true);
@@ -370,7 +377,7 @@ public sealed class RetainerAutoScanService : IDisposable
                 return;
             }
 
-            if ((now - this.stateEnteredAtUtc).TotalSeconds > 10)
+            if ((now - this.bellEngagedAtUtc).TotalSeconds > 10)
             {
                 this.Finish(AutoScanStatus.Aborted, "雇员列表未加载，扫描已停止。", printChat: true);
             }

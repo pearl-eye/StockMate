@@ -72,6 +72,7 @@ public sealed class MainWindow : Window, IDisposable
     public override void OnClose()
     {
         this.DeactivateInventoryView(this.activePage);
+        this.confirmModal.Close();
         this.marketModal.Close();
         this.settingsView.CloseModals(isDisposing: false);
         this.plugin.Market.CancelBackgroundQueue();
@@ -91,6 +92,7 @@ public sealed class MainWindow : Window, IDisposable
         this.playerBagView.OnDeactivated();
         this.saddleBagView.OnDeactivated();
         this.premiumSaddleBagView.OnDeactivated();
+        this.confirmModal.Close();
         this.marketModal.Close();
         this.settingsView.CloseModals(isDisposing: true);
     }
@@ -559,6 +561,7 @@ public sealed class MainWindow : Window, IDisposable
         }
 
         this.DeactivateInventoryView(this.activePage);
+        this.confirmModal.Close();
         this.activePage = nextPage;
         this.plugin.Market.CancelVisibleQueue();
     }

@@ -172,8 +172,8 @@ public sealed class BellInteractService : IDisposable
 
     private string GetBlockingReason(bool ignoreAutomationLock = false, bool ignoreEnableSetting = false)
     {
-        if (!ignoreEnableSetting && !this.overrideEnableActive && !this.isEnabled()) return "自动打开传唤铃的功能已关闭。";
-        if (!ignoreAutomationLock && !this.allowDuringAutomation && this.isAnyAutomationRunning()) return "请先停止其他自动任务。";
+        if (!ignoreEnableSetting && !(this.IsPending && this.overrideEnableActive) && !this.isEnabled()) return "自动打开传唤铃的功能已关闭。";
+        if (!ignoreAutomationLock && !(this.IsPending && this.allowDuringAutomation) && this.isAnyAutomationRunning()) return "请先停止其他自动任务。";
         if (!this.clientState.IsLoggedIn || !this.playerState.IsLoaded || this.objects.LocalPlayer == null)
             return "请等待角色加载完成。";
         if (this.condition.Any(ConditionFlag.BetweenAreas, ConditionFlag.BetweenAreas51, ConditionFlag.LoggingOut))
@@ -245,6 +245,12 @@ public sealed class BellInteractService : IDisposable
         }
 
         var index = this.session.Step(now, owner, zone, false, string.Empty, candidates);
+        if (!this.IsPending)
+        {
+            this.allowDuringAutomation = false;
+            this.overrideEnableActive = false;
+        }
+
         if (index < 0)
         {
             return;
