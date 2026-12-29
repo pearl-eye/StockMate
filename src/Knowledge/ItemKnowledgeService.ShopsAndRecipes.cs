@@ -254,7 +254,7 @@ public sealed partial class ItemKnowledgeService
             }
         }
 
-        var visitedHandlers = new HashSet<uint>();
+        var visitedHandlers = new Dictionary<uint, int>();
         foreach (var npc in enpcSheet)
         {
             token.ThrowIfCancellationRequested();
@@ -285,7 +285,7 @@ public sealed partial class ItemKnowledgeService
     private static void ResolveShopHandler(
         uint handlerId,
         int depth,
-        HashSet<uint> visitedHandlers,
+        Dictionary<uint, int> visitedHandlers,
         ActiveShopGraph graph,
         ExcelSheet<TopicSelect>? topicSelectSheet,
         ExcelSheet<PreHandler>? preHandlerSheet,
@@ -293,7 +293,7 @@ public sealed partial class ItemKnowledgeService
         SubrowExcelSheet<CustomTalkNestHandlers>? customTalkNestSheet,
         ExcelSheet<FateShop>? fateShopSheet)
     {
-        if (handlerId == 0 || depth > 4)
+        if (handlerId == 0)
         {
             return;
         }
@@ -310,10 +310,17 @@ public sealed partial class ItemKnowledgeService
             return;
         }
 
-        if (!visitedHandlers.Add(handlerId))
+        if (depth > 4)
         {
             return;
         }
+
+        if (visitedHandlers.TryGetValue(handlerId, out var previousDepth) && previousDepth <= depth)
+        {
+            return;
+        }
+
+        visitedHandlers[handlerId] = depth;
 
         if (topicSelectSheet is not null && topicSelectSheet.TryGetRow(handlerId, out var topicSelect))
         {

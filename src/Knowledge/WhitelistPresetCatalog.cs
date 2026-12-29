@@ -655,6 +655,7 @@ public static class WhitelistPresetExpander
             }
 
             seen.Clear();
+            seen.Add(target.ItemId);
             pending.Enqueue((getRecipes(target.ItemId), 1));
             while (pending.TryDequeue(out var next))
             {

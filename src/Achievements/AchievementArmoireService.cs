@@ -479,7 +479,9 @@ public sealed class AchievementArmoireService
         var cachedUnlockedSet = snapshot is not null && snapshot.UnlockedActionsScannedAtUtc != default
             ? new HashSet<uint>(snapshot.UnlockedAchievementItemIds)
             : null;
-        var liveUnlockedIds = new HashSet<uint>();
+        var mergedUnlockedIds = cachedUnlockedSet is not null
+            ? new HashSet<uint>(cachedUnlockedSet)
+            : new HashSet<uint>();
         var observedLiveUnlock = false;
 
         var hasCabinetData = ownership.HasCabinetData;
@@ -507,11 +509,12 @@ public sealed class AchievementArmoireService
                             uiState->IsItemActionUnlocked(itemExdPtr));
                         if (unlockStatus == ItemUnlockStatus.Unlocked)
                         {
-                            liveUnlockedIds.Add(entry.ItemId);
+                            mergedUnlockedIds.Add(entry.ItemId);
                             observedLiveUnlock = true;
                         }
-                        else if (unlockStatus == ItemUnlockStatus.NotUnlocked)
+                        else if (unlockStatus is ItemUnlockStatus.NotUnlocked or ItemUnlockStatus.NotApplicable)
                         {
+                            mergedUnlockedIds.Remove(entry.ItemId);
                             observedLiveUnlock = true;
                         }
                     }
@@ -560,9 +563,9 @@ public sealed class AchievementArmoireService
             });
         }
 
-        if (snapshot is not null && observedLiveUnlock)
+        if (snapshot is not null && this.inventory.IsCurrentCharacterReady && observedLiveUnlock)
         {
-            var sortedUnlockedIds = liveUnlockedIds.ToList();
+            var sortedUnlockedIds = mergedUnlockedIds.ToList();
             sortedUnlockedIds.Sort();
             if (snapshot.UnlockedActionsScannedAtUtc == default
                 || snapshot.UnlockedActionsScannedAtUtc < this.inventory.SessionStartedAtUtc

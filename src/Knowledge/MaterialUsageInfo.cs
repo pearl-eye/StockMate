@@ -388,7 +388,9 @@ public static class MaterialUsageIndexBuilder
             levels.Add(id, entries[0].RecipeLevel);
             foreach (var entry in entries)
             {
-                if (!entry.IsQuestExclusive && direct.ContainsKey(entry.ResultItemId))
+                if (!entry.IsQuestExclusive
+                    && direct.TryGetValue(entry.ResultItemId, out var productEntries)
+                    && !productEntries[0].IsQuestExclusive)
                 {
                     links.Add((id, entry.ResultItemId));
                 }

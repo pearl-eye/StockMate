@@ -214,18 +214,22 @@ public sealed class CharacterAchievementReader
         var bitmapSpan = new ReadOnlySpan<byte>((byte*)achievement + RewardBitmapOffset, RewardBitmapByteLength);
         var bitmapBase64 = Convert.ToBase64String(bitmapSpan);
 
+        var sessionStart = this.inventory.SessionStartedAtUtc;
+        var effectiveNow = nowUtc >= sessionStart ? nowUtc : sessionStart;
         var changed = snapshot.AchievementsScannedAtUtc == default
+            || snapshot.AchievementsScannedAtUtc < sessionStart
+            || force
             || !string.Equals(snapshot.AchievementRewardBitmapBase64, bitmapBase64, StringComparison.Ordinal)
             || !snapshot.CompletedAchievementIds.SequenceEqual(completed);
 
-        this.lastCacheSyncUtc = nowUtc;
+        this.lastCacheSyncUtc = effectiveNow;
         if (changed)
         {
             snapshot.CompletedAchievementIds = completed;
             snapshot.AchievementRewardBitmapBase64 = bitmapBase64;
-            snapshot.AchievementsScannedAtUtc = nowUtc;
-            snapshot.UpdatedAtUtc = nowUtc;
-            this.inventory.MarkSnapshotModified(nowUtc);
+            snapshot.AchievementsScannedAtUtc = effectiveNow;
+            snapshot.UpdatedAtUtc = effectiveNow;
+            this.inventory.MarkSnapshotModified(effectiveNow);
             this.RefreshMemoryCacheFromSnapshot(snapshot);
         }
     }
