@@ -226,6 +226,8 @@ internal sealed class InventoryRowViewModel
 
     public string SourceSummary { get; set; } = string.Empty;
 
+    internal IReadOnlyList<string>? SourceSummaryLocations { get; set; }
+
     public MaterialUsageSummary Usage { get; set; } = MaterialUsageSummary.Empty;
 
     private string? usageTooltip;

@@ -85,7 +85,14 @@ internal static class InventoryPageModelBinder
     // 行随规则、白名单和索引版本一同更新。长说明及特殊武器持有位置只在悬停时读取。
     public static string GetSourceSummary(InventoryRowViewModel row, Plugin plugin)
     {
-        if (row.SourceSummary.Length == 0)
+        if (!row.IsKnowledgeReady)
+        {
+            return row.SourceSummary;
+        }
+
+        // 收藏柜和投影台的位置快照可独立刷新，同一份快照复用原有说明。
+        var locations = row.IsSpecialWeapon ? plugin.SpecialWeapons.GetOwnershipLocations(row.ItemId) : null;
+        if (row.SourceSummary.Length == 0 || !ReferenceEquals(row.SourceSummaryLocations, locations))
         {
             row.SourceSummary = ManualOverrideEvaluator.Apply(
                 plugin.Knowledge.EvaluateItem(row.ItemId, plugin.Policy),
@@ -93,7 +100,8 @@ internal static class InventoryPageModelBinder
                 plugin.ManualOverrides.Get(row.ItemId),
                 row.DisplayName,
                 plugin.Configuration.AutoProtectSpecialWeapons,
-                row.IsSpecialWeapon ? plugin.SpecialWeapons.GetOwnershipLocations(row.ItemId) : null).DetailedTooltip;
+                locations).DetailedTooltip;
+            row.SourceSummaryLocations = locations;
         }
 
         return row.SourceSummary;
