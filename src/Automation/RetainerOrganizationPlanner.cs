@@ -13,7 +13,11 @@ namespace StockMate.Automation;
 /// </summary>
 public static class RetainerOrganizationPlanner
 {
-    public static bool MatchesRule(RetainerOrganizationRule rule, OrganizationItemFact fact)
+    public static bool MatchesRule(RetainerOrganizationRule rule, OrganizationItemFact fact) =>
+        MatchesRule(rule, fact, null, null);
+
+    internal static bool MatchesRule(RetainerOrganizationRule rule, OrganizationItemFact fact,
+        IReadOnlyList<string>? keywords, HashSet<uint>? explicitItems)
     {
         if (!rule.Enabled || !fact.CanOrganizeInAllItems)
         {
@@ -21,7 +25,7 @@ public static class RetainerOrganizationPlanner
         }
 
         // 指定物品直通命中（优先于所有分类与通用条件）
-        if (rule.TargetItemIds.Count > 0 && rule.TargetItemIds.Contains(fact.ItemId))
+        if (explicitItems?.Contains(fact.ItemId) ?? rule.TargetItemIds.Contains(fact.ItemId))
         {
             return true;
         }
@@ -29,23 +33,17 @@ public static class RetainerOrganizationPlanner
         var includeCrafting = rule.EffectiveIncludeCraftingMaterials;
         var hasOtherCategories = rule.HasNonCraftingCategoryFilter;
         var hasAnyCategory = includeCrafting || hasOtherCategories;
-        var hasUniversal = rule.HasUniversalFilterConditions;
-
-        if (!hasAnyCategory && !hasUniversal)
+        var nameKeywords = keywords ?? RetainerOrganizationRule.ParseNameKeywords(rule.NameKeywords);
+        if (!hasAnyCategory && nameKeywords.Count == 0 && !rule.HasUniversalFilterConditions)
         {
             // 未配置任何分类或通用条件时不匹配任何物品。
             return false;
         }
 
         // 通用筛选条件（适用于全部已选物品）
-        var nameKeywords = RetainerOrganizationRule.ParseNameKeywords(rule.NameKeywords);
-        if (nameKeywords.Count > 0)
+        if (nameKeywords.Count > 0 && !MatchesName(fact.DisplayName, nameKeywords))
         {
-            if (string.IsNullOrWhiteSpace(fact.DisplayName)
-                || !nameKeywords.Any(kw => fact.DisplayName.Contains(kw, StringComparison.OrdinalIgnoreCase)))
-            {
-                return false;
-            }
+            return false;
         }
 
         if (rule.MinItemLevel.HasValue && fact.ItemLevel < (uint)rule.MinItemLevel.Value)
@@ -92,8 +90,9 @@ public static class RetainerOrganizationPlanner
                 return true;
             }
 
-            if (rule.MaterialCategories.Any(group =>
-                    !RetainerOrganizationRule.IsCraftingMaterialCategoryGroup(group)
+            foreach (var group in rule.MaterialCategories)
+            {
+                if (!RetainerOrganizationRule.IsCraftingMaterialCategoryGroup(group)
                     && rule.MatchesNonCraftingCategoryGroup(
                         group,
                         fact.UiCategoryId,
@@ -102,9 +101,26 @@ public static class RetainerOrganizationPlanner
                         fact.IsWhitelisted,
                         fact.WhitelistGroupIds,
                         fact.SpecialWeaponGroup,
-                        fact.SpecialWeaponRole)))
+                        fact.SpecialWeaponRole))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static bool MatchesName(string name, IReadOnlyList<string> keywords)
+    {
+        if (!string.IsNullOrWhiteSpace(name))
+        {
+            for (var i = 0; i < keywords.Count; i++)
             {
-                return true;
+                if (name.Contains(keywords[i], StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
             }
         }
 
@@ -152,17 +168,9 @@ public static class RetainerOrganizationPlanner
     {
         foreach (var rule in rules)
         {
-            if (!rule.Enabled)
-            {
-                continue;
-            }
-
-            if (!rule.AssignedRetainerKeys.Any(availableStorageKeys.Contains))
-            {
-                continue;
-            }
-
-            if (MatchesRule(rule, fact))
+            var status = OrganizationRuleState.Classify(rule, OrganizationRuleState.HasEffectiveConditions(rule),
+                rule.AssignedRetainerKeys.Count(availableStorageKeys.Contains), 0);
+            if (OrganizationRuleState.IsActive(status) && MatchesRule(rule, fact))
             {
                 return rule;
             }
@@ -217,15 +225,28 @@ public static class RetainerOrganizationPlanner
             return OrganizationPlanResult.Empty;
         }
 
+        return BuildPlan(sourceScopes, new OrganizationRuleSet(rules, storageTargets), snapshot, storageTargets,
+            resolveFact, selectedEntryKeysFilter, resolveRuleTitle, context);
+    }
+
+    internal static OrganizationPlanResult BuildPlan(
+        OrganizationSourceScopes sourceScopes,
+        OrganizationRuleSet ruleSet,
+        CharacterInventorySnapshot snapshot,
+        IReadOnlyList<OrganizationStorageTarget> storageTargets,
+        Func<uint, OrganizationItemFact> resolveFact,
+        IReadOnlySet<string>? selectedEntryKeysFilter = null,
+        Func<RetainerOrganizationRule, string>? resolveRuleTitle = null,
+        OrganizationPlanningContext? context = null)
+    {
+        var rules = ruleSet.Rules;
         string FormatTitle(RetainerOrganizationRule rule) => resolveRuleTitle?.Invoke(rule) ?? rule.GetEffectiveTitle();
 
         var storage = storageTargets.ToDictionary(
             static target => target.StorageKey,
             static target => new StorageSimState(target),
             StringComparer.Ordinal);
-        var available = storageTargets.Where(static t => t.CanExecute)
-            .Select(static t => t.StorageKey)
-            .ToHashSet(StringComparer.Ordinal);
+        var available = ruleSet.Available;
         foreach (var (key, equipment) in snapshot.RetainerEquippedByKey)
         {
             if (storage.TryGetValue(key, out var retainer))
@@ -234,8 +255,7 @@ public static class RetainerOrganizationPlanner
             }
         }
 
-        var allowNonMaterials = rules.Any(r =>
-            r.Enabled && r.MatchesNonMaterials && r.AssignedRetainerKeys.Any(available.Contains));
+        var allowNonMaterials = ruleSet.AllowNonMaterials;
         var facts = new Dictionary<uint, OrganizationItemFact>();
         var sources = new Dictionary<(string? Key, uint ItemId, bool IsHq), SourceGroup>();
         var player = new PlayerState(context ?? new OrganizationPlanningContext(true, true), snapshot.ArmoryAndEquippedItemIds);
@@ -303,24 +323,35 @@ public static class RetainerOrganizationPlanner
         }
 
         var pending = new List<Allocation>();
+        var matchedQuantities = new Dictionary<uint, long>();
         var alreadyInPlace = 0;
         var unmatched = 0;
         foreach (var group in sources.Values)
         {
-            var rule = MatchFirstActiveRule(rules, group.Fact, available);
+            var rule = ruleSet.Resolve(group.Fact).Winner?.Rule;
             if (rule is null)
             {
                 unmatched++;
                 continue;
             }
 
-            if (group.Source is not null && rule.AssignedRetainerKeys.Contains(group.Source.Target.StorageKey, StringComparer.Ordinal))
+            // 统计当前来源实际匹配的件数，包含已归位和容量不足的物品，按物品种类合并各来源与品质。
+            var selected = selectedEntryKeysFilter is null || selectedEntryKeysFilter.Contains(group.SelectionKey);
+            var inPlace = group.Source is not null
+                && rule.AssignedRetainerKeys.Contains(group.Source.Target.StorageKey, StringComparer.Ordinal);
+            if (selected || inPlace)
+            {
+                var id = group.Fact.ItemId;
+                matchedQuantities[id] = matchedQuantities.GetValueOrDefault(id) + group.Slots.Sum(s => (long)s.Quantity);
+            }
+
+            if (inPlace)
             {
                 alreadyInPlace++;
                 continue;
             }
 
-            if (selectedEntryKeysFilter is null || selectedEntryKeysFilter.Contains(group.SelectionKey))
+            if (selected)
             {
                 var candidates = rule.AssignedRetainerKeys.Where(available.Contains).Distinct(StringComparer.Ordinal)
                     .Select(key => storage[key]).ToList();
@@ -389,7 +420,10 @@ public static class RetainerOrganizationPlanner
             .ThenBy(m => m.TargetRetainerKey is null ? int.MaxValue : storage[m.TargetRetainerKey].Target.SortOrder)
             .ThenBy(static m => m.DisplayName, StringComparer.CurrentCulture)
             .ToList();
-        return new OrganizationPlanResult(sorted, projections, overflowByRule, alreadyInPlace, unmatched);
+        return new OrganizationPlanResult(sorted, projections, overflowByRule, alreadyInPlace, unmatched)
+        {
+            MatchedQuantities = matchedQuantities,
+        };
     }
 
     public static string BuildEntryKey(InventoryScope scope, string? storageKey, uint itemId, bool isHq)

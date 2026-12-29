@@ -58,6 +58,7 @@
     <Compile Include="../../src/Automation/OrganizationWindows.cs" />
     <Compile Include="../../src/Automation/RetainerOrganizationModels.cs" />
     <Compile Include="../../src/Automation/RetainerOrganizationPlanner.cs" />
+    <Compile Include="../../src/Automation/OrganizationRuleSet.cs" />
     <Compile Include="../../src/Market/MarketConfiguration.cs" />
     <Compile Include="../../src/Market/MarketPriceSnapshot.cs" />
     <Compile Include="../../src/Ipc/StockMateIpcModels.cs" />

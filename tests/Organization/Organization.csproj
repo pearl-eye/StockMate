@@ -56,5 +56,10 @@
     <Compile Include="../../src/Automation/RetainerSwapPlanner.cs" />
     <Compile Include="../../src/Automation/OrganizationExecution.cs" />
     <Compile Include="../../src/Automation/OrganizationTransfer.cs" />
+    <Compile Include="../../src/Automation/OrganizationRuleSet.cs" />
+    <Compile Include="../../src/Automation/OrganizationRuleConflicts.cs" />
+    <Compile Include="../../src/Automation/OrganizationRuleAnalysis.cs" />
+    <!-- 快捷转存与分仓规则并行开发，具备转存测试环境时一并验证。 -->
+    <Compile Remove="OrganizationRuleConflictTests.Transfer.cs" Condition="!Exists('InventoryTransferTests.cs')" />
   </ItemGroup>
 </Project>

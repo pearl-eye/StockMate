@@ -289,6 +289,9 @@ public sealed partial class ManualOverrideStore
         return count;
     }
 
+    // 分仓规则按物品一次检查所有分组，避免为每个分组复制整份白名单。
+    internal IEnumerable<ManualItemOverrideEntry> EnumerateEntries() => this.entries.Values;
+
     public IReadOnlyList<ManualItemOverrideEntry> GetAllEntries()
     {
         return this.entries.Values
