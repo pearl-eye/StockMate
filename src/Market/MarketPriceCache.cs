@@ -1,22 +1,25 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
-using System.Globalization;
 using System.IO;
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace StockMate.Market;
 
-public sealed class MarketPriceCache : IDisposable
+public sealed partial class MarketPriceCache : IDisposable
 {
     private const int RetentionDays = 90;
     private const int LoadRetryCount = 3;
     private const int LoadRetryDelayMs = 80;
+    private const int ChangeLogCapacity = 2048;
     private static readonly TimeSpan SaveDebounceDelay = TimeSpan.FromSeconds(5);
-    private static readonly TimeSpan PeriodicSaveInterval = TimeSpan.FromSeconds(120);
+    private static readonly TimeSpan MaxDirtyFlushDelay = TimeSpan.FromSeconds(30);
+    private static readonly byte[] OpenArrayBytes = "[\n"u8.ToArray();
+    private static readonly byte[] CommaNewLineBytes = ",\n"u8.ToArray();
+    private static readonly byte[] CloseArrayBytes = "\n]\n"u8.ToArray();
 
     private static readonly JsonSerializerOptions ReadJsonOptions = new()
     {
@@ -24,40 +27,133 @@ public sealed class MarketPriceCache : IDisposable
         NumberHandling = JsonNumberHandling.AllowReadingFromString,
     };
 
-    private readonly ConcurrentDictionary<string, MarketPriceSnapshot> entries = new();
+    private readonly record struct CacheKey(uint WorldId, uint ItemId);
+    private readonly record struct ChangeEntry(int Revision, uint ItemId);
+
+    private readonly ConcurrentDictionary<CacheKey, MarketPriceSnapshot> entries = new();
     private readonly ConcurrentDictionary<uint, MarketPriceSnapshot> regions = new();
+    private readonly ChangeEntry[] changeLog = new ChangeEntry[ChangeLogCapacity];
     private readonly object saveLock = new();
     private readonly object updateLock = new();
     private readonly string path;
     private readonly string backupPath;
     private readonly TimeProvider clock;
-    private readonly ITimer periodicTimer;
-    private readonly ITimer debounceTimer;
+    private readonly ITimer saveTimer;
+    private readonly CancellationTokenSource loadCts = new();
+    private readonly TaskCompletionSource initialLoadTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
     private int revision;
-    private int savedRevision;
+    private int fullInvalidationRevision;
+    private int minTrackedRevision;
+    private int changeLogHead;
+    private int changeLogCount;
+    private long epoch;
+    private long mutationVersion;
+    private long savedMutationVersion;
+    private bool saveScheduled;
+    private DateTimeOffset dirtySinceUtc;
+    private bool initialLoadStarted;
+    private bool initialLoadCompleted;
     private bool loadHadIoFailure;
     private bool clearedExplicitly;
     private bool disposed;
+    private int loadCtsRefs = 1;
+    private Task? initialLoadTask;
 
-    public MarketPriceCache(string configDir, TimeProvider? clock = null)
+    public MarketPriceCache(
+        string configDir,
+        TimeProvider? clock = null,
+        long initialEpoch = 1,
+        int initialRevision = 0,
+        bool deferLoad = false)
     {
         this.clock = clock ?? TimeProvider.System;
         this.path = Path.Combine(configDir, "market-prices-v1.json");
         this.backupPath = this.path + ".bak";
-        this.Load();
-        this.savedRevision = this.CacheRevision;
-        this.periodicTimer = this.clock.CreateTimer(_ => this.Save(false), null, PeriodicSaveInterval, PeriodicSaveInterval);
-        this.debounceTimer = this.clock.CreateTimer(_ => this.Save(false), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        this.epoch = initialEpoch;
+        this.revision = initialRevision;
+        this.fullInvalidationRevision = initialRevision;
+        this.minTrackedRevision = initialRevision;
+        this.saveTimer = this.clock.CreateTimer(_ => this.Save(false), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+
+        if (!deferLoad)
+        {
+            this.initialLoadStarted = true;
+            this.LoadIntoMemory(initialEpoch, CancellationToken.None);
+            this.initialLoadCompleted = true;
+            this.initialLoadTcs.TrySetResult();
+        }
     }
 
     public int CacheRevision => Volatile.Read(ref this.revision);
+    public long Epoch => Volatile.Read(ref this.epoch);
     public int Count => this.regions.Count;
     public string? LastError { get; private set; }
+    public bool HasUnsavedChanges => Volatile.Read(ref this.mutationVersion) != Volatile.Read(ref this.savedMutationVersion);
+    internal Task InitialLoadTask => this.initialLoadTask ?? Task.CompletedTask;
+
+    internal void StartBackgroundLoad(Task? prerequisite = null)
+    {
+        long targetEpoch;
+        lock (this.updateLock)
+        {
+            if (this.initialLoadStarted || this.disposed)
+            {
+                return;
+            }
+
+            this.initialLoadStarted = true;
+            targetEpoch = this.epoch;
+        }
+
+        Interlocked.Increment(ref this.loadCtsRefs);
+        var token = this.loadCts.Token;
+        this.initialLoadTask = Task.Run(async () =>
+        {
+            try
+            {
+                if (prerequisite != null)
+                {
+                    try
+                    {
+                        await prerequisite.WaitAsync(token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (token.IsCancellationRequested)
+                    {
+                        return;
+                    }
+                    catch (Exception)
+                    {
+                    }
+                }
+
+                if (token.IsCancellationRequested || targetEpoch != Volatile.Read(ref this.epoch))
+                {
+                    return;
+                }
+
+                this.LoadIntoMemory(targetEpoch, token);
+            }
+            finally
+            {
+                lock (this.updateLock)
+                {
+                    this.initialLoadCompleted = true;
+                }
+
+                this.initialLoadTcs.TrySetResult();
+                this.ReleaseLoadCts();
+            }
+        });
+    }
+
+    internal Task WaitForInitialLoadAsync(CancellationToken ct = default)
+        => this.initialLoadTcs.Task.IsCompleted ? Task.CompletedTask : this.initialLoadTcs.Task.WaitAsync(ct);
 
     public bool TryGetPrice(uint itemId, uint? homeWorldId, out MarketPriceSnapshot? snapshot)
     {
         var world = MarketWorldCatalog.Normalize(homeWorldId);
-        if (world.HasValue && this.entries.TryGetValue(Key(itemId, world), out snapshot))
+        if (world.HasValue && this.entries.TryGetValue(new CacheKey(world.Value, itemId), out snapshot))
         {
             return true;
         }
@@ -66,62 +162,238 @@ public sealed class MarketPriceCache : IDisposable
     }
 
     public void Put(MarketPriceSnapshot snapshot)
-    {
-        this.PutInternal(snapshot, scheduleSave: true);
-    }
+        => this.TryPut(snapshot, Volatile.Read(ref this.epoch));
 
-    public void Clear()
+    public bool TryPut(MarketPriceSnapshot snapshot, long expectedEpoch)
     {
         lock (this.updateLock)
         {
+            if (this.disposed || expectedEpoch != this.epoch)
+            {
+                return false;
+            }
+
+            if (!this.UpsertLocked(snapshot))
+            {
+                return false;
+            }
+
+            this.clearedExplicitly = false;
+            var nextRev = Interlocked.Increment(ref this.revision);
+            this.RecordChangeLocked(nextRev, snapshot.ItemId);
+            Interlocked.Increment(ref this.mutationVersion);
+            this.ScheduleSaveLocked();
+        }
+
+        return true;
+    }
+
+    public int PutBatch(IReadOnlyList<MarketPriceSnapshot> snapshots, long expectedEpoch)
+    {
+        if (snapshots.Count == 0)
+        {
+            return 0;
+        }
+
+        var updatedCount = 0;
+        lock (this.updateLock)
+        {
+            if (this.disposed || expectedEpoch != this.epoch)
+            {
+                return 0;
+            }
+
+            List<uint>? changedItems = snapshots.Count <= ChangeLogCapacity ? new List<uint>(snapshots.Count) : null;
+            for (var i = 0; i < snapshots.Count; i++)
+            {
+                var snapshot = snapshots[i];
+                if (this.UpsertLocked(snapshot))
+                {
+                    updatedCount++;
+                    changedItems?.Add(snapshot.ItemId);
+                }
+            }
+
+            if (updatedCount == 0)
+            {
+                return 0;
+            }
+
+            this.clearedExplicitly = false;
+            var nextRev = Interlocked.Increment(ref this.revision);
+            if (changedItems is null || changedItems.Count > ChangeLogCapacity)
+            {
+                this.fullInvalidationRevision = nextRev;
+            }
+            else
+            {
+                for (var i = 0; i < changedItems.Count; i++)
+                {
+                    this.RecordChangeLocked(nextRev, changedItems[i]);
+                }
+            }
+
+            Interlocked.Increment(ref this.mutationVersion);
+            this.ScheduleSaveLocked();
+        }
+
+        return updatedCount;
+    }
+
+    public bool TryGetChangedItemIdsSince(int sinceRevision, out uint[] changedItemIds)
+    {
+        lock (this.updateLock)
+        {
+            var current = this.revision;
+            if (sinceRevision == current)
+            {
+                changedItemIds = [];
+                return true;
+            }
+
+            if (sinceRevision > current
+                || sinceRevision < this.fullInvalidationRevision
+                || sinceRevision < this.minTrackedRevision)
+            {
+                changedItemIds = [];
+                return false;
+            }
+
+            var start = (this.changeLogHead - this.changeLogCount + ChangeLogCapacity) % ChangeLogCapacity;
+            var unique = new HashSet<uint>();
+            for (var i = 0; i < this.changeLogCount; i++)
+            {
+                var entry = this.changeLog[(start + i) % ChangeLogCapacity];
+                if (entry.Revision > sinceRevision)
+                {
+                    unique.Add(entry.ItemId);
+                }
+            }
+
+            if (unique.Count == 0)
+            {
+                changedItemIds = [];
+                return true;
+            }
+
+            changedItemIds = new uint[unique.Count];
+            unique.CopyTo(changedItemIds);
+            return true;
+        }
+    }
+
+    public void Clear() => this.Clear(Interlocked.Read(ref this.epoch) + 1);
+
+    public void Clear(long nextEpoch)
+    {
+        try
+        {
+            this.loadCts.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+
+        lock (this.updateLock)
+        {
+            if (this.disposed)
+            {
+                return;
+            }
+
+            this.epoch = nextEpoch;
             this.entries.Clear();
             this.regions.Clear();
             this.clearedExplicitly = true;
             this.loadHadIoFailure = false;
-            Interlocked.Increment(ref this.revision);
+            this.initialLoadCompleted = true;
+            var nextRev = Interlocked.Increment(ref this.revision);
+            this.fullInvalidationRevision = nextRev;
+            this.changeLogHead = 0;
+            this.changeLogCount = 0;
+            Interlocked.Increment(ref this.mutationVersion);
+            this.saveScheduled = false;
         }
 
+        this.initialLoadTcs.TrySetResult();
+        this.CancelTimerSafe();
         this.Save(false);
+    }
+
+    public static string? ClearFilesOnDisk(string configDir)
+    {
+        var path = Path.Combine(configDir, "market-prices-v1.json");
+        var backupPath = path + ".bak";
+        try
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+
+            if (File.Exists(backupPath))
+            {
+                File.Delete(backupPath);
+            }
+
+            return null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return "无法清空本地市价缓存，请检查文件访问权限。";
+        }
     }
 
     public void Dispose()
     {
-        this.periodicTimer.Dispose();
-        this.debounceTimer.Dispose();
-        this.Save(true);
-    }
+        this.CancelTimerSafe();
+        this.saveTimer.Dispose();
 
-    private static string Key(uint item, uint? world) => $"{world ?? 0}:{item}";
-
-    private void PutInternal(MarketPriceSnapshot snapshot, bool scheduleSave)
-    {
-        var region = snapshot with
-        {
-            QueriedWorldId = null,
-            Nq = new(null, snapshot.Nq.Region),
-            Hq = new(null, snapshot.Hq.Region),
-            HasAnyListing = snapshot.Nq.Region?.MinPrice > 0 || snapshot.Hq.Region?.MinPrice > 0,
-        };
-        lock (this.updateLock)
-        {
-            var entryKey = Key(snapshot.ItemId, snapshot.QueriedWorldId);
-            this.entries.AddOrUpdate(entryKey, snapshot, (_, old) =>
-                old.FetchedAtUtc > snapshot.FetchedAtUtc ? old : snapshot);
-            this.regions.AddOrUpdate(snapshot.ItemId, region, (_, old) =>
-                old.FetchedAtUtc > region.FetchedAtUtc ? old : region);
-            if (scheduleSave)
-            {
-                this.clearedExplicitly = false;
-            }
-
-            Interlocked.Increment(ref this.revision);
-        }
-
-        if (scheduleSave && !this.disposed)
+        var needFlush = this.HasUnsavedChanges;
+        if (!needFlush)
         {
             try
             {
-                this.debounceTimer.Change(SaveDebounceDelay, Timeout.InfiniteTimeSpan);
+                this.loadCts.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
+
+        lock (this.saveLock)
+        {
+            if (this.disposed)
+            {
+                this.ReleaseLoadCts();
+                return;
+            }
+
+            if (!needFlush)
+            {
+                lock (this.updateLock)
+                {
+                    this.disposed = true;
+                }
+
+                this.initialLoadTcs.TrySetResult();
+                this.ReleaseLoadCts();
+                return;
+            }
+        }
+
+        this.Save(stopping: true);
+        this.initialLoadTcs.TrySetResult();
+        this.ReleaseLoadCts();
+    }
+
+    private void ReleaseLoadCts()
+    {
+        if (Interlocked.Decrement(ref this.loadCtsRefs) == 0)
+        {
+            try
+            {
+                this.loadCts.Dispose();
             }
             catch (ObjectDisposedException)
             {
@@ -129,397 +401,103 @@ public sealed class MarketPriceCache : IDisposable
         }
     }
 
-    private void Load()
+    private void CancelTimerSafe()
     {
-        var loadedCount = this.TryLoadFile(this.path, out var ioFailed);
-        this.loadHadIoFailure = ioFailed;
-        if (loadedCount > 0)
+        try
+        {
+            this.saveTimer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    private void ScheduleSaveLocked()
+    {
+        if (this.disposed)
         {
             return;
         }
 
-        if (File.Exists(this.backupPath))
+        var now = this.clock.GetUtcNow();
+        if (!this.saveScheduled)
         {
-            var backupCount = this.TryLoadFile(this.backupPath, out var backupIoFailed);
-            if (backupCount > 0)
-            {
-                this.loadHadIoFailure = false;
-                this.LastError = "已从备份恢复历史市价，建议刷新报价。";
-                return;
-            }
+            this.saveScheduled = true;
+            this.dirtySinceUtc = now;
+            this.ChangeTimerSafe(SaveDebounceDelay);
+            return;
+        }
 
-            this.loadHadIoFailure |= backupIoFailed;
+        // 持续批量刷新时保留最长落盘间隔上限，避免 5 秒防抖无限推迟落盘。
+        if (now - this.dirtySinceUtc < MaxDirtyFlushDelay)
+        {
+            this.ChangeTimerSafe(SaveDebounceDelay);
         }
     }
 
-    private int TryLoadFile(string filePath, out bool ioFailed)
-    {
-        ioFailed = false;
-        if (!File.Exists(filePath))
-        {
-            return 0;
-        }
-
-        for (var attempt = 0; attempt < LoadRetryCount; attempt++)
-        {
-            try
-            {
-                var loaded = 0;
-                using var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-                using var reader = new StreamReader(stream, Encoding.UTF8);
-                while (reader.ReadLine() is { } line)
-                {
-                    var json = line.Trim().TrimStart(',').TrimEnd(',');
-                    if (json is "[" or "]" or "")
-                    {
-                        continue;
-                    }
-
-                    try
-                    {
-                        if (json.StartsWith('['))
-                        {
-                            using var document = JsonDocument.Parse(json);
-                            foreach (var element in document.RootElement.EnumerateArray())
-                            {
-                                if (this.RestoreElement(element))
-                                {
-                                    loaded++;
-                                }
-                            }
-                        }
-                        else
-                        {
-                            using var document = JsonDocument.Parse(json);
-                            if (this.RestoreElement(document.RootElement))
-                            {
-                                loaded++;
-                            }
-                        }
-                    }
-                    catch (JsonException)
-                    {
-                        this.LastError = "部分历史市价无法读取，请刷新报价。";
-                    }
-                }
-
-                return loaded;
-            }
-            catch (IOException) when (attempt + 1 < LoadRetryCount)
-            {
-                this.LastError = "暂时无法读取历史市价。";
-                Thread.Sleep(LoadRetryDelayMs);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                ioFailed = true;
-                this.LastError = "无法读取历史市价，请重新查询。";
-                return 0;
-            }
-        }
-
-        ioFailed = true;
-        return 0;
-    }
-
-    private bool RestoreElement(JsonElement element)
-    {
-        if (element.ValueKind != JsonValueKind.Object)
-        {
-            return false;
-        }
-
-        var snapshot = ParseSnapshotCompat(element);
-        if (snapshot is null || snapshot.ItemId == 0)
-        {
-            return false;
-        }
-
-        if (snapshot.FetchedAtUtc < this.clock.GetUtcNow().AddDays(-RetentionDays))
-        {
-            return false;
-        }
-
-        this.PutInternal(snapshot, scheduleSave: false);
-        return true;
-    }
-
-    private static MarketPriceSnapshot? ParseSnapshotCompat(JsonElement element)
+    private void ChangeTimerSafe(TimeSpan dueTime)
     {
         try
         {
-            var direct = element.Deserialize<MarketPriceSnapshot>(ReadJsonOptions);
-            if (direct is { ItemId: > 0, Nq: not null, Hq: not null })
+            this.saveTimer.Change(dueTime, Timeout.InfiniteTimeSpan);
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    private void RecordChangeLocked(int rev, uint itemId)
+    {
+        if (this.changeLogCount == ChangeLogCapacity)
+        {
+            var evicted = this.changeLog[this.changeLogHead];
+            if (evicted.Revision > this.minTrackedRevision)
             {
-                return direct;
+                this.minTrackedRevision = evicted.Revision;
             }
         }
-        catch (JsonException)
+        else
         {
+            this.changeLogCount++;
         }
 
-        // 版本演进新增或变更字段时，逐字段容错读取保留已有价格。
-        var itemId = ReadUInt(element, "ItemId") ?? 0u;
-        if (itemId == 0)
-        {
-            return null;
-        }
-
-        var queriedWorldId = ReadUInt(element, "QueriedWorldId");
-        var nq = ReadScopeData(element, "Nq");
-        var hq = ReadScopeData(element, "Hq");
-        var fetchedAt = ReadDateTimeOffset(element, "FetchedAtUtc") ?? DateTimeOffset.UtcNow;
-        var hasListing = ReadBool(element, "HasAnyListing")
-            ?? (nq.World?.MinPrice > 0 || nq.Region?.MinPrice > 0 || hq.World?.MinPrice > 0 || hq.Region?.MinPrice > 0);
-        return new MarketPriceSnapshot(itemId, queriedWorldId, nq, hq, fetchedAt, hasListing);
+        this.changeLog[this.changeLogHead] = new ChangeEntry(rev, itemId);
+        this.changeLogHead = (this.changeLogHead + 1) % ChangeLogCapacity;
     }
 
-    private static MarketQualityScopeData ReadScopeData(JsonElement parent, string name)
+    private bool UpsertLocked(MarketPriceSnapshot snapshot)
     {
-        if (!TryGetPropertyIgnoreCase(parent, name, out var prop) || prop.ValueKind != JsonValueKind.Object)
+        var changed = false;
+        var entryKey = new CacheKey(snapshot.QueriedWorldId ?? 0u, snapshot.ItemId);
+        if (!this.entries.TryGetValue(entryKey, out var oldEntry) || snapshot.FetchedAtUtc >= oldEntry.FetchedAtUtc)
         {
-            return new MarketQualityScopeData(null, null);
+            this.entries[entryKey] = snapshot;
+            changed = true;
         }
 
-        var world = TryGetPropertyIgnoreCase(prop, "World", out var w) ? ReadMetrics(w) : null;
-        var region = TryGetPropertyIgnoreCase(prop, "Region", out var r) ? ReadMetrics(r) : null;
-        return new MarketQualityScopeData(world, region);
+        var region = CreateRegionSnapshot(snapshot);
+        if (!this.regions.TryGetValue(snapshot.ItemId, out var oldRegion) || region.FetchedAtUtc >= oldRegion.FetchedAtUtc)
+        {
+            this.regions[snapshot.ItemId] = region;
+            changed = true;
+        }
+
+        return changed;
     }
 
-    private static MarketQualityMetrics? ReadMetrics(JsonElement element)
+    private static MarketPriceSnapshot CreateRegionSnapshot(MarketPriceSnapshot snapshot)
     {
-        if (element.ValueKind != JsonValueKind.Object)
+        if (snapshot.QueriedWorldId is null && snapshot.Nq.World is null && snapshot.Hq.World is null)
         {
-            return null;
+            return snapshot;
         }
 
-        return new MarketQualityMetrics(
-            ReadLong(element, "MinPrice"),
-            ReadUInt(element, "MinPriceWorldId"),
-            ReadDecimal(element, "AverageSalePrice"),
-            ReadDecimal(element, "DailySaleVelocity"),
-            ReadLong(element, "LastSalePrice"),
-            ReadDateTimeOffset(element, "LastSaleAtUtc"),
-            ReadDateTimeOffset(element, "UploadedAtUtc"));
-    }
-
-    private static bool TryGetPropertyIgnoreCase(JsonElement element, string name, out JsonElement value)
-    {
-        if (element.TryGetProperty(name, out value))
+        return snapshot with
         {
-            return true;
-        }
-
-        foreach (var prop in element.EnumerateObject())
-        {
-            if (string.Equals(prop.Name, name, StringComparison.OrdinalIgnoreCase))
-            {
-                value = prop.Value;
-                return true;
-            }
-        }
-
-        value = default;
-        return false;
-    }
-
-    private static uint? ReadUInt(JsonElement element, string name)
-    {
-        if (!TryGetPropertyIgnoreCase(element, name, out var prop))
-        {
-            return null;
-        }
-
-        if (prop.ValueKind == JsonValueKind.Number && prop.TryGetUInt32(out var n))
-        {
-            return n;
-        }
-
-        return prop.ValueKind == JsonValueKind.String
-            && uint.TryParse(prop.GetString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed)
-            ? parsed : null;
-    }
-
-    private static long? ReadLong(JsonElement element, string name)
-    {
-        if (!TryGetPropertyIgnoreCase(element, name, out var prop))
-        {
-            return null;
-        }
-
-        if (prop.ValueKind == JsonValueKind.Number && prop.TryGetInt64(out var n))
-        {
-            return n;
-        }
-
-        return prop.ValueKind == JsonValueKind.String
-            && long.TryParse(prop.GetString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed)
-            ? parsed : null;
-    }
-
-    private static decimal? ReadDecimal(JsonElement element, string name)
-    {
-        if (!TryGetPropertyIgnoreCase(element, name, out var prop))
-        {
-            return null;
-        }
-
-        if (prop.ValueKind == JsonValueKind.Number && prop.TryGetDecimal(out var n))
-        {
-            return n;
-        }
-
-        return prop.ValueKind == JsonValueKind.String
-            && decimal.TryParse(prop.GetString(), NumberStyles.Number, CultureInfo.InvariantCulture, out var parsed)
-            ? parsed : null;
-    }
-
-    private static bool? ReadBool(JsonElement element, string name)
-    {
-        if (!TryGetPropertyIgnoreCase(element, name, out var prop))
-        {
-            return null;
-        }
-
-        return prop.ValueKind switch
-        {
-            JsonValueKind.True => true,
-            JsonValueKind.False => false,
-            _ => null,
+            QueriedWorldId = null,
+            Nq = new(null, snapshot.Nq.Region),
+            Hq = new(null, snapshot.Hq.Region),
+            HasAnyListing = snapshot.Nq.Region?.MinPrice > 0 || snapshot.Hq.Region?.MinPrice > 0,
         };
-    }
-
-    private static DateTimeOffset? ReadDateTimeOffset(JsonElement element, string name)
-    {
-        if (!TryGetPropertyIgnoreCase(element, name, out var prop))
-        {
-            return null;
-        }
-
-        if (prop.ValueKind == JsonValueKind.String && prop.TryGetDateTimeOffset(out var parsed))
-        {
-            return parsed;
-        }
-
-        return null;
-    }
-
-    private void Save(bool stopping)
-    {
-        lock (this.saveLock)
-        {
-            if (this.disposed)
-            {
-                return;
-            }
-
-            this.disposed = stopping;
-            if (this.loadHadIoFailure && !this.clearedExplicitly && File.Exists(this.path))
-            {
-                // 启动时文件曾被占用，写入前先合并磁盘中仍可读的历史记录，避免覆盖已有报价。
-                if (this.TryLoadFile(this.path, out var stillFailed) > 0 && !stillFailed)
-                {
-                    this.loadHadIoFailure = false;
-                }
-                else if (stillFailed)
-                {
-                    return;
-                }
-            }
-
-            var cutoff = this.clock.GetUtcNow().AddDays(-RetentionDays);
-            foreach (var pair in this.entries)
-            {
-                if (pair.Value.FetchedAtUtc < cutoff && this.entries.TryRemove(pair))
-                {
-                    Interlocked.Increment(ref this.revision);
-                }
-            }
-
-            foreach (var pair in this.regions)
-            {
-                if (pair.Value.FetchedAtUtc < cutoff)
-                {
-                    this.regions.TryRemove(pair);
-                }
-            }
-
-            var current = this.CacheRevision;
-            if (current == this.savedRevision && (!stopping || current == 0 && !File.Exists(this.path)))
-            {
-                return;
-            }
-
-            if (this.entries.IsEmpty && !this.clearedExplicitly && this.HasNonEmptyFile(this.path))
-            {
-                return;
-            }
-
-            var temp = this.path + ".tmp";
-            try
-            {
-                Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(this.path))!);
-                using (var writer = new StreamWriter(temp, false, new UTF8Encoding(false)))
-                {
-                    writer.WriteLine("[");
-                    var first = true;
-                    foreach (var entry in this.entries)
-                    {
-                        if (!first)
-                        {
-                            writer.WriteLine(",");
-                        }
-
-                        writer.Write(JsonSerializer.Serialize(entry.Value));
-                        first = false;
-                    }
-
-                    writer.WriteLine();
-                    writer.WriteLine("]");
-                }
-
-                if (!this.clearedExplicitly && this.HasNonEmptyFile(this.path))
-                {
-                    try
-                    {
-                        File.Copy(this.path, this.backupPath, overwrite: true);
-                    }
-                    catch (IOException)
-                    {
-                    }
-                }
-
-                File.Move(temp, this.path, true);
-                if (this.clearedExplicitly && File.Exists(this.backupPath))
-                {
-                    try
-                    {
-                        File.Delete(this.backupPath);
-                    }
-                    catch (IOException)
-                    {
-                    }
-                }
-
-                this.savedRevision = current;
-                this.LastError = null;
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                this.LastError = "无法保存市价，请检查磁盘空间和文件写入权限。";
-            }
-        }
-    }
-
-    private bool HasNonEmptyFile(string filePath)
-    {
-        try
-        {
-            return File.Exists(filePath) && new FileInfo(filePath).Length > 16;
-        }
-        catch (IOException)
-        {
-            return false;
-        }
     }
 }
