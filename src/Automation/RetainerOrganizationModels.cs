@@ -231,6 +231,9 @@ public sealed class RetainerCapacityProjection
 
     public string? AssignedRuleId { get; init; }
     public string? AssignedRuleName { get; init; }
+    public IReadOnlyList<string> AssignedRuleIds { get; init; } = [];
+    public IReadOnlyList<string> AssignedRuleNames { get; init; } = [];
+    public bool IsAssigned => this.AssignedRuleIds.Count > 0 || !string.IsNullOrEmpty(this.AssignedRuleId);
 
     public required int CurrentUsedSlots { get; init; }
     public int MaxSlots { get; init; } = DefaultMaxSlots;

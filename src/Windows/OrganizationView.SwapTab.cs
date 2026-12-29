@@ -14,7 +14,6 @@ internal sealed partial class OrganizationView
 {
     private void DrawRetainerSwapTab(string charKey, IReadOnlyList<RetainerScanInfo> retainers)
     {
-        this.autoBell.Draw(this.plugin);
         var swapService = this.plugin.RetainerSwap;
         var sessionStartedAt = this.plugin.Inventory.SessionStartedAtUtc;
         if (!swapService.IsRunning && (this.swapCharKey != charKey || this.swapSessionStartedAt != sessionStartedAt))
@@ -42,8 +41,10 @@ internal sealed partial class OrganizationView
             }
         }
 
-        UiFormat.DrawColoredTextWrapped(UiFormat.ColorMuted,
+        ImGui.AlignTextToFramePadding();
+        UiFormat.DrawColoredText(UiFormat.ColorMuted,
             "选择两名雇员后可预览整仓对换。物品通过背包中转，发生冲突的珍稀物品留在原仓库。");
+        this.autoBell.Draw(this.plugin, sameLine: true);
         ImGui.Spacing();
 
         ImGui.BeginDisabled(swapService.IsRunning);
@@ -57,8 +58,20 @@ internal sealed partial class OrganizationView
         DrawSwapRetainerCombo("雇员 B：", "##swapRetainerB", "请选择雇员 B", retainers, ref this.selectedSwapKeyB);
         ImGui.SameLine();
         var refresh = ImGui.Button("刷新预览##swapRefreshPreview"u8);
+
+        ImGui.Spacing();
         ImGui.Checkbox("同时对换雇员备注##swapCommentsOpt"u8, ref this.swapCommentsOption);
+        if (ImGui.GetContentRegionAvail().X >= UiTheme.Scaled(320f))
+        {
+            ImGui.SameLine(0f, UiTheme.Scaled(16f));
+        }
+
         ImGui.Checkbox("同时对换分仓规则##swapRulesOpt"u8, ref this.swapRulesOption);
+        if (ImGui.GetContentRegionAvail().X >= UiTheme.Scaled(160f))
+        {
+            ImGui.SameLine(0f, UiTheme.Scaled(16f));
+        }
+
         ImGui.Checkbox("对换后自动排序##swapAutoSortOpt"u8, ref this.swapAutoSortOption);
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
         {
@@ -66,6 +79,7 @@ internal sealed partial class OrganizationView
         }
 
         ImGui.EndDisabled();
+        ImGui.Spacing();
 
         var inputs = (KeyA: this.selectedSwapKeyA, KeyB: this.selectedSwapKeyB,
             SwapComments: this.swapCommentsOption, SnapshotRevision: this.plugin.Inventory.SnapshotRevision);

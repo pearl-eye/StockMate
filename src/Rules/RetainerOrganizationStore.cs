@@ -260,7 +260,7 @@ public sealed partial class RetainerOrganizationRule
 
 /// <summary>
 /// 按角色匿名标识（CharacterKey）隔离管理的分仓规则存储。
-/// 保证同一角色下每名雇员或仓库节点同一时间最多归属 1 条分仓规则，避免归属冲突。
+/// 同一仓库节点可关联多条分仓规则，单条规则内自动去重并保留目标顺序。
 /// </summary>
 public sealed class RetainerOrganizationStore
 {
@@ -290,10 +290,10 @@ public sealed class RetainerOrganizationStore
         ArgumentException.ThrowIfNullOrWhiteSpace(characterKey);
         var normalizedKey = characterKey.Trim();
         var list = this.GetOrCreateList(normalizedKey);
-        var existingAssigned = list.SelectMany(static r => r.AssignedRetainerKeys).ToHashSet(StringComparer.Ordinal);
+        // 单条规则内保持仓库唯一，允许同一雇员或陆行鸟鞍囊在多条规则间共享。
         var rule = template is null
             ? RetainerOrganizationRule.CreateNew()
-            : RetainerOrganizationRule.Normalize(template, existingAssigned);
+            : RetainerOrganizationRule.Normalize(template, new HashSet<string>(StringComparer.Ordinal));
 
         while (string.IsNullOrWhiteSpace(rule.RuleId)
             || list.Any(r => string.Equals(r.RuleId, rule.RuleId, StringComparison.Ordinal)))
@@ -350,7 +350,7 @@ public sealed class RetainerOrganizationStore
     }
 
     /// <summary>
-    /// 将指定仓库拖入目标规则槽中；若该仓库原先属于其他规则，会自动从原规则移出再放入目标规则。
+    /// 将指定仓库关联到目标规则（允许同一仓库同时关联多条规则）；若已在目标规则中且指定了位置则调整顺序。
     /// </summary>
     public bool AssignRetainerToRule(string characterKey, string retainerKey, string targetRuleId, int insertIndex = -1)
     {
@@ -370,25 +370,24 @@ public sealed class RetainerOrganizationStore
             return false;
         }
 
-        var oldRule = list.FirstOrDefault(r => r.AssignedRetainerKeys.Contains(retainerKey, StringComparer.Ordinal));
-        if (oldRule is not null && ReferenceEquals(oldRule, targetRule))
+        var existingIdx = targetRule.AssignedRetainerKeys.FindIndex(k => string.Equals(k, retainerKey, StringComparison.Ordinal));
+        if (existingIdx >= 0)
         {
-            var oldIdx = targetRule.AssignedRetainerKeys.IndexOf(retainerKey);
-            var desired = insertIndex < 0 ? targetRule.AssignedRetainerKeys.Count - 1 : Math.Clamp(insertIndex, 0, targetRule.AssignedRetainerKeys.Count - 1);
-            if (oldIdx == desired)
+            if (insertIndex < 0)
             {
                 return false;
             }
 
-            targetRule.AssignedRetainerKeys.RemoveAt(oldIdx);
+            var desired = Math.Clamp(insertIndex, 0, targetRule.AssignedRetainerKeys.Count - 1);
+            if (existingIdx == desired)
+            {
+                return false;
+            }
+
+            targetRule.AssignedRetainerKeys.RemoveAt(existingIdx);
             targetRule.AssignedRetainerKeys.Insert(desired, retainerKey);
             this.Revision++;
             return true;
-        }
-
-        if (oldRule is not null)
-        {
-            oldRule.AssignedRetainerKeys.RemoveAll(k => string.Equals(k, retainerKey, StringComparison.Ordinal));
         }
 
         if (insertIndex >= 0 && insertIndex <= targetRule.AssignedRetainerKeys.Count)
@@ -398,6 +397,100 @@ public sealed class RetainerOrganizationStore
         else
         {
             targetRule.AssignedRetainerKeys.Add(retainerKey);
+        }
+
+        this.Revision++;
+        return true;
+    }
+
+    /// <summary>
+    /// 将仓库从源规则移动到目标规则；同规则内按指定位置调序，目标规则已有该仓库时移出源规则且不重复添加。
+    /// </summary>
+    public bool MoveRetainerBetweenRules(
+        string characterKey,
+        string retainerKey,
+        string sourceRuleId,
+        string targetRuleId,
+        int insertIndex = -1)
+    {
+        if (string.IsNullOrWhiteSpace(characterKey)
+            || string.IsNullOrWhiteSpace(retainerKey)
+            || string.IsNullOrWhiteSpace(sourceRuleId)
+            || string.IsNullOrWhiteSpace(targetRuleId)
+            || !this.rulesByCharacter.TryGetValue(characterKey, out var list))
+        {
+            return false;
+        }
+
+        if (string.Equals(sourceRuleId, targetRuleId, StringComparison.Ordinal))
+        {
+            var sameRule = list.FirstOrDefault(r => string.Equals(r.RuleId, sourceRuleId, StringComparison.Ordinal));
+            if (sameRule is null || !sameRule.AssignedRetainerKeys.Any(k => string.Equals(k, retainerKey, StringComparison.Ordinal)))
+            {
+                return false;
+            }
+
+            return this.AssignRetainerToRule(characterKey, retainerKey, targetRuleId, insertIndex);
+        }
+
+        var sourceRule = list.FirstOrDefault(r => string.Equals(r.RuleId, sourceRuleId, StringComparison.Ordinal));
+        var targetRule = list.FirstOrDefault(r => string.Equals(r.RuleId, targetRuleId, StringComparison.Ordinal));
+        if (sourceRule is null || targetRule is null)
+        {
+            return false;
+        }
+
+        var removed = sourceRule.AssignedRetainerKeys.RemoveAll(k => string.Equals(k, retainerKey, StringComparison.Ordinal)) > 0;
+        if (!removed)
+        {
+            return false;
+        }
+
+        var existingIdx = targetRule.AssignedRetainerKeys.FindIndex(k => string.Equals(k, retainerKey, StringComparison.Ordinal));
+        if (existingIdx >= 0)
+        {
+            if (insertIndex >= 0)
+            {
+                var desired = Math.Clamp(insertIndex, 0, targetRule.AssignedRetainerKeys.Count - 1);
+                if (existingIdx != desired)
+                {
+                    targetRule.AssignedRetainerKeys.RemoveAt(existingIdx);
+                    targetRule.AssignedRetainerKeys.Insert(desired, retainerKey);
+                }
+            }
+        }
+        else if (insertIndex >= 0 && insertIndex <= targetRule.AssignedRetainerKeys.Count)
+        {
+            targetRule.AssignedRetainerKeys.Insert(insertIndex, retainerKey);
+        }
+        else
+        {
+            targetRule.AssignedRetainerKeys.Add(retainerKey);
+        }
+
+        this.Revision++;
+        return true;
+    }
+
+    public bool UnassignRetainerFromRule(string characterKey, string retainerKey, string ruleId)
+    {
+        if (string.IsNullOrWhiteSpace(characterKey)
+            || string.IsNullOrWhiteSpace(retainerKey)
+            || string.IsNullOrWhiteSpace(ruleId)
+            || !this.rulesByCharacter.TryGetValue(characterKey, out var list))
+        {
+            return false;
+        }
+
+        var rule = list.FirstOrDefault(r => string.Equals(r.RuleId, ruleId, StringComparison.Ordinal));
+        if (rule is null)
+        {
+            return false;
+        }
+
+        if (rule.AssignedRetainerKeys.RemoveAll(k => string.Equals(k, retainerKey, StringComparison.Ordinal)) == 0)
+        {
+            return false;
         }
 
         this.Revision++;
@@ -443,6 +536,27 @@ public sealed class RetainerOrganizationStore
         return list.FirstOrDefault(r => r.AssignedRetainerKeys.Any(k => string.Equals(k, retainerKey, StringComparison.Ordinal)));
     }
 
+    public IReadOnlyList<RetainerOrganizationRule> FindAssignedRules(string characterKey, string retainerKey)
+    {
+        if (string.IsNullOrWhiteSpace(characterKey)
+            || string.IsNullOrWhiteSpace(retainerKey)
+            || !this.rulesByCharacter.TryGetValue(characterKey, out var list))
+        {
+            return [];
+        }
+
+        List<RetainerOrganizationRule>? matched = null;
+        for (var i = 0; i < list.Count; i++)
+        {
+            if (list[i].AssignedRetainerKeys.Any(k => string.Equals(k, retainerKey, StringComparison.Ordinal)))
+            {
+                (matched ??= []).Add(list[i]);
+            }
+        }
+
+        return matched ?? (IReadOnlyList<RetainerOrganizationRule>)[];
+    }
+
     /// <summary>对换两名雇员的规则归属，保留各自原有的分配位置。</summary>
     public bool SwapRetainerAssignments(string characterKey, string retainerKeyA, string retainerKeyB)
     {
@@ -459,18 +573,27 @@ public sealed class RetainerOrganizationStore
         foreach (var rule in list)
         {
             var keys = rule.AssignedRetainerKeys;
+            var ruleChanged = false;
             for (var i = 0; i < keys.Count; i++)
             {
                 if (string.Equals(keys[i], retainerKeyA, StringComparison.Ordinal))
                 {
                     keys[i] = retainerKeyB;
-                    replaced = true;
+                    ruleChanged = true;
                 }
                 else if (string.Equals(keys[i], retainerKeyB, StringComparison.Ordinal))
                 {
                     keys[i] = retainerKeyA;
-                    replaced = true;
+                    ruleChanged = true;
                 }
+            }
+
+            if (ruleChanged)
+            {
+                rule.AssignedRetainerKeys = RetainerOrganizationRule.TakeUnassignedKeys(
+                    keys,
+                    new HashSet<string>(StringComparer.Ordinal));
+                replaced = true;
             }
         }
 
@@ -568,7 +691,6 @@ public sealed class RetainerOrganizationStore
                 normalizedList = [];
             }
 
-            var usedRetainers = normalizedList.SelectMany(static r => r.AssignedRetainerKeys).ToHashSet(StringComparer.Ordinal);
             var usedRuleIds = normalizedList.Select(static r => r.RuleId).ToHashSet(StringComparer.Ordinal);
 
             foreach (var raw in rawRules)
@@ -578,7 +700,8 @@ public sealed class RetainerOrganizationStore
                     continue;
                 }
 
-                var norm = RetainerOrganizationRule.Normalize(raw, usedRetainers, validGroupIds);
+                // 单条规则内去重，允许同一雇员或陆行鸟鞍囊在多条规则中共享使用。
+                var norm = RetainerOrganizationRule.Normalize(raw, new HashSet<string>(StringComparer.Ordinal), validGroupIds);
                 while (!usedRuleIds.Add(norm.RuleId))
                 {
                     norm.RuleId = RetainerOrganizationRule.NewRuleId();

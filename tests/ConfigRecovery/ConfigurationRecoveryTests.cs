@@ -754,6 +754,48 @@ public sealed class ConfigurationRecoveryTests : IDisposable
         Assert.Single(Directory.GetFiles(this.tempRoot, "StockMate.json.corrupt-*"));
     }
 
+    [Fact]
+    public void SaveAndReload_MultiRuleSharedRetainerBindings_SurviveNormalizationAndBackupRecovery()
+    {
+        var store = this.CreateStore();
+        var cfg = new Configuration();
+        var org = cfg.CreateOrganizationStore();
+        var r1 = org.AddRule("char01", new RetainerOrganizationRule
+        {
+            Name = "常用材料",
+            IncludeCraftingMaterials = true,
+            CraftingSubCategoryIds = [48u],
+        });
+        var r2 = org.AddRule("char01", new RetainerOrganizationRule
+        {
+            Name = "鱼饵杂货",
+            MaterialCategories = [MaterialCategoryGroup.Remaining],
+            RemainingSubCategoryIds = [33u],
+        });
+        Assert.True(org.AssignRetainerToRule("char01", "ret_shared", r1.RuleId));
+        Assert.True(org.AssignRetainerToRule("char01", "ret_shared", r2.RuleId));
+        Assert.True(org.AssignRetainerToRule("char01", "ret_second", r2.RuleId));
+        cfg.ApplyOrganizationRules(org);
+        Assert.True(store.Save(cfg, userInitiated: true));
+
+        // 正常重启重载：共享雇员绑定在两条规则中完整保留。
+        var reloadStore = this.CreateStore();
+        var reloaded = reloadStore.Load();
+        var rules = reloaded.OrganizationRulesByCharacter["char01"];
+        Assert.Equal(2, rules.Count);
+        Assert.Equal(["ret_shared"], rules[0].AssignedRetainerKeys);
+        Assert.Equal(["ret_shared", "ret_second"], rules[1].AssignedRetainerKeys);
+
+        // 主文件损坏后从备份恢复：共享雇员绑定同样完整保留。
+        File.WriteAllText(this.primaryPath, "{corrupt", Encoding.UTF8);
+        var recoverStore = this.CreateStore();
+        var recovered = recoverStore.Load();
+        var recoveredRules = recovered.OrganizationRulesByCharacter["char01"];
+        Assert.Equal(2, recoveredRules.Count);
+        Assert.Equal(["ret_shared"], recoveredRules[0].AssignedRetainerKeys);
+        Assert.Equal(["ret_shared", "ret_second"], recoveredRules[1].AssignedRetainerKeys);
+    }
+
     private static Configuration BuildSampleConfig(string customGroupName, uint[] itemIds, string ruleName, string retainerKey)
     {
         var cfg = new Configuration();

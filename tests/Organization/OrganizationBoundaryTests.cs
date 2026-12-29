@@ -245,7 +245,7 @@ public sealed class OrganizationBoundaryTests
             MaxItemLevel = 500, // 反序，应自动交换
             MinDifficultyScore = -2, // 负数，应清除
             TargetItemIds = [0, 5, 2500], // 0 和水晶 5 应被过滤
-            AssignedRetainerKeys = [" retA "],
+            AssignedRetainerKeys = [" retA ", "retA"],
         };
         var first = store.AddRule(" char1 ", rawTemplate);
         var second = store.AddRule("char1", rawTemplate);
@@ -255,22 +255,22 @@ public sealed class OrganizationBoundaryTests
         Assert.Null(first.MinDifficultyScore);
         Assert.Equal([2500u], first.TargetItemIds);
         Assert.Equal(["retA"], first.AssignedRetainerKeys);
-        // 第二条同模板规则不得重复占用 retA 或重复 RuleId
+        // 第二条同模板规则不得重复 RuleId；允许与首条规则共享同一雇员，单条规则内仍自动去重
         Assert.NotEqual(first.RuleId, second.RuleId);
-        Assert.Empty(second.AssignedRetainerKeys);
+        Assert.Equal(["retA"], second.AssignedRetainerKeys);
 
-        // NormalizeDictionary 遇到 Trim 后碰撞的键时必须合并而非覆盖，且维持雇员唯一归属与 RuleId 唯一性。
+        // NormalizeDictionary 遇到 Trim 后碰撞的键时必须合并而非覆盖，且维持 RuleId 唯一性与单条规则内雇员去重。
         var colliding = new Dictionary<string, List<RetainerOrganizationRule>>(StringComparer.Ordinal)
         {
             ["charA"] = [new RetainerOrganizationRule { RuleId = "same", Name = "一", AssignedRetainerKeys = ["retA"] }],
-            [" charA "] = [new RetainerOrganizationRule { RuleId = "same", Name = "二", AssignedRetainerKeys = ["retA", "retB"] }],
+            [" charA "] = [new RetainerOrganizationRule { RuleId = "same", Name = "二", AssignedRetainerKeys = ["retA", "retB", "retA"] }],
         };
         var normalized = RetainerOrganizationStore.NormalizeDictionary(colliding);
         Assert.Single(normalized);
         Assert.Equal(2, normalized["charA"].Count);
         Assert.NotEqual(normalized["charA"][0].RuleId, normalized["charA"][1].RuleId);
         Assert.Equal(["retA"], normalized["charA"][0].AssignedRetainerKeys);
-        Assert.Equal(["retB"], normalized["charA"][1].AssignedRetainerKeys);
+        Assert.Equal(["retA", "retB"], normalized["charA"][1].AssignedRetainerKeys);
     }
 
     [Fact]

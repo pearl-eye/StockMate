@@ -23,12 +23,15 @@ internal sealed partial class InventoryView
         this.visibleIds.Clear();
         var avail = ImGui.GetContentRegionAvail();
         var tableHeight = MathF.Max(UiTheme.Scaled(180f), avail.Y);
-        var fixedColumnsWidth = UiTheme.Scaled(52f + 186f + 50f + 68f + 176f + 92f + (showPrice ? 108f : 0f) + 130f);
-        var minInnerWidth = fixedColumnsWidth + UiTheme.Scaled(config.Enabled ? 230f : 196f);
+        var checkColWidth = MathF.Max(ImGui.CalcTextSize("勾选").X, ImGui.GetFrameHeight()) + UiTheme.Scaled(4f);
+        var locColWidth = this.scope == InventoryScope.Retainer ? 234f : 148f;
+        var fixedColumnsWidth = checkColWidth
+            + UiTheme.Scaled(198f + 44f + 62f + locColWidth + 102f + (showPrice ? 114f : 0f) + 164f);
+        var minInnerWidth = fixedColumnsWidth + UiTheme.Scaled(config.Enabled ? 220f : 196f);
         var columnCount = showPrice ? 9 : 8;
         var innerWidth = avail.X < minInnerWidth ? minInnerWidth : 0f;
         if (!ImGui.BeginTable(
-                showPrice ? "StockMateScopeTableV5_P"u8 : "StockMateScopeTableV5"u8,
+                showPrice ? "StockMateScopeTableV8_P"u8 : "StockMateScopeTableV8"u8,
                 columnCount,
                 ImGuiTableFlags.BordersOuter
                     | ImGuiTableFlags.BordersInnerV
@@ -47,41 +50,41 @@ internal sealed partial class InventoryView
         }
 
         ImGui.TableSetupScrollFreeze(0, 1);
-        ImGui.TableSetupColumn("勾选"u8, ImGuiTableColumnFlags.WidthFixed | ImGuiTableColumnFlags.NoSort, UiTheme.Scaled(52f));
+        ImGui.TableSetupColumn("勾选"u8, ImGuiTableColumnFlags.WidthFixed | ImGuiTableColumnFlags.NoSort | ImGuiTableColumnFlags.NoResize, checkColWidth);
         ImGui.TableSetupColumn(
             "物品"u8,
             ImGuiTableColumnFlags.WidthFixed | ImGuiTableColumnFlags.PreferSortAscending,
-            UiTheme.Scaled(186f),
+            UiTheme.Scaled(198f),
             InventoryUiHelpers.EncodeSortColumnUserId((int)InventorySortField.ItemName));
-        ImGui.TableSetupColumn("品质"u8, ImGuiTableColumnFlags.WidthFixed | ImGuiTableColumnFlags.NoSort, UiTheme.Scaled(50f));
+        ImGui.TableSetupColumn("品质"u8, ImGuiTableColumnFlags.WidthFixed | ImGuiTableColumnFlags.NoSort, UiTheme.Scaled(44f));
         ImGui.TableSetupColumn(
             "数量"u8,
             ImGuiTableColumnFlags.WidthFixed | ImGuiTableColumnFlags.PreferSortDescending,
-            UiTheme.Scaled(68f),
+            UiTheme.Scaled(62f),
             InventoryUiHelpers.EncodeSortColumnUserId((int)InventorySortField.Quantity));
         ImGui.TableSetupColumn(
             this.scope == InventoryScope.Retainer ? "雇员 / 页码"u8 : "所在页码"u8,
             ImGuiTableColumnFlags.WidthFixed | ImGuiTableColumnFlags.PreferSortAscending,
-            UiTheme.Scaled(176f),
+            UiTheme.Scaled(locColWidth),
             InventoryUiHelpers.EncodeSortColumnUserId((int)InventorySortField.RetainerOrPageOrder));
         ImGui.TableSetupColumn(
             "回收单价 (Gil)"u8,
             ImGuiTableColumnFlags.WidthFixed | ImGuiTableColumnFlags.PreferSortDescending,
-            UiTheme.Scaled(92f),
+            UiTheme.Scaled(102f),
             InventoryUiHelpers.EncodeSortColumnUserId((int)InventorySortField.NpcSellPrice));
         if (showPrice)
         {
             ImGui.TableSetupColumn(
                 "市场最低价 (Gil)"u8,
                 ImGuiTableColumnFlags.WidthFixed | ImGuiTableColumnFlags.PreferSortDescending,
-                UiTheme.Scaled(108f),
+                UiTheme.Scaled(114f),
                 InventoryUiHelpers.EncodeSortColumnUserId((int)InventorySortField.MarketUnitPrice));
         }
 
         ImGui.TableSetupColumn(
             "用途 / 版本"u8,
             ImGuiTableColumnFlags.WidthFixed | ImGuiTableColumnFlags.PreferSortDescending,
-            UiTheme.Scaled(130f),
+            UiTheme.Scaled(164f),
             InventoryUiHelpers.EncodeSortColumnUserId((int)InventorySortField.MaxUsageLevel));
         ImGui.TableSetupColumn(
             "重要程度 / 整理建议"u8,
@@ -158,8 +161,7 @@ internal sealed partial class InventoryView
                     ImGui.TableNextColumn();
                     if (row.IsProtected && !this.model.TransferOnly)
                     {
-                        ImGui.AlignTextToFramePadding();
-                        UiFormat.DrawColoredText(UiFormat.ColorGold, "保护");
+                        DrawCenteredCellText("保护", UiFormat.ColorGold);
                         if (ImGui.IsItemHovered())
                         {
                             var protection = row.IsAutoProtectedBySpecialWeapon
@@ -176,8 +178,7 @@ internal sealed partial class InventoryView
                     }
                     else if (row.IsUnavailableHistorical)
                     {
-                        ImGui.AlignTextToFramePadding();
-                        UiFormat.DrawColoredText(UiFormat.ColorMuted, "停用");
+                        DrawCenteredCellText("停用", UiFormat.ColorMuted);
                         if (ImGui.IsItemHovered())
                         {
                             ImGui.SetTooltip("该容器当前已停用，仅展示历史记录，无法勾选处置。");
@@ -185,6 +186,12 @@ internal sealed partial class InventoryView
                     }
                     else
                     {
+                        var chkOffset = MathF.Max(0f, (ImGui.GetColumnWidth() - rowHeight) * 0.5f);
+                        if (chkOffset > 0f)
+                        {
+                            ImGui.SetCursorPosX(ImGui.GetCursorPosX() + chkOffset);
+                        }
+
                         var isSelected = this.model.IsSelected(row.SelectionKey);
                         if (ImGui.Checkbox("##chk"u8, ref isSelected))
                         {
@@ -417,6 +424,18 @@ internal sealed partial class InventoryView
         }
 
         this.DrawRowContextMenu();
+    }
+
+    private static void DrawCenteredCellText(string text, Vector4 color)
+    {
+        ImGui.AlignTextToFramePadding();
+        var offset = MathF.Max(0f, (ImGui.GetColumnWidth() - ImGui.CalcTextSize(text).X) * 0.5f);
+        if (offset > 0f)
+        {
+            ImGui.SetCursorPosX(ImGui.GetCursorPosX() + offset);
+        }
+
+        UiFormat.DrawColoredText(color, text);
     }
 
     private static void DrawRightAlignedText(string text, Vector4? color = null)

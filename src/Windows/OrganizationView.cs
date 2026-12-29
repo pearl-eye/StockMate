@@ -57,6 +57,7 @@ internal sealed partial class OrganizationView
     private readonly Dictionary<string, (string MinText, string MaxText, double? SyncedMin, double? SyncedMax)> difficultyDrafts = new(StringComparer.Ordinal);
 
     private OrganizationPlanMode dashboardPreviewMode = OrganizationPlanMode.CrossRetainerReorganize;
+    private bool onlyShowUnassignedStorages;
 
     private string moveSearchText = string.Empty;
     private string moveRuleFilterId = string.Empty;
@@ -206,8 +207,9 @@ internal sealed partial class OrganizationView
             ImGui.Spacing();
             if (retainers.Count == 0)
             {
-                UiFormat.DrawColoredTextWrapped(UiFormat.ColorMuted, "如需分配雇员仓库，请使用传唤铃打开雇员列表。");
-                this.autoBell.Draw(this.plugin);
+                ImGui.AlignTextToFramePadding();
+                UiFormat.DrawColoredText(UiFormat.ColorMuted, "如需分配雇员仓库，请先打开传唤铃。");
+                this.autoBell.Draw(this.plugin, sameLine: true);
             }
 
             this.DrawRulesAndAssignmentTab(charKey, storageTargets, rules);
@@ -277,7 +279,7 @@ internal sealed partial class OrganizationView
         this.cachedSelectedMoves = plan.Moves.Where(static m => m.CanExecute).ToList();
         this.hasSplitMoves = this.cachedPreviewMoves.Any(static m => m.SelectionKey != m.EntryKey);
         this.cachedCapacity = plan.RetainerProjections
-            .Where(static p => p.IsAvailable && (!string.IsNullOrEmpty(p.AssignedRuleId) || p.OutboundSlots > 0 || p.InboundNewSlots > 0))
+            .Where(static p => p.IsAvailable && (p.IsAssigned || p.OutboundSlots > 0 || p.InboundNewSlots > 0))
             .Select(static p => (Projection: p, Label: p.OverflowSlotCount > 0
                 ? $"{p.RetainerName} {p.CurrentUsedSlots}→{p.ProjectedUsedSlots}/{p.MaxSlots}（缺少 {p.OverflowSlotCount} 格）"
                 : $"{p.RetainerName} {p.CurrentUsedSlots}→{p.ProjectedUsedSlots}/{p.MaxSlots}"))
@@ -515,8 +517,30 @@ internal sealed partial class OrganizationView
         return text;
     }
 
-    private string FormatRuleTitle(RetainerOrganizationRule rule) =>
-        string.IsNullOrWhiteSpace(rule.Name) ? this.FormatRuleSummary(rule) : rule.Name.Trim();
+    private string FormatRuleTitle(RetainerOrganizationRule rule)
+    {
+        if (!string.IsNullOrWhiteSpace(rule.Name))
+        {
+            return rule.Name.Trim();
+        }
+
+        if (!rule.HasAnyCondition)
+        {
+            var rules = this.ruleAnalysis.RuleSet.Rules;
+            for (var i = 0; i < rules.Count; i++)
+            {
+                if (ReferenceEquals(rules[i], rule)
+                    || string.Equals(rules[i].RuleId, rule.RuleId, StringComparison.Ordinal))
+                {
+                    return $"规则 #{i + 1}";
+                }
+            }
+
+            return "未命名规则";
+        }
+
+        return this.FormatRuleSummary(rule);
+    }
 
     private void OpenRuleItemPicker(string charKey, string ruleId)
     {

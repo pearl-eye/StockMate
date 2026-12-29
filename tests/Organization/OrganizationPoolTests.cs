@@ -32,7 +32,7 @@ public sealed class OrganizationPoolTests
     }
 
     [Fact]
-    public void OrganizationStore_EnforcesUniqueSaddleBagAssignmentAcrossRules()
+    public void OrganizationStore_SupportsSharedAndMovedSaddleBagAssignmentsAcrossRules()
     {
         var store = new RetainerOrganizationStore();
         var r1 = store.AddRule(CharKey, new RetainerOrganizationRule { Name = "规则一" });
@@ -42,17 +42,20 @@ public sealed class OrganizationPoolTests
         Assert.True(store.AssignRetainerToRule(CharKey, RetainerKeyA, r1.RuleId));
         Assert.Equal([OrganizationStorageKeys.SaddleBagKey, RetainerKeyA], r1.AssignedRetainerKeys);
 
-        // 将陆行鸟鞍囊改拖到规则二时，应自动从规则一移除并加入规则二
+        // 共享加入规则二时保留规则一中的关联。
         Assert.True(store.AssignRetainerToRule(CharKey, OrganizationStorageKeys.SaddleBagKey, r2.RuleId));
-        Assert.Equal([RetainerKeyA], r1.AssignedRetainerKeys);
+        Assert.Equal([OrganizationStorageKeys.SaddleBagKey, RetainerKeyA], r1.AssignedRetainerKeys);
         Assert.Equal([OrganizationStorageKeys.SaddleBagKey], r2.AssignedRetainerKeys);
 
-        var exported = store.ExportDictionary();
-        var reloaded = new RetainerOrganizationStore(exported);
-        var rules = reloaded.GetRules(CharKey);
-        Assert.Equal(2, rules.Count);
-        Assert.Equal([RetainerKeyA], rules[0].AssignedRetainerKeys);
-        Assert.Equal([OrganizationStorageKeys.SaddleBagKey], rules[1].AssignedRetainerKeys);
+        var exportedShared = store.ExportDictionary();
+        var reloadedShared = new RetainerOrganizationStore(exportedShared);
+        Assert.Equal([OrganizationStorageKeys.SaddleBagKey, RetainerKeyA], reloadedShared.GetRules(CharKey)[0].AssignedRetainerKeys);
+        Assert.Equal([OrganizationStorageKeys.SaddleBagKey], reloadedShared.GetRules(CharKey)[1].AssignedRetainerKeys);
+
+        // 显式规则间移动时从规则一移出并归入规则二（且不重复）。
+        Assert.True(store.MoveRetainerBetweenRules(CharKey, OrganizationStorageKeys.SaddleBagKey, r1.RuleId, r2.RuleId));
+        Assert.Equal([RetainerKeyA], r1.AssignedRetainerKeys);
+        Assert.Equal([OrganizationStorageKeys.SaddleBagKey], r2.AssignedRetainerKeys);
     }
 
     [Fact]

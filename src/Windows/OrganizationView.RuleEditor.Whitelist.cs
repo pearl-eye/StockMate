@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using Dalamud.Bindings.ImGui;
 using StockMate.Presentation;
@@ -9,6 +10,29 @@ namespace StockMate.Windows;
 
 internal sealed partial class OrganizationView
 {
+    private IReadOnlyDictionary<uint, int>? cachedOwnedQtyForSpecialWeapons;
+    private readonly List<SpecialWeaponClassification> cachedOwnedSpecialWeapons = [];
+
+    private IReadOnlyList<SpecialWeaponClassification> GetOwnedSpecialWeapons()
+    {
+        var map = this.plugin.Inventory.GetOwnedQuantityByItem();
+        if (!ReferenceEquals(map, this.cachedOwnedQtyForSpecialWeapons))
+        {
+            this.cachedOwnedQtyForSpecialWeapons = map;
+            this.cachedOwnedSpecialWeapons.Clear();
+            var catalog = this.plugin.SpecialWeapons.Catalog;
+            foreach (var (itemId, qty) in map)
+            {
+                if (qty > 0 && catalog.TryClassify(itemId, out var cls))
+                {
+                    this.cachedOwnedSpecialWeapons.Add(cls);
+                }
+            }
+        }
+
+        return this.cachedOwnedSpecialWeapons;
+    }
+
     private (bool Changed, bool ShouldSave) DrawWhitelistBundleBody(RetainerOrganizationRule rule, float innerWidth)
     {
         var changed = false;
@@ -16,11 +40,17 @@ internal sealed partial class OrganizationView
         var wlStore = this.plugin.ManualOverrides;
         var chipGap = UiTheme.Scaled(4f);
         var chipPadX = ImGui.GetStyle().FramePadding.X * 2f;
+        var ownedSw = this.GetOwnedSpecialWeapons();
+        var hasSwSubFilter = rule.IncludeSpecialWeapons
+            && (rule.SpecialWeaponGroups.Count > 0 || rule.SpecialWeaponRoles.Count > 0);
+        var swSubtitle = hasSwSubFilter
+            ? $"已筛选 · 持有 {ownedSw.Count(cls => rule.MatchesSpecialWeapon(cls.Group, cls.Role))} 种"
+            : null;
 
         var (swChg, swSave) = this.DrawSubGroupBox(
             "wl_builtin",
             "内置保护组",
-            subtitle: null,
+            subtitle: swSubtitle,
             innerWidth,
             canClear: rule.IncludeSpecialWeapons || rule.SpecialWeaponGroups.Count > 0 || rule.SpecialWeaponRoles.Count > 0,
             onSelectAll: null,
@@ -33,8 +63,7 @@ internal sealed partial class OrganizationView
             rightEdge =>
             {
                 var c = false;
-                var totalSw = this.plugin.SpecialWeapons.Catalog.TotalKnownItemCount;
-                if (DrawToggleChip($"特殊武器（{totalSw} 项）##wlSwToggle", rule.IncludeSpecialWeapons))
+                if (DrawToggleChip($"特殊武器（已持有 {ownedSw.Count} 种）##wlSwToggle", rule.IncludeSpecialWeapons))
                 {
                     rule.SetSpecialWeaponSelection(!rule.IncludeSpecialWeapons);
                     c = true;
@@ -42,7 +71,9 @@ internal sealed partial class OrganizationView
 
                 if (ImGui.IsItemHovered())
                 {
-                    ImGui.SetTooltip("选中后可按系列和形态筛选。分仓不会改变特殊武器的保护设置。");
+                    var catalogCount = this.plugin.SpecialWeapons.Catalog.TotalKnownItemCount;
+                    var catalogNote = catalogCount > 0 ? $"；目录共收录 {catalogCount} 种" : string.Empty;
+                    ImGui.SetTooltip($"当前可用库存中已持有 {ownedSw.Count} 种特殊武器或绝境战图腾（含背包、陆行鸟鞍囊与雇员仓库{catalogNote}）。\n选中后可按系列和形态筛选。分仓不会改变特殊武器的保护设置。");
                 }
 
                 if (rule.IncludeSpecialWeapons)

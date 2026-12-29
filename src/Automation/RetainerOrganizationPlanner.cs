@@ -328,12 +328,14 @@ public static class RetainerOrganizationPlanner
         var unmatched = 0;
         foreach (var group in sources.Values)
         {
-            var rule = ruleSet.Resolve(group.Fact).Winner?.Rule;
-            if (rule is null)
+            var winner = ruleSet.Resolve(group.Fact).Winner;
+            if (winner is null)
             {
                 unmatched++;
                 continue;
             }
+
+            var rule = winner.Rule;
 
             // 统计当前来源实际匹配的件数，包含已归位和容量不足的物品，按物品种类合并各来源与品质。
             var selected = selectedEntryKeysFilter is null || selectedEntryKeysFilter.Contains(group.SelectionKey);
@@ -355,12 +357,13 @@ public static class RetainerOrganizationPlanner
             {
                 var candidates = rule.AssignedRetainerKeys.Where(available.Contains).Distinct(StringComparer.Ordinal)
                     .Select(key => storage[key]).ToList();
-                pending.Add(new Allocation(group, rule, FormatTitle(rule), candidates));
+                pending.Add(new Allocation(group, rule, winner.Index, FormatTitle(rule), candidates));
             }
         }
 
-        // 先安排背包迁出。只有目标能接收整堆才计入释放空间，避免将失败项或未勾选项算作空格。
-        var ordered = pending.OrderBy(static p => p.Group.Source is not null)
+        // 共享仓库按规则从上到下优先占格；同规则内先安排背包迁出。只有目标能接收整堆才计入释放空间。
+        var ordered = pending.OrderBy(static p => p.RuleIndex)
+            .ThenBy(static p => p.Group.Source is not null)
             .ThenByDescending(static p => p.Group.Slots.Sum(static s => s.Quantity))
             .ThenBy(static p => p.Group.Fact.DisplayName, StringComparer.CurrentCulture)
             .ToList();
@@ -370,9 +373,20 @@ public static class RetainerOrganizationPlanner
         do
         {
             progressed = false;
+            var deferredForTransit = false;
+            var transitBlockedTargets = player.HasTransitSpace ? null : new HashSet<StorageSimState>();
             foreach (var allocation in ordered)
             {
-                progressed |= allocation.Assign(player, round);
+                progressed |= allocation.Assign(player, round, transitBlockedTargets, ref deferredForTransit);
+            }
+
+            // 若背包满且没有其他不冲突的背包迁出项，放行延后项以避免双方死锁。
+            if (!progressed && deferredForTransit)
+            {
+                foreach (var allocation in ordered)
+                {
+                    progressed |= allocation.Assign(player, round, transitBlockedTargets: null, ref deferredForTransit);
+                }
             }
 
             player.CommitDepartures();
@@ -402,7 +416,9 @@ public static class RetainerOrganizationPlanner
         foreach (var sim in storage.Values.OrderBy(static s => s.Target.SortOrder))
         {
             var target = sim.Target;
-            var rule = rules.FirstOrDefault(r => r.AssignedRetainerKeys.Contains(target.StorageKey, StringComparer.Ordinal));
+            var matchedRules = rules.Where(r => r.AssignedRetainerKeys.Contains(target.StorageKey, StringComparer.Ordinal)).ToList();
+            var ruleIds = matchedRules.Count == 0 ? Array.Empty<string>() : matchedRules.Select(static r => r.RuleId).ToArray();
+            var ruleNames = matchedRules.Count == 0 ? Array.Empty<string>() : matchedRules.Select(FormatTitle).ToArray();
             projections.Add(new RetainerCapacityProjection
             {
                 RetainerKey = target.StorageKey,
@@ -410,8 +426,10 @@ public static class RetainerOrganizationPlanner
                 Scope = target.Scope,
                 SortOrder = target.SortOrder,
                 IsAvailable = target.CanExecute,
-                AssignedRuleId = rule?.RuleId,
-                AssignedRuleName = rule is null ? null : FormatTitle(rule),
+                AssignedRuleId = ruleIds.Length > 0 ? ruleIds[0] : null,
+                AssignedRuleName = ruleNames.Length > 0 ? string.Join("、", ruleNames) : null,
+                AssignedRuleIds = ruleIds,
+                AssignedRuleNames = ruleNames,
                 CurrentUsedSlots = sim.CurrentUsedSlots,
                 MaxSlots = target.MaxSlots,
                 OutboundSlots = sim.OutboundSlots,
@@ -464,6 +482,7 @@ public static class RetainerOrganizationPlanner
         private readonly Dictionary<uint, int> stacks = [];
         private int freeSlots = InventoryValidityEvaluator.PlayerBagPageCount * InventoryValidityEvaluator.LocalPageSize;
         public List<uint> Departures { get; } = [];
+        public bool HasTransitSpace => this.freeSlots >= 2;
 
         public void AddStack(uint itemId)
         {
@@ -509,11 +528,31 @@ public static class RetainerOrganizationPlanner
 
             return this.freeSlots >= 2 ? string.Empty : "背包中转需要至少 2 个空格（预留 1 格）";
         }
+
+        public bool IsTransitSpaceBlocked(SourceGroup group, StorageSimState destination)
+        {
+            if (this.freeSlots >= 2
+                || !context.PlayerBagReady
+                || group.Source is null
+                || (group.Source.Target.IsSaddleBag && destination.Target.IsSaddleBag))
+            {
+                return false;
+            }
+
+            if (group.Fact.IsUnique
+                && (!context.ArmoryReady || this.stacks.GetValueOrDefault(group.Fact.ItemId) > 0 || armory.Contains(group.Fact.ItemId)))
+            {
+                return false;
+            }
+
+            return true;
+        }
     }
 
     private sealed class Allocation(
         SourceGroup group,
         RetainerOrganizationRule rule,
+        int ruleIndex,
         string ruleTitle,
         IReadOnlyList<StorageSimState> candidates)
     {
@@ -522,9 +561,14 @@ public static class RetainerOrganizationPlanner
         private OrganizationOverflow.Shortage? shortage;
 
         public SourceGroup Group { get; } = group;
+        public int RuleIndex { get; } = ruleIndex;
 
         // 游戏的移动接口不能指定数量。每个来源格只交给一个目标，允许在该目标内部依次填充多个未满堆叠。
-        public bool Assign(PlayerState player, int round)
+        public bool Assign(
+            PlayerState player,
+            int round,
+            HashSet<StorageSimState>? transitBlockedTargets,
+            ref bool deferredForTransit)
         {
             var remaining = this.Group.Slots;
             if (remaining.Count == 0)
@@ -535,8 +579,21 @@ public static class RetainerOrganizationPlanner
             var before = remaining.Count;
             foreach (var target in candidates)
             {
+                if (transitBlockedTargets is not null && transitBlockedTargets.Contains(target))
+                {
+                    deferredForTransit = true;
+                    continue;
+                }
+
                 if (player.CheckRoute(this.Group, target).Length > 0)
                 {
+                    if (transitBlockedTargets is not null
+                        && player.IsTransitSpaceBlocked(this.Group, target)
+                        && target.CanPossiblyReceiveAny(this.Group))
+                    {
+                        transitBlockedTargets.Add(target);
+                    }
+
                     continue;
                 }
 
@@ -686,6 +743,28 @@ public static class RetainerOrganizationPlanner
         }
 
         public bool HasUniqueConflict(OrganizationItemFact fact) => fact.IsUnique && this.ItemIds.Contains(fact.ItemId);
+
+        public bool CanPossiblyReceiveAny(SourceGroup group)
+        {
+            if (this.HasUniqueConflict(group.Fact) || group.Slots.Count == 0)
+            {
+                return false;
+            }
+
+            var stackSize = Math.Max(1u, group.Fact.StackSize);
+            var hasFreeSlot = this.ProjectedUsedSlots < this.Target.MaxSlots;
+            var room = this.Stacks.GetValueOrDefault((group.Fact.ItemId, group.IsHq))?.Room ?? 0;
+            for (var i = 0; i < group.Slots.Count; i++)
+            {
+                var qty = group.Slots[i].Quantity;
+                if (qty <= stackSize && (qty <= room || hasFreeSlot))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
 
         private OrganizationOverflow.StackSpace GetStack((uint ItemId, bool IsHq) key)
         {

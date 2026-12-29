@@ -45,6 +45,7 @@ internal sealed partial class FeaturesView
     private long pendingConfirmSnapshotRev;
     private long pendingConfirmOverrideRev;
     private string? lastMergeError;
+    private int selectedTaskLogCategory;
 
     private sealed record LowerQualityConfirmPreviewRow(
         uint ItemId,
@@ -81,8 +82,12 @@ internal sealed partial class FeaturesView
         }
 
         var auditReport = this.plugin.Inventory.GetStackFragmentationReport();
-        var auditTabLabel = auditReport.TotalMergeableSaveableSlots > 0
-            ? $"合并物品（可节省 {auditReport.TotalMergeableSaveableSlots} 格）###StackAuditTab"
+        this.RefreshAuditScope(auditReport);
+        var tabSaveable = this.auditOnlyCraftingMaterials && this.plugin.Knowledge.IsReady
+            ? this.auditMergeSaveSlots
+            : auditReport.TotalMergeableSaveableSlots;
+        var auditTabLabel = tabSaveable > 0
+            ? $"合并物品（可节省 {tabSaveable} 格）###StackAuditTab"
             : "合并物品###StackAuditTab";
         if (ImGui.BeginTabItem(auditTabLabel))
         {
@@ -154,12 +159,16 @@ internal sealed partial class FeaturesView
 
         ImGui.SameLine();
         ImGui.BeginDisabled(autoScan.IsRunning);
-        if (ImGui.Button("刷新背包和当前雇员仓库"u8))
+        if (ImGui.Button("刷新当前已加载库存"u8))
         {
             inventory.RequestImmediateRefresh();
         }
 
         ImGui.EndDisabled();
+        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+        {
+            ImGui.SetTooltip("刷新当前内存中已加载的背包、鞍囊、兵装库与已打开雇员仓库，不会自动开关窗口。");
+        }
 
         if (!string.IsNullOrEmpty(this.lastActionError))
         {
@@ -194,7 +203,16 @@ internal sealed partial class FeaturesView
         var retainers = inventory.GetRetainers();
         if (retainers.Count == 0)
         {
-            ImGui.TextWrapped("请使用传唤铃打开雇员列表。");
+            var cachedRetainers = BuildCachedRetainersPreview(inventory.CurrentSnapshot, inventory.SessionStartedAtUtc);
+            if (cachedRetainers.Count == 0)
+            {
+                UiFormat.DrawColoredText(UiFormat.ColorMuted, "暂无已缓存的雇员记录，打开传唤铃后可点击上方按钮执行全量扫描。");
+                return;
+            }
+
+            UiFormat.DrawColoredText(UiFormat.ColorMuted, $"当前展示上次缓存的 {cachedRetainers.Count} 名雇员记录（打开传唤铃后可一键重新扫描）。");
+            ImGui.Spacing();
+            this.DrawRetainersTable(cachedRetainers, scanningRetainerKey: null, isCachedPreview: true);
             return;
         }
 
@@ -202,23 +220,72 @@ internal sealed partial class FeaturesView
         ImGui.TextUnformatted($"本次登录已扫描 {scannedCount} / {retainers.Count} 名雇员");
         ImGui.Spacing();
 
-        this.DrawRetainersTable(retainers, autoScan.CurrentRetainerKey);
+        this.DrawRetainersTable(retainers, autoScan.CurrentRetainerKey, isCachedPreview: false);
     }
 
-    private void DrawRetainersTable(IReadOnlyList<RetainerScanInfo> retainers, string? scanningRetainerKey)
+    private static List<RetainerScanInfo> BuildCachedRetainersPreview(CharacterInventorySnapshot snapshot, DateTime sessionStartUtc)
+    {
+        var byKey = new Dictionary<string, (string Name, int Order, DateTime? Latest, int Slots, int FreshPages)>(StringComparer.Ordinal);
+        foreach (var c in snapshot.Containers)
+        {
+            if (c.Scope != InventoryScope.Retainer || string.IsNullOrWhiteSpace(c.RetainerKey))
+            {
+                continue;
+            }
+
+            byKey.TryGetValue(c.RetainerKey, out var cur);
+            var name = !string.IsNullOrWhiteSpace(c.RetainerName) ? c.RetainerName! : cur.Name;
+            var order = c.RetainerOrder ?? (cur.Order == 0 ? int.MaxValue : cur.Order);
+            var latest = c.LastScannedAtUtc != default && (!cur.Latest.HasValue || c.LastScannedAtUtc > cur.Latest.Value)
+                ? c.LastScannedAtUtc
+                : cur.Latest;
+            var fresh = InventoryValidityEvaluator.IsPageFresh(c, sessionStartUtc) ? cur.FreshPages + 1 : cur.FreshPages;
+            byKey[c.RetainerKey] = (name, order, latest, cur.Slots + c.Items.Count, fresh);
+        }
+
+        var list = new List<RetainerScanInfo>(byKey.Count);
+        foreach (var (key, info) in byKey)
+        {
+            list.Add(new RetainerScanInfo(
+                info.Order,
+                key,
+                string.IsNullOrWhiteSpace(info.Name) ? "未命名雇员" : info.Name,
+                IsAvailable: true,
+                IsActive: false,
+                IsScannedThisSession: info.FreshPages >= InventoryValidityEvaluator.RetainerPageCount,
+                LastScannedAtUtc: info.Latest,
+                CachedItemCount: info.Slots));
+        }
+
+        list.Sort(static (a, b) =>
+        {
+            var cmp = a.SortOrder.CompareTo(b.SortOrder);
+            return cmp != 0 ? cmp : StringComparer.CurrentCulture.Compare(a.Name, b.Name);
+        });
+        for (var i = 0; i < list.Count; i++)
+        {
+            if (list[i].SortOrder == int.MaxValue)
+            {
+                list[i] = list[i] with { SortOrder = i };
+            }
+        }
+
+        return list;
+    }
+
+    private void DrawRetainersTable(IReadOnlyList<RetainerScanInfo> retainers, string? scanningRetainerKey, bool isCachedPreview)
     {
         var tableHeight = MathF.Max(UiTheme.Scaled(160f), ImGui.GetContentRegionAvail().Y);
         if (!ImGui.BeginTable(
-                "StockMateRetainerListTableV2"u8,
+                "StockMateRetainerListTableV3"u8,
                 6,
                 ImGuiTableFlags.BordersOuter
                     | ImGuiTableFlags.BordersInnerV
                     | ImGuiTableFlags.PadOuterX
                     | ImGuiTableFlags.RowBg
                     | ImGuiTableFlags.Resizable
-                    | ImGuiTableFlags.ScrollX
                     | ImGuiTableFlags.ScrollY
-                    | ImGuiTableFlags.SizingFixedFit,
+                    | ImGuiTableFlags.SizingStretchProp,
                 new Vector2(0f, tableHeight)))
         {
             return;
@@ -226,11 +293,11 @@ internal sealed partial class FeaturesView
 
         ImGui.TableSetupScrollFreeze(0, 1);
         ImGui.TableSetupColumn("序号"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(52f));
-        ImGui.TableSetupColumn("雇员名称"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(160f));
+        ImGui.TableSetupColumn("雇员名称"u8, ImGuiTableColumnFlags.WidthStretch, 1.3f);
         ImGui.TableSetupColumn("扫描状态"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(126f));
-        ImGui.TableSetupColumn("当前状态"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(76f));
+        ImGui.TableSetupColumn("当前状态"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(92f));
         ImGui.TableSetupColumn("上次更新"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(164f));
-        ImGui.TableSetupColumn("已用格数"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(96f));
+        ImGui.TableSetupColumn("已用格数"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(88f));
         ImGui.TableHeadersRow();
 
         foreach (var retainer in retainers)
@@ -259,11 +326,15 @@ internal sealed partial class FeaturesView
             }
             else
             {
-                UiFormat.DrawColoredText(UiFormat.ColorMuted, "未扫描");
+                UiFormat.DrawColoredText(UiFormat.ColorMuted, isCachedPreview ? "上次记录" : "未扫描");
             }
 
             ImGui.TableNextColumn();
-            if (retainer.IsAvailable)
+            if (isCachedPreview)
+            {
+                UiFormat.DrawColoredText(UiFormat.ColorMuted, "待开传唤铃");
+            }
+            else if (retainer.IsAvailable)
             {
                 UiFormat.DrawColoredText(UiFormat.ColorSuccess, "可用");
             }
@@ -383,12 +454,24 @@ internal sealed partial class FeaturesView
         }
         else
         {
-            ImGui.TextWrapped($"最近扫描：{autoScan.LastSummaryMessage}");
-            ImGui.TextWrapped($"最近分仓整理：{orgExec.LastSummaryMessage}");
-            ImGui.TextWrapped($"最近对换：{swapExec.LastSummaryMessage}");
-            ImGui.TextWrapped($"最近合并：{stackMerge.LastSummaryMessage}");
-            UiFormat.DrawColoredTextWrapped(UiFormat.GetTaskStatusColor(restock.Status), $"最近取出材料：{restock.LastSummaryMessage}");
-            ImGui.TextWrapped($"最近批量处理：{disposal.LastSummaryMessage}");
+            if (ImGui.BeginTable("StockMateTaskSummaryGrid"u8, 2, ImGuiTableFlags.BordersOuter | ImGuiTableFlags.BordersInnerV | ImGuiTableFlags.RowBg | ImGuiTableFlags.PadOuterX | ImGuiTableFlags.SizingStretchSame))
+            {
+                DrawSummaryCell("雇员自动扫描", autoScan.LastSummaryMessage, UiFormat.GetTaskStatusColor(autoScan.Status));
+                DrawSummaryCell("分仓整理", orgExec.LastSummaryMessage, UiFormat.GetTaskStatusColor(orgExec.Status));
+                DrawSummaryCell("雇员整仓对换", swapExec.LastSummaryMessage, UiFormat.GetTaskStatusColor(swapExec.Status));
+                DrawSummaryCell("合并物品", stackMerge.LastSummaryMessage, UiFormat.GetTaskStatusColor(stackMerge.Status));
+                DrawSummaryCell("提取制作材料", restock.LastSummaryMessage, UiFormat.GetTaskStatusColor(restock.Status));
+                DrawSummaryCell("售卖 / 丢弃", disposal.LastSummaryMessage, disposal.Status == BatchDisposalStatus.Completed ? UiFormat.ColorSuccess : disposal.Status == BatchDisposalStatus.Idle ? UiFormat.ColorMuted : UiFormat.ColorWarning);
+                ImGui.EndTable();
+            }
+
+            static void DrawSummaryCell(string name, string message, Vector4 color)
+            {
+                ImGui.TableNextColumn();
+                UiFormat.DrawColoredText(UiFormat.ColorGold, name);
+                ImGui.SameLine(0f, UiTheme.Scaled(8f));
+                UiFormat.DrawColoredTextWrapped(color, message);
+            }
         }
 
         if (!orgExec.IsRunning)
@@ -405,73 +488,68 @@ internal sealed partial class FeaturesView
         ImGui.Spacing();
         ImGui.Separator();
         UiFormat.DrawColoredText(UiFormat.ColorAccent, "最近执行记录");
-        if (restock.RecentLogs.Count > 0 && ImGui.CollapsingHeader("按制作笔记取出材料的记录###FeaturesRestockLogs"u8))
-        {
-            var height = MathF.Min(UiTheme.Scaled(140f), (restock.RecentLogs.Count * UiTheme.Scaled(20f)) + UiTheme.Scaled(14f));
-            if (ImGui.BeginChild("StockMateRestockStatusLogs"u8, new Vector2(0f, height), true, ImGuiWindowFlags.None))
-            {
-                DrawLogList(restock.RecentLogs, "暂无取出材料的记录。");
-            }
+        ImGui.Spacing();
 
-            ImGui.EndChild();
+        var logCategories = new (string Label, IReadOnlyList<string> Logs)[]
+        {
+            ("分仓整理", orgExec.RecentLogs),
+            ("合并物品", stackMerge.RecentLogs),
+            ("售卖 / 丢弃", disposal.RecentLogs),
+            ("雇员扫描", autoScan.RecentLogs),
+            ("整仓对换", swapExec.RecentLogs),
+            ("提取材料", restock.RecentLogs),
+        };
+        var totalLogCount = logCategories.Sum(static c => c.Logs.Count);
+        DrawLogCategoryPill(0, totalLogCount > 0 ? $"全部 ({totalLogCount})" : "全部");
+        for (var i = 0; i < logCategories.Length; i++)
+        {
+            ImGui.SameLine(0f, UiTheme.Scaled(6f));
+            var count = logCategories[i].Logs.Count;
+            DrawLogCategoryPill(i + 1, count > 0 ? $"{logCategories[i].Label} ({count})" : logCategories[i].Label);
         }
 
-        if (swapExec.RecentLogs.Count > 0 && ImGui.CollapsingHeader("雇员整仓对换记录###FeaturesSwapLogs"u8))
+        void DrawLogCategoryPill(int id, string text)
         {
-            var height = MathF.Min(UiTheme.Scaled(140f), (swapExec.RecentLogs.Count * UiTheme.Scaled(20f)) + UiTheme.Scaled(14f));
-            if (ImGui.BeginChild("StockMateSwapStatusLogs"u8, new Vector2(0f, height), true, ImGuiWindowFlags.None))
+            var active = this.selectedTaskLogCategory == id;
+            if (UiFormat.DrawFilterPill($"##taskLogCat_{id}", text, active ? UiFormat.ColorGold : UiFormat.ColorTextSoft, active))
             {
-                DrawLogList(swapExec.RecentLogs, "暂无整仓对换记录。");
+                this.selectedTaskLogCategory = id;
             }
-
-            ImGui.EndChild();
         }
 
         ImGui.Spacing();
-
         var logHeight = MathF.Max(UiTheme.Scaled(140f), ImGui.GetContentRegionAvail().Y);
-        if (ImGui.BeginTable("StockMateTaskLogsTableV3"u8, 4, ImGuiTableFlags.BordersInnerV | ImGuiTableFlags.Resizable | ImGuiTableFlags.SizingStretchSame))
+        if (ImGui.BeginChild("StockMateUnifiedTaskLogs"u8, new Vector2(0f, logHeight), true, ImGuiWindowFlags.None))
         {
-            ImGui.TableSetupColumn("分仓整理记录"u8, ImGuiTableColumnFlags.WidthStretch);
-            ImGui.TableSetupColumn("合并物品记录"u8, ImGuiTableColumnFlags.WidthStretch);
-            ImGui.TableSetupColumn("npc商店售卖 / 丢弃记录"u8, ImGuiTableColumnFlags.WidthStretch);
-            ImGui.TableSetupColumn("雇员自动扫描记录"u8, ImGuiTableColumnFlags.WidthStretch);
-            ImGui.TableHeadersRow();
-
-            ImGui.TableNextColumn();
-            if (ImGui.BeginChild("StockMateOrgLogs"u8, new Vector2(0f, logHeight), false, ImGuiWindowFlags.None))
+            if (this.selectedTaskLogCategory == 0)
             {
-                DrawLogList(orgExec.RecentLogs, "暂无分仓整理记录。");
+                var anyLogs = false;
+                for (var i = 0; i < logCategories.Length; i++)
+                {
+                    if (logCategories[i].Logs.Count == 0)
+                    {
+                        continue;
+                    }
+
+                    anyLogs = true;
+                    UiFormat.DrawColoredText(UiFormat.ColorGold, $"[{logCategories[i].Label}]");
+                    DrawLogList(logCategories[i].Logs, string.Empty);
+                    ImGui.Spacing();
+                }
+
+                if (!anyLogs)
+                {
+                    UiFormat.DrawColoredText(UiFormat.ColorMuted, "暂无批量任务执行记录。");
+                }
             }
-
-            ImGui.EndChild();
-
-            ImGui.TableNextColumn();
-            if (ImGui.BeginChild("StockMateMergeLogs"u8, new Vector2(0f, logHeight), false, ImGuiWindowFlags.None))
+            else if (this.selectedTaskLogCategory >= 1 && this.selectedTaskLogCategory <= logCategories.Length)
             {
-                DrawLogList(stackMerge.RecentLogs, "暂无合并物品记录。");
+                var chosen = logCategories[this.selectedTaskLogCategory - 1];
+                DrawLogList(chosen.Logs, $"暂无{chosen.Label}记录。");
             }
-
-            ImGui.EndChild();
-
-            ImGui.TableNextColumn();
-            if (ImGui.BeginChild("StockMateDisposalLogs"u8, new Vector2(0f, logHeight), false, ImGuiWindowFlags.None))
-            {
-                DrawLogList(disposal.RecentLogs, "暂无 npc商店售卖或丢弃记录。");
-            }
-
-            ImGui.EndChild();
-
-            ImGui.TableNextColumn();
-            if (ImGui.BeginChild("StockMateScanLogs"u8, new Vector2(0f, logHeight), false, ImGuiWindowFlags.None))
-            {
-                DrawLogList(autoScan.RecentLogs, "暂无自动扫描记录。");
-            }
-
-            ImGui.EndChild();
-
-            ImGui.EndTable();
         }
+
+        ImGui.EndChild();
     }
 
     private static void DrawLogList(IReadOnlyList<string> logs, string emptyText)
@@ -525,7 +603,7 @@ internal sealed class AutoBellButton
         {
             ImGui.BeginDisabled(plugin.IsAnyAutomationRunning);
             UiFormat.PushGoldButtonStyle();
-            if (ImGui.Button("自动使用传唤铃"u8))
+            if (ImGui.Button("自动打开传唤铃"u8))
             {
                 this.error = bell.TryStartAutoOpen(out var err) ? null : err;
             }

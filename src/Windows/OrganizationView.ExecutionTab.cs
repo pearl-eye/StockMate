@@ -44,7 +44,7 @@ internal sealed partial class OrganizationView
             UiFormat.PushGoldButtonStyle();
         }
 
-        if (ImGui.SmallButton("仅选背包##orgModeBag"u8))
+        if (ImGui.Button("仅选背包##orgModeBag"u8))
         {
             this.selection.Sources = OrganizationSourceScopes.PlayerBag;
             effectiveSources = this.selection.Sources & availableMask;
@@ -64,7 +64,7 @@ internal sealed partial class OrganizationView
             UiFormat.PushGoldButtonStyle();
         }
 
-        if (ImGui.SmallButton("全选来源##orgModeAll"u8))
+        if (ImGui.Button("全选来源##orgModeAll"u8))
         {
             this.selection.Sources |= availableMask;
             effectiveSources = availableMask;
@@ -444,8 +444,11 @@ internal sealed partial class OrganizationView
             UiFormat.DrawColoredTextWrapped(color, text);
             if (ImGui.IsItemHovered())
             {
+                var ruleSummary = p.AssignedRuleNames.Count > 1
+                    ? $"共关联 {p.AssignedRuleNames.Count} 条规则（{string.Join("、", p.AssignedRuleNames)}）"
+                    : p.AssignedRuleName ?? "未分配";
                 ImGui.SetTooltip(
-                    $"{p.RetainerName} · {p.AssignedRuleName ?? "未分配"}\n当前已用：{p.CurrentUsedSlots} / {p.MaxSlots}\n预计腾出：{p.OutboundSlots} 格\n预计新增占用：{p.InboundNewSlots} 格，合并 {p.InboundStackedGroups} 项\n整理后预计使用：{p.ProjectedUsedSlots} / {p.MaxSlots}");
+                    $"{p.RetainerName} · {ruleSummary}\n当前已用：{p.CurrentUsedSlots} / {p.MaxSlots}\n预计腾出：{p.OutboundSlots} 格\n预计新增占用：{p.InboundNewSlots} 格，合并 {p.InboundStackedGroups} 项\n整理后预计使用：{p.ProjectedUsedSlots} / {p.MaxSlots}");
             }
 
             UiFormat.DrawCapacityBar(p.CurrentUsedSlots, p.MaxSlots, p.ProjectedUsedSlots, 5f);

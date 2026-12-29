@@ -143,7 +143,14 @@ internal sealed partial class SettingsView
         }
 
         ImGui.Spacing();
-        if (UiFormat.BeginCardPanel("##StockMateCache", new Vector2(0, MathF.Max(UiTheme.Scaled(165), ImGui.GetContentRegionAvail().Y))))
+        var cacheStyle = ImGui.GetStyle();
+        var extraStatusLine = this.plugin.Knowledge.IsReady ? 0f : ImGui.GetTextLineHeightWithSpacing();
+        var cacheCardHeight = ImGui.GetTextLineHeightWithSpacing()
+            + ImGui.GetFrameHeightWithSpacing()
+            + extraStatusLine
+            + (cacheStyle.WindowPadding.Y * 2f)
+            + UiTheme.Scaled(10f);
+        if (UiFormat.BeginCardPanel("##StockMateCache", new Vector2(0, cacheCardHeight)))
         {
             this.DrawCache();
         }
@@ -214,7 +221,8 @@ internal sealed partial class SettingsView
         ImGui.AlignTextToFramePadding();
         ImGui.TextUnformatted("字体路径：");
         ImGui.SameLine(0f, UiTheme.Scaled(4f));
-        ImGui.SetNextItemWidth(UiTheme.Scaled(320f));
+        var fontPathWidth = Math.Clamp(ImGui.GetContentRegionAvail().X - UiTheme.Scaled(12f), UiTheme.Scaled(420f), UiTheme.Scaled(560f));
+        ImGui.SetNextItemWidth(fontPathWidth);
         var draft = this.fontPathDraft ?? settings.FontPath;
         var enterPressed = ImGui.InputTextWithHint(
             "##StockMateUiFontPath"u8,

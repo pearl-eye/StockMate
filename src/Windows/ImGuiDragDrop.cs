@@ -37,32 +37,53 @@ internal static class ImGuiDragDrop
         return false;
     }
 
-    public static unsafe void SetRetainerPayload(string retainerKey)
+    public static unsafe void SetRetainerPayload(string retainerKey, string? sourceRuleId = null)
     {
         if (string.IsNullOrEmpty(retainerKey))
         {
             return;
         }
 
-        var bytes = Encoding.UTF8.GetBytes(retainerKey);
+        var encoded = string.IsNullOrEmpty(sourceRuleId) ? retainerKey : $"{retainerKey}\0{sourceRuleId}";
+        var bytes = Encoding.UTF8.GetBytes(encoded);
         ImGui.SetDragDropPayload(RetainerPayloadId, bytes, (ImGuiCond)0);
     }
 
     public static unsafe bool TryAcceptRetainerPayload(
         out string retainerKey,
+        ImGuiDragDropFlags flags = ImGuiDragDropFlags.None) =>
+        TryAcceptRetainerPayload(out retainerKey, out _, flags);
+
+    public static unsafe bool TryAcceptRetainerPayload(
+        out string retainerKey,
+        out string? sourceRuleId,
         ImGuiDragDropFlags flags = ImGuiDragDropFlags.None)
     {
         var payload = ImGui.AcceptDragDropPayload(RetainerPayloadId, flags);
         if (!payload.IsNull && payload.DataSize > 0 && payload.Data is not null)
         {
-            retainerKey = Encoding.UTF8.GetString((byte*)payload.Data, payload.DataSize);
-            if (!string.IsNullOrEmpty(retainerKey))
+            var raw = Encoding.UTF8.GetString((byte*)payload.Data, payload.DataSize);
+            if (!string.IsNullOrEmpty(raw))
             {
-                return true;
+                var sep = raw.IndexOf('\0');
+                if (sep < 0)
+                {
+                    retainerKey = raw;
+                    sourceRuleId = null;
+                    return true;
+                }
+
+                retainerKey = raw[..sep];
+                sourceRuleId = sep + 1 < raw.Length ? raw[(sep + 1)..] : null;
+                if (!string.IsNullOrEmpty(retainerKey))
+                {
+                    return true;
+                }
             }
         }
 
         retainerKey = string.Empty;
+        sourceRuleId = null;
         return false;
     }
 
