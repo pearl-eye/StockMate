@@ -29,52 +29,16 @@ internal sealed partial class FeaturesView
             return;
         }
 
-        // 实时清理已合并/不再存在或已不再符合降质资格的勾选项与自定义目标
-        var validMergeKeys = new HashSet<(uint ItemId, bool? IsHq)>();
-        foreach (var g in report.MergeableGroups)
+        this.RefreshAuditScope(report);
+        if (this.auditOnlyCraftingMaterials && !this.plugin.Knowledge.IsReady)
         {
-            if (g.IsAutoMergeSupported && g.IsHq.HasValue)
-            {
-                validMergeKeys.Add((g.ItemId, g.IsHq.Value));
-            }
+            UiFormat.DrawKnowledgeStatus(this.plugin.Knowledge);
+        }
+        else
+        {
+            UiFormat.DrawColoredText(this.hasSaveableSlots ? UiFormat.ColorGold : UiFormat.ColorSuccess, this.auditSummary);
         }
 
-        if (this.allowLowerQualityMerge)
-        {
-            foreach (var g in report.MixedQualityGroups)
-            {
-                if (this.IsMixedGroupEligibleForLowerQuality(g, out _, out _))
-                {
-                    validMergeKeys.Add((g.ItemId, null));
-                }
-            }
-        }
-
-        this.selectedMergeKeys.RemoveWhere(k => !validMergeKeys.Contains(k));
-        foreach (var staleKey in this.targetLocationOverrides.Keys.Where(k => !validMergeKeys.Contains(k)).ToList())
-        {
-            this.targetLocationOverrides.Remove(staleKey);
-        }
-
-        // 计算过滤后统计，避免仅看制作材料时顶部摘要与列表割裂
-        var baseIssues = this.auditOnlyCraftingMaterials
-            ? report.AllIssues.Where(g => this.plugin.Knowledge.GetProfile(g.ItemId).IsMaterialInScope).ToList()
-            : report.AllIssues.ToList();
-
-        var crossGroups = baseIssues.Count(static g => g.IssueKind == StackAuditIssueKind.CrossLocationFragmented);
-        var sameGroups = baseIssues.Count(static g => g.IssueKind == StackAuditIssueKind.SameLocationFragmented);
-        var mergeSaveSlots = baseIssues
-            .Where(static g => g.IssueKind != StackAuditIssueKind.MixedQualitySplit)
-            .Sum(static g => g.SaveableSlots);
-        var mixedGroups = baseIssues.Count(static g => g.IssueKind == StackAuditIssueKind.MixedQualitySplit);
-        var mixedExtraSlots = baseIssues
-            .Where(static g => g.IssueKind == StackAuditIssueKind.MixedQualitySplit)
-            .Sum(static g => g.SaveableSlots);
-
-        var scopeLabel = this.auditOnlyCraftingMaterials ? "制作材料" : "全部物品";
-        UiFormat.DrawColoredText(
-            mergeSaveSlots > 0 ? UiFormat.ColorGold : UiFormat.ColorSuccess,
-            $"{scopeLabel}：分散在不同位置 {crossGroups} 项，同一位置分成多组 {sameGroups} 项，预计可省 {mergeSaveSlots} 格。另有 {mixedGroups} 种物品同时持有 NQ 和 HQ，降低品质后最多再省 {mixedExtraSlots} 格。");
         ImGui.SameLine(0f, UiTheme.Scaled(12f));
         ImGui.BeginDisabled(stackMerge.IsRunning);
         if (ImGui.SmallButton("重新扫描##auditRefresh"u8))
@@ -230,47 +194,9 @@ internal sealed partial class FeaturesView
             this.auditOnlyCraftingMaterials = true;
         }
 
-        IEnumerable<StackMergeGroup> query = baseIssues;
-        var term = this.auditSearchText.Trim();
-        if (term.Length > 0)
-        {
-            query = query.Where(g =>
-                g.DisplayName.Contains(term, StringComparison.OrdinalIgnoreCase)
-                || g.ItemId.ToString(CultureInfo.InvariantCulture).Contains(term, StringComparison.Ordinal));
-        }
-
-        query = this.auditKindFilter switch
-        {
-            1 => query.Where(static g => g.IssueKind == StackAuditIssueKind.CrossLocationFragmented),
-            2 => query.Where(static g => g.IssueKind == StackAuditIssueKind.SameLocationFragmented),
-            3 => query.Where(static g => g.IssueKind == StackAuditIssueKind.MixedQualitySplit),
-            _ => query,
-        };
-
-        if (this.auditScopeFilter >= 0 && Enum.IsDefined((InventoryScope)this.auditScopeFilter))
-        {
-            var targetScope = (InventoryScope)this.auditScopeFilter;
-            query = query.Where(g => g.InvolvedScopes.Contains(targetScope));
-        }
-
-        var visible = query.ToList();
-        visible.Sort((a, b) =>
-        {
-            var cmp = this.auditSortField switch
-            {
-                1 => a.DistinctLocationCount.CompareTo(b.DistinctLocationCount),
-                2 => a.TotalQuantity.CompareTo(b.TotalQuantity),
-                3 => StringComparer.CurrentCulture.Compare(a.DisplayName, b.DisplayName),
-                _ => a.SaveableSlots.CompareTo(b.SaveableSlots),
-            };
-            if (cmp != 0)
-            {
-                return this.auditSortDescending ? -cmp : cmp;
-            }
-
-            cmp = b.SaveableSlots.CompareTo(a.SaveableSlots);
-            return cmp != 0 ? cmp : StringComparer.CurrentCulture.Compare(a.DisplayName, b.DisplayName);
-        });
+        this.RefreshAuditScope(report);
+        this.RefreshAuditFilter();
+        this.RefreshAuditProtection(report);
 
         // 构造当前勾选的待合并请求列表（若同物品已选降质合并，则由降质合并统一处理其 NQ+HQ，避免重复条目）
         var selectedRequests = new List<StackMergeItemRequest>();
@@ -383,14 +309,12 @@ internal sealed partial class FeaturesView
         ImGui.EndDisabled();
 
         var bagEmptySlots = stackMerge.GetLivePlayerBagEmptySlots();
-        var visibleMergeable = visible.Where(static g => g.IsAutoMergeSupported && g.IsHq.HasValue).ToList();
-        var visibleEligibleMixed = this.allowLowerQualityMerge
-            ? visible.Where(g => g.IssueKind == StackAuditIssueKind.MixedQualitySplit && this.IsMixedGroupEligibleForLowerQuality(g, out _, out _)).ToList()
-            : [];
+        // 玩家可在本帧切换降质范围。
+        this.RefreshAuditProtection(report);
         ImGui.BeginDisabled(stackMerge.IsRunning);
         if (ImGui.SmallButton("全选同品质物品##mergeSelectAll"u8))
         {
-            foreach (var g in visibleMergeable)
+            foreach (var g in this.visibleMergeable)
             {
                 this.selectedMergeKeys.Add((g.ItemId, g.IsHq!.Value));
             }
@@ -400,7 +324,7 @@ internal sealed partial class FeaturesView
         if (ImGui.SmallButton("仅选不同位置##mergeSelectCross"u8))
         {
             this.selectedMergeKeys.Clear();
-            foreach (var g in visibleMergeable.Where(static x => x.IssueKind == StackAuditIssueKind.CrossLocationFragmented))
+            foreach (var g in this.visibleMergeable.Where(static x => x.IssueKind == StackAuditIssueKind.CrossLocationFragmented))
             {
                 this.selectedMergeKeys.Add((g.ItemId, g.IsHq!.Value));
             }
@@ -410,7 +334,7 @@ internal sealed partial class FeaturesView
         if (ImGui.SmallButton("仅选同一位置##mergeSelectSame"u8))
         {
             this.selectedMergeKeys.Clear();
-            foreach (var g in visibleMergeable.Where(static x => x.IssueKind == StackAuditIssueKind.SameLocationFragmented))
+            foreach (var g in this.visibleMergeable.Where(static x => x.IssueKind == StackAuditIssueKind.SameLocationFragmented))
             {
                 this.selectedMergeKeys.Add((g.ItemId, g.IsHq!.Value));
             }
@@ -419,10 +343,10 @@ internal sealed partial class FeaturesView
         if (this.allowLowerQualityMerge)
         {
             ImGui.SameLine(0f, UiTheme.Scaled(6f));
-            ImGui.BeginDisabled(visibleEligibleMixed.Count == 0);
-            if (ImGui.SmallButton($"勾选可降低品质的材料 ({visibleEligibleMixed.Count})##mergeSelectMixed"))
+            ImGui.BeginDisabled(this.visibleMixed.Count == 0);
+            if (ImGui.SmallButton($"勾选可降低品质的材料 ({this.visibleMixed.Count})##mergeSelectMixed"))
             {
-                foreach (var g in visibleEligibleMixed)
+                foreach (var g in this.visibleMixed)
                 {
                     this.selectedMergeKeys.Add((g.ItemId, null));
                 }
@@ -555,18 +479,168 @@ internal sealed partial class FeaturesView
 
         ImGui.Separator();
 
-        if (visible.Count == 0)
+        if (this.auditOnlyCraftingMaterials && !this.plugin.Knowledge.IsReady)
+        {
+            this.DrawLowerQualityConfirmModal();
+            return;
+        }
+
+        if (this.visibleAuditGroups.Count == 0)
         {
             UiFormat.DrawColoredText(
                 UiFormat.ColorSuccess,
-                baseIssues.Count == 0
+                this.auditIssues.Count == 0
                     ? "当前范围内没有可合并的物品。"
                     : "没有符合筛选条件的物品。");
             this.DrawLowerQualityConfirmModal();
             return;
         }
 
-        this.DrawStackAuditTable(visible);
+        this.DrawStackAuditTable(this.visibleAuditGroups);
+    }
+
+    private (StackFragmentationReport Report, long Revision, bool Materials)? auditScopeKey;
+    private IReadOnlyList<StackMergeGroup> auditIssues = [];
+    private string auditSummary = string.Empty;
+    private bool hasSaveableSlots;
+    private (string Search, int Kind, int Scope, int Sort, bool Descending)? auditFilterKey;
+    private List<StackMergeGroup> visibleAuditGroups = [];
+    private List<StackMergeGroup> visibleMergeable = [];
+    private List<StackMergeGroup> visibleMixed = [];
+    private (long Overrides, bool ProtectWeapons, bool AllowLower, LowerQualityExpansionScope Scope)? auditProtectionKey;
+
+    private void RefreshAuditScope(StackFragmentationReport report)
+    {
+        var key = (report, this.plugin.Knowledge.IndexRevision, this.auditOnlyCraftingMaterials);
+        if (this.auditScopeKey == key)
+        {
+            return;
+        }
+
+        this.auditScopeKey = key;
+        this.auditFilterKey = null;
+        // 计算过滤后统计，避免仅看制作材料时顶部摘要与列表割裂
+        IReadOnlyList<StackMergeGroup> baseIssues = report.AllIssues;
+        if (this.auditOnlyCraftingMaterials)
+        {
+            baseIssues = this.plugin.Knowledge.IsReady
+                ? report.AllIssues.Where(g => this.plugin.Knowledge.GetProfile(g.ItemId).IsMaterialInScope).ToList()
+                : [];
+        }
+
+        var crossGroups = baseIssues.Count(static g => g.IssueKind == StackAuditIssueKind.CrossLocationFragmented);
+        var sameGroups = baseIssues.Count(static g => g.IssueKind == StackAuditIssueKind.SameLocationFragmented);
+        var mergeSaveSlots = baseIssues
+            .Where(static g => g.IssueKind != StackAuditIssueKind.MixedQualitySplit)
+            .Sum(static g => g.SaveableSlots);
+        var mixedGroups = baseIssues.Count(static g => g.IssueKind == StackAuditIssueKind.MixedQualitySplit);
+        var mixedExtraSlots = baseIssues
+            .Where(static g => g.IssueKind == StackAuditIssueKind.MixedQualitySplit)
+            .Sum(static g => g.SaveableSlots);
+
+        var scopeLabel = this.auditOnlyCraftingMaterials ? "制作材料" : "全部物品";
+        this.auditIssues = baseIssues;
+        this.hasSaveableSlots = mergeSaveSlots > 0;
+        this.auditSummary = $"{scopeLabel}：分散在不同位置 {crossGroups} 项，同一位置分成多组 {sameGroups} 项，预计可省 {mergeSaveSlots} 格。另有 {mixedGroups} 种物品同时持有 NQ 和 HQ，降低品质后最多再省 {mixedExtraSlots} 格。";
+    }
+
+    private void RefreshAuditFilter()
+    {
+        var key = (this.auditSearchText, this.auditKindFilter, this.auditScopeFilter, this.auditSortField, this.auditSortDescending);
+        if (this.auditFilterKey == key)
+        {
+            return;
+        }
+
+        this.auditFilterKey = key;
+        this.auditProtectionKey = null;
+        IEnumerable<StackMergeGroup> query = this.auditIssues;
+        var term = this.auditSearchText.Trim();
+        if (term.Length > 0)
+        {
+            query = query.Where(g =>
+                g.DisplayName.Contains(term, StringComparison.OrdinalIgnoreCase)
+                || g.ItemId.ToString(CultureInfo.InvariantCulture).Contains(term, StringComparison.Ordinal));
+        }
+
+        query = this.auditKindFilter switch
+        {
+            1 => query.Where(static g => g.IssueKind == StackAuditIssueKind.CrossLocationFragmented),
+            2 => query.Where(static g => g.IssueKind == StackAuditIssueKind.SameLocationFragmented),
+            3 => query.Where(static g => g.IssueKind == StackAuditIssueKind.MixedQualitySplit),
+            _ => query,
+        };
+
+        if (this.auditScopeFilter >= 0 && Enum.IsDefined((InventoryScope)this.auditScopeFilter))
+        {
+            var targetScope = (InventoryScope)this.auditScopeFilter;
+            query = query.Where(g => g.InvolvedScopes.Contains(targetScope));
+        }
+
+        var visible = query.ToList();
+        visible.Sort((a, b) =>
+        {
+            var cmp = this.auditSortField switch
+            {
+                1 => a.DistinctLocationCount.CompareTo(b.DistinctLocationCount),
+                2 => a.TotalQuantity.CompareTo(b.TotalQuantity),
+                3 => StringComparer.CurrentCulture.Compare(a.DisplayName, b.DisplayName),
+                _ => a.SaveableSlots.CompareTo(b.SaveableSlots),
+            };
+            if (cmp != 0)
+            {
+                return this.auditSortDescending ? -cmp : cmp;
+            }
+
+            cmp = b.SaveableSlots.CompareTo(a.SaveableSlots);
+            return cmp != 0 ? cmp : StringComparer.CurrentCulture.Compare(a.DisplayName, b.DisplayName);
+        });
+
+        this.visibleAuditGroups = visible;
+        this.visibleMergeable = visible.Where(static g => g.IsAutoMergeSupported && g.IsHq.HasValue).ToList();
+    }
+
+    private void RefreshAuditProtection(StackFragmentationReport report)
+    {
+        var key = (this.plugin.ManualOverrides.Revision, this.plugin.Configuration.AutoProtectSpecialWeapons,
+            this.allowLowerQualityMerge, this.lowerQualityScope);
+        if (this.auditProtectionKey == key)
+        {
+            return;
+        }
+
+        this.auditProtectionKey = key;
+        // 实时清理已合并/不再存在或已不再符合降质资格的勾选项与自定义目标
+        var validMergeKeys = new HashSet<(uint ItemId, bool? IsHq)>();
+        foreach (var g in report.MergeableGroups)
+        {
+            if (g.IsAutoMergeSupported && g.IsHq.HasValue)
+            {
+                validMergeKeys.Add((g.ItemId, g.IsHq.Value));
+            }
+        }
+
+        if (this.allowLowerQualityMerge)
+        {
+            foreach (var g in report.MixedQualityGroups)
+            {
+                if (this.IsMixedGroupEligibleForLowerQuality(g, out _, out _))
+                {
+                    validMergeKeys.Add((g.ItemId, null));
+                }
+            }
+        }
+
+        this.selectedMergeKeys.RemoveWhere(k => !validMergeKeys.Contains(k));
+        foreach (var staleKey in this.targetLocationOverrides.Keys.Where(k => !validMergeKeys.Contains(k)).ToList())
+        {
+            this.targetLocationOverrides.Remove(staleKey);
+        }
+
+        this.visibleMixed = this.allowLowerQualityMerge
+            ? this.visibleAuditGroups.Where(g => g.IssueKind == StackAuditIssueKind.MixedQualitySplit
+                && validMergeKeys.Contains((g.ItemId, null))).ToList()
+            : [];
     }
 
     private bool IsMixedGroupEligibleForLowerQuality(
@@ -574,14 +648,14 @@ internal sealed partial class FeaturesView
         out MaterialUsageSummary usage,
         out string blockedReason)
     {
-        var profile = this.plugin.Knowledge.GetProfile(group.ItemId);
-        usage = profile.Usage;
+        var ready = this.plugin.Knowledge.IsReady;
+        usage = ready ? this.plugin.Knowledge.GetProfile(group.ItemId).Usage : MaterialUsageSummary.Empty;
         var isProtected = this.plugin.IsItemProtected(group.ItemId);
         return StackMergePlanner.IsEligibleForLowerQuality(
             usage.MaxExpansionBand,
             this.lowerQualityScope,
             isProtected,
-            this.plugin.Knowledge.IsReady,
+            ready,
             out blockedReason);
     }
 

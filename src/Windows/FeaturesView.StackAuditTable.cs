@@ -43,7 +43,7 @@ internal sealed partial class FeaturesView
         ImGui.TableSetupColumn("存放位置"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(300f));
         ImGui.TableHeadersRow();
 
-        foreach (var group in visible)
+        foreach (var group in UiFormat.VisibleRows(visible))
         {
             ImGui.TableNextRow();
             ImGui.PushID($"{group.ItemId}_{(int)group.IssueKind}_{(group.IsHq.HasValue ? (group.IsHq.Value ? 1 : 0) : 2)}");
@@ -170,14 +170,11 @@ internal sealed partial class FeaturesView
                 {
                     var key = (group.ItemId, (bool?)null);
                     var currentTarget = this.ResolveTargetForGroup(group);
-                    var distinctLocations = group.Locations
-                        .GroupBy(static l => l.BaseLocationKey, StringComparer.Ordinal)
-                        .Select(static g => g.First())
-                        .ToList();
                     ImGui.BeginDisabled(stackMerge.IsRunning);
                     ImGui.SetNextItemWidth(-1f);
                     if (ImGui.BeginCombo("##mergeTarget"u8, currentTarget.DisplayName))
                     {
+                        var distinctLocations = group.Locations.DistinctBy(static l => l.BaseLocationKey, StringComparer.Ordinal).ToList();
                         foreach (var loc in distinctLocations)
                         {
                             var isSelected = string.Equals(currentTarget.LocationKey, loc.BaseLocationKey, StringComparison.Ordinal);
