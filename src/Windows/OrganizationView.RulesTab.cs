@@ -7,6 +7,7 @@ using Dalamud.Bindings.ImGui;
 using StockMate.Automation;
 using StockMate.Inventory;
 using StockMate.Knowledge;
+using StockMate.Presentation;
 using StockMate.Rules;
 
 namespace StockMate.Windows;
@@ -347,7 +348,6 @@ internal sealed partial class OrganizationView
         }
     }
 
-
     private static string FormatAssignedStoragesSummary(
         RetainerOrganizationRule rule,
         Dictionary<string, OrganizationStorageTarget> targetMap)
@@ -356,21 +356,13 @@ internal sealed partial class OrganizationView
         for (var i = 0; i < rule.AssignedRetainerKeys.Count; i++)
         {
             var key = rule.AssignedRetainerKeys[i];
-            if (targetMap.TryGetValue(key, out var info))
-            {
-                names.Add(info.CanExecute ? info.Name : $"{info.Name}（{GetStorageRestriction(info)}）");
-            }
-            else
-            {
-                names.Add($"{OrganizationStorageKeys.GetDisplayName(key)}（不可用）");
-            }
+            targetMap.TryGetValue(key, out var info);
+            var name = info?.Name ?? OrganizationStorageKeys.GetDisplayName(key, "雇员仓库");
+            names.Add(info?.CanExecute == true ? name : $"{name}（{OrganizationRuleHints.StorageLabel(info)}）");
         }
 
         return string.Join("、", names);
     }
-
-    private static string GetStorageRestriction(OrganizationStorageTarget? target) =>
-        target is { IsAvailable: true, IsScannedThisSession: false } ? "未扫描" : "不可用";
 
     private void DrawRuleRetainerDropZone(
         RetainerOrganizationRule rule,
@@ -404,7 +396,7 @@ internal sealed partial class OrganizationView
                 var currentRule = this.plugin.OrganizationRules.FindAssignedRule(this.cachedCharKey ?? string.Empty, target.StorageKey);
                 var capacity = target.CanExecute
                     ? $"{target.CachedItemCount}/{target.MaxSlots} 格"
-                    : GetStorageRestriction(target);
+                    : OrganizationRuleHints.StorageLabel(target);
                 var suffix = currentRule is not null ? $"（将从「{this.FormatRuleTitle(currentRule)}」移入）" : "（未分配）";
                 if (ImGui.Selectable($"{target.Name}（{capacity}）{suffix}##opt_{target.StorageKey}"))
                 {
@@ -413,7 +405,7 @@ internal sealed partial class OrganizationView
 
                 if (!target.CanExecute && ImGui.IsItemHovered())
                 {
-                    ImGui.SetTooltip(target.UnavailableReason);
+                    ImGui.SetTooltip(OrganizationRuleHints.StorageIssue(target));
                 }
             }
 
@@ -436,10 +428,10 @@ internal sealed partial class OrganizationView
             targetMap.TryGetValue(storageKey, out var info);
             var isSaddleBag = info?.IsSaddleBag ?? OrganizationStorageKeys.IsAnySaddleBagKey(storageKey);
             var isAvailable = info?.CanExecute ?? false;
-            var targetName = info?.Name ?? OrganizationStorageKeys.GetDisplayName(storageKey);
+            var targetName = info?.Name ?? OrganizationStorageKeys.GetDisplayName(storageKey, "雇员仓库");
             projMap.TryGetValue(storageKey, out var proj);
             var capLabel = !isAvailable
-                ? $"（{GetStorageRestriction(info)}）"
+                ? $"（{OrganizationRuleHints.StorageLabel(info)}）"
                 : proj is not null ? $" {proj.CurrentUsedSlots}→{proj.ProjectedUsedSlots}/{proj.MaxSlots}" : string.Empty;
             var chipText = $"#{idx + 1} {targetName}{capLabel}";
 
@@ -478,7 +470,7 @@ internal sealed partial class OrganizationView
             if (ImGui.IsItemHovered())
             {
                 var tip = !isAvailable
-                    ? info?.UnavailableReason ?? "未找到该仓库。拖回右侧可取消分配。"
+                    ? OrganizationRuleHints.StorageIssue(info)
                     : "拖动可调整存入顺序。拖到其他规则可重新分配，拖回右侧可取消分配。";
                 ImGui.SetTooltip(tip);
             }
@@ -541,7 +533,7 @@ internal sealed partial class OrganizationView
                     ImGui.PushID(target.StorageKey);
                     var capacity = target.CanExecute
                         ? $"{target.CachedItemCount}/{target.MaxSlots} 格"
-                        : GetStorageRestriction(target);
+                        : OrganizationRuleHints.StorageLabel(target);
                     var label = $":: {target.Name}（{capacity}）##poolCard";
                     var pushedTextColor = false;
                     if (!target.CanExecute)
@@ -563,7 +555,7 @@ internal sealed partial class OrganizationView
 
                     if (!target.CanExecute && ImGui.IsItemHovered())
                     {
-                        ImGui.SetTooltip(target.UnavailableReason);
+                        ImGui.SetTooltip(OrganizationRuleHints.StorageIssue(target));
                     }
 
                     if (!orgRunning && ImGui.BeginDragDropSource())
@@ -596,7 +588,7 @@ internal sealed partial class OrganizationView
         ImGui.Separator();
         ImGui.Spacing();
 
-        if (!this.plugin.Knowledge.IsReady)
+        if (!this.ruleAnalysis.KnowledgeReady)
         {
             return;
         }
@@ -629,7 +621,7 @@ internal sealed partial class OrganizationView
                 else
                 {
                     var target = storageTargets.FirstOrDefault(t => t.StorageKey == proj.RetainerKey);
-                    UiFormat.DrawColoredTextWrapped(UiFormat.ColorMuted, $"{proj.RetainerName}：{target?.UnavailableReason ?? "暂不可用"}");
+                    UiFormat.DrawColoredTextWrapped(UiFormat.ColorMuted, OrganizationRuleHints.StorageIssue(target));
                     ImGui.Spacing();
                 }
             }

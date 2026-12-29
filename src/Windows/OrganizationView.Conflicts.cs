@@ -4,6 +4,7 @@ using System.Linq;
 using Dalamud.Bindings.ImGui;
 using StockMate.Automation;
 using StockMate.Inventory;
+using StockMate.Presentation;
 
 namespace StockMate.Windows;
 
@@ -41,65 +42,21 @@ internal sealed partial class OrganizationView
         }
 
         var state = states[index];
-        if (state.Status == OrganizationRuleStatus.NoConditions && !state.Rule.HasAnyCondition)
+        var ready = this.ruleAnalysis.KnowledgeReady;
+        var (text, tone) = OrganizationRuleHints.Status(state, ready, summary);
+        var color = tone switch
         {
-            UiFormat.DrawColoredTextWrapped(UiFormat.ColorWarning, summary);
-            return;
-        }
-
-        var status = state.Status switch
-        {
-            OrganizationRuleStatus.Disabled => "已停用",
-            OrganizationRuleStatus.NoConditions => "尚未选择有效物品条件",
-            OrganizationRuleStatus.Unassigned => "尚未分配仓库",
-            OrganizationRuleStatus.Unavailable when state.MissingTargets == state.Rule.AssignedRetainerKeys.Count
-                => "找不到已分配的仓库",
-            OrganizationRuleStatus.Unavailable => "已分配的仓库当前均不可用",
-            OrganizationRuleStatus.AwaitingScan => "等待本次登录的库存扫描",
-            OrganizationRuleStatus.PartiallyAvailable => $"生效中，{state.AvailableTargets}/{state.Rule.AssignedRetainerKeys.Count} 个仓库可用",
-            _ => this.plugin.Knowledge.IsReady ? "生效中" : "等待物品信息",
+            OrganizationRuleTone.Active => UiFormat.ColorAccent,
+            OrganizationRuleTone.Warning => UiFormat.ColorWarning,
+            _ => UiFormat.ColorMuted,
         };
-        if (state.MissingGroup)
-        {
-            status += "，白名单分组已失效";
-        }
-
-        if (state.MissingTargets > 0 && state.MissingTargets < state.Rule.AssignedRetainerKeys.Count)
-        {
-            status += "，部分仓库未找到";
-        }
-
-        var color = !state.Rule.Enabled ? UiFormat.ColorMuted : state.Active ? UiFormat.ColorAccent : UiFormat.ColorWarning;
-        UiFormat.DrawColoredTextWrapped(color, $"{status}  ·  {summary}");
+        UiFormat.DrawColoredTextWrapped(color, text);
         if (ImGui.IsItemHovered())
         {
-            var details = new List<string>();
-            if (state.PausedGroup || state.MissingGroup)
+            var tooltip = OrganizationRuleHints.StatusTooltip(state, ready, targets);
+            if (tooltip.Length > 0)
             {
-                details.Add("请重新选择白名单分组。其他有效条件仍可匹配。");
-            }
-
-            if (state.Status == OrganizationRuleStatus.Unassigned)
-            {
-                details.Add("点击「添加仓库」或从右侧拖入仓库。");
-            }
-
-            foreach (var key in state.Rule.AssignedRetainerKeys)
-            {
-                if (!targets.TryGetValue(key, out var target))
-                {
-                    details.Add("找不到已分配的仓库，请刷新仓库列表或重新分配。");
-                }
-                else if (!target.CanExecute)
-                {
-                    var reason = target.IsAvailable && target.IsSaddleBag ? $"请先刷新{target.Name}库存" : target.UnavailableReason;
-                    details.Add($"{target.Name}（{reason}）");
-                }
-            }
-
-            if (details.Count > 0)
-            {
-                ImGui.SetTooltip(string.Join("\n", details.Distinct()));
+                ImGui.SetTooltip(tooltip);
             }
         }
     }

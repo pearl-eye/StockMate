@@ -1,0 +1,160 @@
+using StockMate.Automation;
+using StockMate.Inventory;
+using StockMate.Presentation;
+using StockMate.Rules;
+using Xunit;
+using static StockMate.Inventory.OrganizationStorageKeys;
+
+namespace StockMate.OrganizationTests;
+
+public sealed partial class OrganizationRuleConflictTests
+{
+    [Theory]
+    [InlineData(false, "等待物品信息", "生效中")]
+    [InlineData(true, "等待物品信息，1/2 个仓库可用", "生效中，1/2 个仓库可用")]
+    public void HintsFollowPreviewReadinessWithoutEditingTheRule(bool partial, string waiting, string active)
+    {
+        var store = new ManualOverrideStore();
+        var analysis = new OrganizationRuleAnalysis(store, id => Fact(id));
+        var first = Pinned("first", A, Bait);
+        if (partial)
+        {
+            first.AssignedRetainerKeys.Add(PremiumSaddleBagKey);
+        }
+
+        RetainerOrganizationRule[] rules = [first, Pinned("second", B, Bait)];
+        OrganizationStorageTarget[] targets = [Target(A), Target(B), Target(PremiumSaddleBagKey, available: false)];
+        var byKey = targets.ToDictionary(t => t.StorageKey);
+        var inputs = Inputs();
+        foreach (var ready in new[] { false, true, false, true })
+        {
+            Assert.True(analysis.Update(inputs with { Ready = ready }, 1, rules, targets));
+            var state = analysis.RuleSet.States[0];
+            Assert.True(state.Active);
+            var (text, tone) = OrganizationRuleHints.Status(state, analysis.KnowledgeReady, "万能拟饵");
+            Assert.Equal($"{(ready ? active : waiting)}  ·  万能拟饵", text);
+            Assert.Equal(ready ? OrganizationRuleTone.Active : OrganizationRuleTone.Muted, tone);
+            var tooltip = OrganizationRuleHints.StatusTooltip(state, analysis.KnowledgeReady, byKey);
+            Assert.Equal(!ready, tooltip.Contains("预览会自动更新"));
+            Assert.Equal(partial, tooltip.Contains("未开通高级陆行鸟鞍囊"));
+            if (!ready)
+            {
+                Assert.Empty(analysis.Configured);
+                Assert.Empty(analysis.Dashboard(OrganizationPlanResult.Empty).ByLowerRule);
+                Assert.Equal(0, analysis.RuleSet.ResolvedCount);
+                continue;
+            }
+
+            var plan = Plan(analysis.RuleSet, targets, analysis.ResolveFact(Bait));
+            Assert.Equal(first.RuleId, Assert.Single(plan.Moves).MatchedRuleId);
+            Assert.Equal(1, analysis.Dashboard(plan).InventoryKinds);
+        }
+    }
+
+    [Theory]
+    [InlineData("disabled", "已停用", "")]
+    [InlineData("empty", "请选择物品类型", "")]
+    [InlineData("unassigned", "尚未分配仓库", "添加仓库")]
+    [InlineData("missing", "找不到已分配的仓库", "重新分配")]
+    [InlineData("unavailable", "已分配的仓库当前均不可用", "雇员当前不可用")]
+    [InlineData("scan", "本次登录尚未完成库存扫描", "一键扫描全部雇员")]
+    [InlineData("mixed", "本次登录尚未完成库存扫描，部分仓库未找到", "重新分配")]
+    public void HintsKeepConfigurationAndScanProblemsVisibleWhileLoading(string scenario, string label, string action)
+    {
+        var rule = Rule("rule", A);
+        var targets = new[] { Target(A, available: scenario != "unavailable", scanned: scenario is not ("scan" or "mixed")) };
+        switch (scenario)
+        {
+            case "disabled":
+                rule.Enabled = false;
+                rule.MaterialCategories.Clear();
+                rule.AssignedRetainerKeys.Clear();
+                break;
+            case "empty":
+                rule.MaterialCategories.Clear();
+                rule.AssignedRetainerKeys.Clear();
+                break;
+            case "unassigned": rule.AssignedRetainerKeys.Clear(); break;
+            case "missing": rule.AssignedRetainerKeys = [C]; break;
+            case "mixed": rule.AssignedRetainerKeys.Add(C); break;
+        }
+
+        var state = new OrganizationRuleSet([rule], targets).States[0];
+        var summary = rule.FormatConditionSummary();
+        var (text, tone) = OrganizationRuleHints.Status(state, false, summary);
+        Assert.StartsWith(label, text);
+        Assert.Equal(scenario == "disabled" ? OrganizationRuleTone.Muted : OrganizationRuleTone.Warning, tone);
+        Assert.Equal((text, tone), OrganizationRuleHints.Status(state, true, summary));
+        var tooltip = OrganizationRuleHints.StatusTooltip(state, false, targets.ToDictionary(t => t.StorageKey));
+        Assert.DoesNotContain("等待物品信息", text);
+        Assert.DoesNotContain("预览会自动更新", tooltip);
+        Assert.DoesNotContain(C, tooltip);
+        if (action.Length > 0)
+        {
+            Assert.Contains(action, tooltip);
+        }
+    }
+
+    [Theory]
+    [InlineData(SaddleBagKey, false, true, "不可用", "尚未解锁陆行鸟鞍囊")]
+    [InlineData(PremiumSaddleBagKey, false, true, "不可用", "未开通高级陆行鸟鞍囊")]
+    [InlineData(SaddleBagKey, true, false, "待刷新", "刷新背包鸟包库存")]
+    [InlineData(PremiumSaddleBagKey, true, false, "待刷新", "刷新背包鸟包库存")]
+    [InlineData(A, true, false, "待扫描", "一键扫描全部雇员")]
+    public void HintsDistinguishUnavailableAndUnscannedStorage(
+        string key, bool available, bool scanned, string label, string reason)
+    {
+        var target = Target(key, available, scanned);
+        var state = new OrganizationRuleSet([Rule("rule", key)], [target]).States[0];
+        Assert.Equal(label, OrganizationRuleHints.StorageLabel(target));
+        var issue = OrganizationRuleHints.StorageIssue(target);
+        Assert.Contains(target.Name, issue);
+        Assert.Contains(reason, issue);
+        Assert.Equal(issue, OrganizationRuleHints.StatusTooltip(state, false,
+            new Dictionary<string, OrganizationStorageTarget> { [key] = target }));
+        Assert.Equal(available ? OrganizationRuleStatus.AwaitingScan : OrganizationRuleStatus.Unavailable, state.Status);
+    }
+
+    [Fact]
+    public void HintsDoNotDescribeUnknownAccessAsAnExpiredSubscription()
+    {
+        var pages = InventoryValidityEvaluator.EvaluateLogicalContainerPages(
+            InventoryScope.PremiumSaddleBag, null, [], new InventoryLiveContext { SessionStartedAtUtc = DateTime.UnixEpoch });
+        var unknown = OrganizationStorageTarget.FromSaddleBag(pages, true, null, false);
+        var locked = OrganizationStorageTarget.FromSaddleBag(pages, false, false, false);
+        Assert.Contains("开通状态尚未确认", OrganizationRuleHints.StorageIssue(unknown));
+        Assert.DoesNotContain("未开通", OrganizationRuleHints.StorageIssue(unknown));
+        Assert.Contains("高级陆行鸟鞍囊", OrganizationRuleHints.StorageIssue(locked));
+        Assert.Contains("尚未解锁陆行鸟鞍囊", OrganizationRuleHints.StorageIssue(locked));
+        Assert.Equal("未找到", OrganizationRuleHints.StorageLabel(null));
+    }
+
+    [Fact]
+    public void HintsExplainMissingGroupAndOnlyPauseTheRemovedSelection()
+    {
+        var rules = new RetainerOrganizationStore();
+        var store = new ManualOverrideStore(organizationRules: rules);
+        var group = store.CreateGroup("鱼饵").GroupId;
+        var rule = rules.AddRule("player", Whitelist("list", A, group));
+        var targets = new[] { Target(A) };
+        var byKey = targets.ToDictionary(t => t.StorageKey);
+        OrganizationRuleState State() => new OrganizationRuleSet([rule], targets, store).States[0];
+
+        Assert.True(store.DeleteGroup(group));
+        var paused = State();
+        Assert.True(paused.PausedGroup);
+        var summary = rule.FormatConditionSummary(resolveWhitelistGroupName: store.GetGroupName);
+        Assert.Contains("尚未选择有效物品条件", OrganizationRuleHints.Status(paused, false, summary).Text);
+        Assert.Contains("选择分组或特殊武器", OrganizationRuleHints.StatusTooltip(paused, false, byKey));
+        rule.TargetItemIds.Add(Bait);
+        var other = State();
+        Assert.Contains("指定物品不受影响", OrganizationRuleHints.StatusTooltip(other, true, byKey));
+        Assert.Equal(OrganizationRuleTone.Active, OrganizationRuleHints.Status(other, true, summary).Tone);
+        rule.WhitelistGroupIds.Add("missing-id");
+        var missing = State();
+        var hint = OrganizationRuleHints.StatusTooltip(missing, false, byKey);
+        Assert.Contains("白名单分组已失效", hint);
+        Assert.DoesNotContain("missing-id", hint);
+        Assert.Equal(OrganizationRuleTone.Muted, OrganizationRuleHints.Status(missing, false, summary).Tone);
+    }
+}
