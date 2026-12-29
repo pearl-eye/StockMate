@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Numerics;
+using System.Threading;
 using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Game.ClientState.Objects.Enums;
 using Dalamud.Game.ClientState.Objects.Types;
@@ -24,6 +25,7 @@ public sealed class BellInteractService : IDisposable
     private readonly IPluginLog log;
     private readonly Func<bool> isEnabled;
     private readonly Func<bool> isAnyAutomationRunning;
+    private readonly CancellationToken shutdownToken;
     private readonly BellSession session = new();
     private string? localBellName;
     private long nextPoll;
@@ -44,7 +46,8 @@ public sealed class BellInteractService : IDisposable
         ICondition condition,
         IPluginLog log,
         Func<bool> isEnabled,
-        Func<bool> isAnyAutomationRunning)
+        Func<bool> isAnyAutomationRunning,
+        CancellationToken shutdownToken = default)
     {
         this.framework = framework;
         this.objects = objects;
@@ -56,6 +59,7 @@ public sealed class BellInteractService : IDisposable
         this.log = log;
         this.isEnabled = isEnabled;
         this.isAnyAutomationRunning = isAnyAutomationRunning;
+        this.shutdownToken = shutdownToken;
         framework.Update += this.OnUpdate;
     }
 
@@ -71,7 +75,7 @@ public sealed class BellInteractService : IDisposable
 
     public bool TryStartAutoOpen(out string reason, bool allowWhenAutomationRunning = false, bool overrideEnabled = false)
     {
-        reason = this.disposed ? "自动打开传唤铃的功能已关闭。" : this.IsPending ? "正在寻找或打开传唤铃。"
+        reason = this.disposed || this.shutdownToken.IsCancellationRequested ? "自动打开传唤铃的功能已关闭。" : this.IsPending ? "正在寻找或打开传唤铃。"
             : this.IsBellEngaged ? "传唤铃已打开。" : this.GetBlockingReason(allowWhenAutomationRunning, overrideEnabled);
         if (reason.Length != 0)
         {
@@ -193,7 +197,7 @@ public sealed class BellInteractService : IDisposable
     private void OnUpdate(IFramework framework)
     {
         var now = Environment.TickCount64;
-        if (this.disposed || now < this.nextPoll)
+        if (this.disposed || this.shutdownToken.IsCancellationRequested || now < this.nextPoll)
         {
             return;
         }

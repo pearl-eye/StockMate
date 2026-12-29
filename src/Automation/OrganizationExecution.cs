@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using static StockMate.Automation.OrganizationTransfer;
 using static StockMate.Inventory.OrganizationStorageKeys;
 
@@ -77,10 +78,17 @@ internal sealed class OrganizationExecution
 
     internal void Stop() => this.stop = true;
 
-    internal void Tick(DateTime now)
+    internal void Tick(DateTime now, CancellationToken shutdownToken)
     {
         if (this.Status != OrganizationExecStatus.Running)
         {
+            return;
+        }
+
+        // 等待原生界面卸载期间 Framework 仍在更新，不能继续搬运或切换窗口。
+        if (shutdownToken.IsCancellationRequested)
+        {
+            this.Abort("插件卸载，已停止分仓");
             return;
         }
 

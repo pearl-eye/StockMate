@@ -18,6 +18,28 @@ public sealed class OrganizationExecutionTests
     private const uint Food = 2002;
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PluginShutdownPreventsFurtherTransfersWhileUiIsClosing(bool alreadyMoving)
+    {
+        using var shutdown = new CancellationTokenSource();
+        var game = new Game { ShutdownToken = shutdown.Token };
+        if (!alreadyMoving)
+        {
+            shutdown.Cancel();
+        }
+
+        game.AfterMove = _ => shutdown.Cancel();
+        var result = game.Run(game.Plan(Bag, Normal, [15, 25]));
+
+        Assert.Equal(OrganizationExecStatus.Aborted, result.Status);
+        Assert.Contains("插件卸载", result.Step);
+        Assert.Equal(alreadyMoving ? 1 : 0, game.Moves.Count);
+        Assert.Equal(alreadyMoving, result.Step.Contains("待确认"));
+        Assert.Equal(0, result.Completed);
+    }
+
+    [Theory]
     [InlineData(Bag, Normal, false, false)]
     [InlineData(Bag, Premium, false, false)]
     [InlineData(Bag, A, true, false)]
@@ -499,6 +521,7 @@ public sealed class OrganizationExecutionTests
         internal string UniqueConflict { get; set; } = "";
         internal bool InRange { get; init; } = true;
         internal bool AutoSort { get; init; } = true;
+        internal CancellationToken ShutdownToken { get; init; }
         internal bool StuckSort { get; init; }
         internal bool Reject { get; init; }
         internal bool RejectDirectSaddleMove { get; init; }
@@ -575,7 +598,7 @@ public sealed class OrganizationExecutionTests
             for (var i = 0; i < 3000 && this.execution.Status == OrganizationExecStatus.Running; i++)
             {
                 this.pendingTicks--;
-                this.execution.Tick(now);
+                this.execution.Tick(now, this.ShutdownToken);
                 now = now.AddMilliseconds(100);
             }
 

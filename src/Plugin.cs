@@ -122,7 +122,8 @@ public sealed class Plugin : IAsyncDalamudPlugin
             this.BellInteract = new BellInteractService(
                 framework, objectTable, clientState, playerState, dataManager, gameGui, condition, log,
                 () => this.Configuration.EnableAutoBellInteract,
-                () => this.IsAnyOtherAutomationRunning(this.BellInteract));
+                () => this.IsAnyOtherAutomationRunning(this.BellInteract),
+                this.shutdownCoordinator.ShutdownToken);
             rollback.Register("BellInteract", () => this.BellInteract.Dispose());
             this.RetainerAutoScan = new RetainerAutoScanService(
                 framework,
@@ -198,7 +199,8 @@ public sealed class Plugin : IAsyncDalamudPlugin
                 log,
                 this.Inventory,
                 () => this.IsAnyOtherAutomationRunning(this.RetainerOrganization),
-                this.BellInteract);
+                this.BellInteract,
+                this.shutdownCoordinator.ShutdownToken);
             rollback.Register("RetainerOrganization", () => this.RetainerOrganization.Dispose());
             this.RetainerSwap = new RetainerSwapService(
                 framework,

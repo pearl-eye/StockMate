@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using Dalamud.Plugin.Services;
 using StockMate.Inventory;
 using static StockMate.Inventory.OrganizationStorageKeys;
@@ -22,6 +23,7 @@ public sealed partial class RetainerOrganizationService : IDisposable
     private readonly Func<bool> isOtherTaskRunning;
     private readonly RetainerNavigationDriver navigation;
     private readonly OrganizationWindows windows;
+    private readonly CancellationToken shutdownToken;
     private OrganizationExecution? execution;
     private Runtime? runtime;
     private bool disposed;
@@ -37,9 +39,11 @@ public sealed partial class RetainerOrganizationService : IDisposable
         IPluginLog log,
         InventoryScanService inventory,
         Func<bool> isOtherTaskRunning,
-        BellInteractService bell)
+        BellInteractService bell,
+        CancellationToken shutdownToken)
     {
         this.framework = framework;
+        this.shutdownToken = shutdownToken;
         this.gameGui = gameGui;
         this.dataManager = dataManager;
         this.condition = condition;
@@ -80,7 +84,7 @@ public sealed partial class RetainerOrganizationService : IDisposable
     private bool Validate(IReadOnlyList<OrganizationMoveEntry> entries, out OrganizationAccess access, out string reason)
     {
         access = default;
-        if (this.disposed || !this.framework.IsInFrameworkUpdateThread)
+        if (this.disposed || this.shutdownToken.IsCancellationRequested || !this.framework.IsInFrameworkUpdateThread)
         {
             reason = "请在游戏内启动分仓整理。";
             return false;
@@ -165,7 +169,7 @@ public sealed partial class RetainerOrganizationService : IDisposable
 
         try
         {
-            this.execution!.Tick(DateTime.UtcNow);
+            this.execution!.Tick(DateTime.UtcNow, this.shutdownToken);
         }
         catch (Exception ex)
         {
