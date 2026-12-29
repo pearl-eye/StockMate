@@ -40,14 +40,17 @@ internal sealed partial class OrganizationView
             ImGui.EndDisabled();
 
             ImGui.SameLine(0f, UiTheme.Scaled(10f));
-            UiFormat.DrawColoredTextWrapped(
-                UiFormat.ColorMuted,
-                "从上到下匹配规则，跳过没有可用仓库的规则。仓库满时，依次尝试同一规则下的其他仓库。");
+            UiFormat.DrawColoredTextWrapped(UiFormat.ColorMuted, OrganizationRuleHints.Priority);
+            if (this.cachedDashConflicts.RuleCount == 0 && ImGui.IsItemHovered())
+            {
+                ImGui.SetTooltip(OrganizationRuleHints.ConfigurationHelp);
+            }
 
             ImGui.Separator();
 
             DrawConflictSummary(this.cachedDashConflicts,
-                this.cachedDashMode == OrganizationPlanMode.BagToRetainers ? "背包" : "全部可用来源");
+                this.cachedDashMode == OrganizationPlanMode.BagToRetainers ? "玩家背包" : "全部可用来源",
+                OrganizationRuleHints.RuleSummaryHelp);
 
             if (rules.Count == 0)
             {

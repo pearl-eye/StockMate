@@ -15,6 +15,55 @@ internal enum OrganizationRuleTone
 
 internal static class OrganizationRuleHints
 {
+    internal const string FullStorage = "仓库满时，只会依次尝试同一规则中的其他仓库。";
+    internal const string Priority = "从上到下，优先使用第一条匹配的有效规则。" + FullStorage;
+
+    private const string OverlapAllowed = "规则重叠不影响保存规则或开始整理。";
+    private const string Counts =
+        "每种物品和每条规则只统计一次。不同来源和品质的件数合并计算，\n"
+        + "包括已归位和仓库放不下的物品。\n";
+    internal const string ConfigurationHelp =
+        "配置重复会检查指定物品、个人白名单（全部或指定分组）、\n"
+        + "特殊武器（按系列和形态筛选）和旧版备注条件。\n"
+        + "如果至少两条有效规则通过这些条件选中同一物品，\n"
+        + "即使当前没有库存，也会提示重复。\n"
+        + "仅按分类、名称、物品等级、配方版本、材料来源或难度等条件筛选时，\n"
+        + "需要结合本次预览中的物品判断重叠。\n"
+        + OverlapAllowed;
+    internal const string RuleSummaryHelp = Counts + ConfigurationHelp;
+    internal const string PreviewSummaryHelp = Counts + Priority + "\n" + OverlapAllowed;
+
+    internal static string ConflictSummary(OrganizationConflictReport report, string source)
+    {
+        if (report.RuleCount == 0)
+        {
+            return string.Empty;
+        }
+
+        if (report.InventoryKinds == 0)
+        {
+            return $"有 {report.ConfiguredOnlyKinds} 种物品仅在配置中重复，未参与本次预览。共涉及 {report.RuleCount} 条规则。";
+        }
+
+        return report.ConfiguredOnlyKinds == 0
+            ? $"{source}中有 {report.InventoryKinds} 种物品（{report.Quantity} 件）匹配多条规则，共涉及 {report.RuleCount} 条规则。"
+            : $"{source}中有 {report.InventoryKinds} 种物品（{report.Quantity} 件）匹配多条规则。另有 {report.ConfiguredOnlyKinds} 种仅在配置中重复。共涉及 {report.RuleCount} 条规则。";
+    }
+
+    internal static string RuleConflict(OrganizationRuleConflict conflict, string higherTitle)
+    {
+        var number = conflict.Higher.Index + 1;
+        var configured = conflict.OverlappingItemIds.Count - conflict.InventoryKinds;
+        if (conflict.InventoryKinds == 0)
+        {
+            return $"有 {configured} 种物品仅在配置中重复，会优先匹配规则 {number}「{higherTitle}」。";
+        }
+
+        return configured == 0
+            ? $"本次预览有 {conflict.InventoryKinds} 种物品优先匹配规则 {number}「{higherTitle}」。"
+            : $"本次预览有 {conflict.InventoryKinds} 种物品重叠，另有 {configured} 种仅在配置中重复，均优先匹配规则 {number}「{higherTitle}」。";
+    }
+
     internal static (string Text, OrganizationRuleTone Tone) Status(
         OrganizationRuleState state, bool knowledgeReady, string summary)
     {

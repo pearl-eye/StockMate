@@ -10,24 +10,19 @@ namespace StockMate.Windows;
 
 internal sealed partial class OrganizationView
 {
-    private static void DrawConflictSummary(OrganizationConflictReport report, string source)
+    private static void DrawConflictSummary(OrganizationConflictReport report, string source,
+        string tooltip = OrganizationRuleHints.PreviewSummaryHelp)
     {
-        if (report.RuleCount == 0)
+        var summary = OrganizationRuleHints.ConflictSummary(report, source);
+        if (summary.Length == 0)
         {
             return;
         }
 
-        var inventory = report.InventoryKinds > 0
-            ? $"{source}中有 {report.InventoryKinds} 种物品（{report.Quantity} 件）匹配多条规则。"
-            : string.Empty;
-        var configured = report.ConfiguredOnlyKinds > 0
-            ? $"配置中{(inventory.Length > 0 ? "另" : string.Empty)}有 {report.ConfiguredOnlyKinds} 种重复物品未出现在本次预览中。"
-            : string.Empty;
-        UiFormat.DrawColoredTextWrapped(UiFormat.ColorTextSoft, $"{inventory}{configured}共涉及 {report.RuleCount} 条规则。");
+        UiFormat.DrawColoredTextWrapped(UiFormat.ColorTextSoft, summary);
         if (ImGui.IsItemHovered())
         {
-            var hint = report.ConfiguredOnlyKinds > 0 ? "\n配置重复只检查指定物品、白名单和特殊武器。" : string.Empty;
-            ImGui.SetTooltip("同一种物品只统计一次，件数合计各来源和品质，包含已归位和仓库放不下的物品。" + hint);
+            ImGui.SetTooltip(tooltip);
         }
     }
 
@@ -71,11 +66,8 @@ internal sealed partial class OrganizationView
         foreach (var conflict in conflicts)
         {
             var higher = conflict.Higher;
-            var configured = conflict.OverlappingItemIds.Count - conflict.InventoryKinds;
-            var label = conflict.InventoryKinds > 0 ? $"{conflict.InventoryKinds} 种物品" : $"配置中有 {configured} 种物品";
-            var extra = configured > 0 && conflict.InventoryKinds > 0 ? $"，配置中另有 {configured} 种" : string.Empty;
             UiFormat.DrawColoredTextWrapped(UiFormat.ColorGold,
-                $"{label}优先匹配规则 {higher.Index + 1}「{this.FormatRuleTitle(higher.Rule)}」{extra}。");
+                OrganizationRuleHints.RuleConflict(conflict, this.FormatRuleTitle(higher.Rule)));
             if (!ImGui.IsItemHovered())
             {
                 continue;
@@ -88,9 +80,10 @@ internal sealed partial class OrganizationView
                 details.Add(this.FormatConflictItems(conflict, 0, conflict.InventoryKinds));
             }
 
+            var configured = conflict.OverlappingItemIds.Count - conflict.InventoryKinds;
             if (configured > 0)
             {
-                details.Add($"仅配置重复的物品共 {configured} 种");
+                details.Add($"仅在配置中重复，未参与本次预览（{configured} 种）");
                 details.Add(this.FormatConflictItems(conflict, conflict.InventoryKinds, configured));
             }
 
@@ -126,6 +119,6 @@ internal sealed partial class OrganizationView
         }
 
         var others = string.Join("、", match.Others.Select(s => (s.Index + 1).ToString()));
-        ImGui.SetTooltip($"「{move.DisplayName}」优先匹配{title}，也符合规则 {others}。\n仓库满时只尝试同一规则中的其他仓库。");
+        ImGui.SetTooltip($"「{move.DisplayName}」优先匹配{title}，也符合规则 {others}。\n{OrganizationRuleHints.FullStorage}");
     }
 }

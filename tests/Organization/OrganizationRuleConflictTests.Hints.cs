@@ -157,4 +157,91 @@ public sealed partial class OrganizationRuleConflictTests
         Assert.DoesNotContain("missing-id", hint);
         Assert.Equal(OrganizationRuleTone.Muted, OrganizationRuleHints.Status(missing, false, summary).Tone);
     }
+
+    [Fact]
+    public void HintsExplainTwoLegacyNoteRulesWithoutStockOrProtection()
+    {
+        var store = new ManualOverrideStore();
+        store.SetNote(Bait, "捕鱼自用");
+        Assert.False(store.IsProtected(Bait));
+        var used = new HashSet<string>();
+        RetainerOrganizationRule NoteRule(string key, string keyword) => RetainerOrganizationRule.Normalize(
+            new() { ItemScope = RuleItemScope.AllItems, AssignedRetainerKeys = [key], WhitelistNoteKeyword = keyword }, used);
+        var first = NoteRule(A, "捕鱼");
+        var second = NoteRule(B, "自用");
+        var analysis = new OrganizationRuleAnalysis(store, id => Fact(id, store));
+        analysis.Update(Inputs(), 1, [first, second], [Target(A), Target(B)]);
+        var report = analysis.Dashboard(OrganizationPlanResult.Empty);
+        var summary = OrganizationRuleHints.ConflictSummary(report, "玩家背包");
+        Assert.Equal(1, report.ConfiguredOnlyKinds);
+        Assert.Equal(0, report.Quantity);
+        Assert.Contains("1 种物品仅在配置中重复", summary);
+        Assert.Contains("共涉及 2 条规则", summary);
+        Assert.DoesNotContain("件", summary);
+        var pair = Assert.Single(report.ByLowerRule[second.RuleId]);
+        Assert.Equal([Bait], pair.OverlappingItemIds);
+        Assert.Same(first, pair.Higher.Rule);
+        var hint = OrganizationRuleHints.RuleConflict(pair, "捕鱼");
+        Assert.Contains("仅在配置中重复", hint);
+        Assert.Contains("优先匹配规则 1「捕鱼」", hint);
+        Assert.Contains("旧版备注条件", OrganizationRuleHints.RuleSummaryHelp);
+        Assert.Contains("没有库存", OrganizationRuleHints.RuleSummaryHelp);
+    }
+
+    [Fact]
+    public void HintsSeparateInventoryAndConfiguredKindsAndKeepTheFirstEffectiveRuleNumber()
+    {
+        var disabled = Rule("paused", SaddleBagKey);
+        disabled.Enabled = false;
+        var category = Rule("鱼饵", A);
+        var second = Pinned("指定", B, Bait, Bait + 1);
+        var third = Pinned("备用", C, Bait, Bait + 1);
+        OrganizationStorageTarget[] targets = [Target(A), Target(B), Target(C), Target(SaddleBagKey)];
+        var analysis = new OrganizationRuleAnalysis(new(), id => Fact(id));
+        analysis.Update(Inputs(), 1, [disabled, category, second, third], targets);
+        var bag = Page(InventoryScope.PlayerBag, 7);
+        bag.Items.Add(new() { ItemId = Bait, Quantity = 2, IsHq = true, Slot = 1 });
+        var plan = Plan(analysis.RuleSet, targets, Fact(), OrganizationSourceScopes.All, bag, Page(InventoryScope.SaddleBag, 4));
+        var report = analysis.Dashboard(plan);
+        var summary = OrganizationRuleHints.ConflictSummary(report, "全部可用来源");
+        Assert.Contains("1 种物品（13 件）", summary);
+        Assert.Contains("另有 1 种仅在配置中重复", summary);
+        Assert.Contains("共涉及 3 条规则", summary);
+        Assert.Equal(2, report.ByLowerRule.Count);
+        foreach (var rule in new[] { second, third })
+        {
+            var pair = Assert.Single(report.ByLowerRule[rule.RuleId]);
+            Assert.Same(category, pair.Higher.Rule);
+            var hint = OrganizationRuleHints.RuleConflict(pair, pair.Higher.Rule.Name);
+            Assert.Contains("均优先匹配规则 2「鱼饵」", hint);
+            Assert.Contains("另有 1 种仅在配置中重复", hint);
+        }
+
+        var preview = OrganizationConflictReport.ForPlan(analysis.RuleSet, plan);
+        var previewText = OrganizationRuleHints.ConflictSummary(preview, "所选来源");
+        Assert.Contains("所选来源中有 1 种物品（13 件）", previewText);
+        Assert.DoesNotContain("配置", previewText);
+        Assert.Contains("第一条匹配的有效规则", OrganizationRuleHints.PreviewSummaryHelp);
+        Assert.Contains("同一规则中的其他仓库", OrganizationRuleHints.PreviewSummaryHelp);
+    }
+
+    [Fact]
+    public void HintsOnlyReportRangeOverlapForItemsInThePreview()
+    {
+        var first = Rule("分类", A);
+        var second = Pinned("指定", B, Bait);
+        OrganizationStorageTarget[] targets = [Target(A), Target(B)];
+        var analysis = new OrganizationRuleAnalysis(new(), id => Fact(id));
+        analysis.Update(Inputs(), 1, [first, second], targets);
+        Assert.Empty(OrganizationRuleHints.ConflictSummary(analysis.Dashboard(OrganizationPlanResult.Empty), "玩家背包"));
+        var unrelated = Plan(analysis.RuleSet, targets, Fact(Bait + 1));
+        Assert.Empty(OrganizationRuleHints.ConflictSummary(analysis.Dashboard(unrelated), "玩家背包"));
+        var matched = analysis.Dashboard(Plan(analysis.RuleSet, targets, Fact()));
+        Assert.Equal(1, matched.InventoryKinds);
+        Assert.Equal(0, matched.ConfiguredOnlyKinds);
+        Assert.Contains("本次预览有 1 种物品优先匹配规则 1", OrganizationRuleHints.RuleConflict(
+            Assert.Single(matched.ByLowerRule[second.RuleId]), first.Name));
+        Assert.Contains("本次预览中的物品", OrganizationRuleHints.ConfigurationHelp);
+        Assert.Contains("不影响保存规则或开始整理", OrganizationRuleHints.ConfigurationHelp);
+    }
 }
