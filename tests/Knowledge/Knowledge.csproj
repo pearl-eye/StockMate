@@ -23,5 +23,8 @@
     <Compile Include="../../src/Rules/VerdictResult.cs" />
     <Compile Include="../../src/Rules/RulePolicy.cs" />
     <Compile Include="../../src/SpecialWeapons/SpecialWeaponModels.cs" />
+    <Compile Include="../../src/Knowledge/WhitelistPresetCatalog.cs" />
+    <Compile Include="../../src/Knowledge/CatalogSearchIndex.cs" />
   </ItemGroup>
 </Project>
+
