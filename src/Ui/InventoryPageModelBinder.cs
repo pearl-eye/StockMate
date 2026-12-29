@@ -32,6 +32,9 @@ internal static class InventoryPageModelBinder
         var knowledgeRev = plugin.Knowledge.IndexRevision;
         var autoProtectSpecialWeapons = plugin.Configuration.AutoProtectSpecialWeapons;
 
+        var liveContext = inventory.GetLiveContext();
+        var liveContextHash = InventoryScanService.ComputeLiveContextSignature(liveContext);
+
         var config = plugin.Configuration.Market;
         var now = DateTimeOffset.UtcNow;
         var world = config.Enabled ? inventory.CurrentHomeWorldId : 0;
@@ -42,19 +45,22 @@ internal static class InventoryPageModelBinder
             HashCode.Combine(config.EnableDisposalHighValueWarning, config.DisposalWarningMinUnitPrice, config.DisposalWarningMinProfitDiff));
         var signature = (config.Enabled ? plugin.Market.CacheRevision : 0, settings, world);
         if (model.MarketSignature == signature && now < model.MarketExpiresAt
-            && model.IsSourceCacheFresh(charKey, snapRev, policyRev, overrideRev, knowledgeRev, autoProtectSpecialWeapons))
+            && model.IsSourceCacheFresh(charKey, snapRev, policyRev, overrideRev, knowledgeRev, autoProtectSpecialWeapons, liveContextHash))
         {
             return true;
         }
 
         var scopeContainers = snapshot.Containers
-            .Where(container => container.Scope == model.Scope)
+            .Where(container => container.Scope == model.Scope
+                && InventoryValidityEvaluator.CanIncludeInInventoryView(
+                    InventoryValidityEvaluator.EvaluateAvailability(container.Scope, container.RetainerKey, liveContext)))
             .OrderBy(static container => container.RetainerOrder ?? int.MaxValue)
             .ThenBy(static container => container.RetainerName ?? string.Empty, StringComparer.CurrentCulture)
             .ThenBy(static container => container.Page)
             .ToList();
 
-        var allRows = BuildRows(model.Scope, scopeContainers, plugin, out var totalStacks, out var totalQuantity);
+        var logicalStatuses = InventoryValidityEvaluator.EvaluateAllLogicalContainers(snapshot, liveContext);
+        var allRows = BuildRows(model.Scope, scopeContainers, liveContext, logicalStatuses, plugin, out var totalStacks, out var totalQuantity);
         model.MarketSignature = signature;
         model.MarketExpiresAt = DateTimeOffset.MaxValue;
         if (!config.Enabled)
@@ -95,7 +101,9 @@ internal static class InventoryPageModelBinder
             }
         }
 
-        var freshContainers = scopeContainers.Count(c => c.LastScannedAtUtc >= inventory.SessionStartedAtUtc);
+        var freshContainers = scopeContainers.Count(c =>
+            InventoryValidityEvaluator.IsPageFresh(c, inventory.SessionStartedAtUtc)
+            && InventoryValidityEvaluator.EvaluateAvailability(c.Scope, c.RetainerKey, liveContext) == InventoryContainerAvailability.Available);
 
         model.ApplyPreparedSnapshot(
             charKey,
@@ -108,7 +116,8 @@ internal static class InventoryPageModelBinder
             totalStacks,
             totalQuantity,
             freshContainers,
-            autoProtectSpecialWeapons);
+            autoProtectSpecialWeapons,
+            liveContextHash);
         return true;
     }
 
@@ -174,6 +183,8 @@ internal static class InventoryPageModelBinder
     private static List<InventoryRowViewModel> BuildRows(
         InventoryScope scope,
         IReadOnlyList<ContainerSnapshot> containers,
+        InventoryLiveContext liveContext,
+        IReadOnlyDictionary<(InventoryScope Scope, string? RetainerKey), LogicalContainerStatus> logicalStatuses,
         Plugin plugin,
         out int totalStacks,
         out int totalQuantity)
@@ -182,28 +193,25 @@ internal static class InventoryPageModelBinder
         totalStacks = 0;
         totalQuantity = 0;
 
-        Dictionary<string, (int SortOrder, string Name)>? liveRetainerMap = null;
-        if (scope == InventoryScope.Retainer)
-        {
-            liveRetainerMap = inventory.GetRetainers()
-                .ToDictionary(
-                    static r => r.RetainerKey,
-                    static r => (r.SortOrder, r.Name),
-                    StringComparer.Ordinal);
-        }
-
         var auditReport = inventory.GetStackFragmentationReport();
         var map = new Dictionary<string, InventoryRowViewModel>(StringComparer.Ordinal);
         foreach (var container in containers)
         {
-            var containerFresh = container.LastScannedAtUtc >= inventory.SessionStartedAtUtc;
-            var retainerKey = container.RetainerKey;
+            var retainerKey = container.Scope == InventoryScope.Retainer ? container.RetainerKey : null;
+            var logicalStatus = logicalStatuses.TryGetValue((container.Scope, retainerKey), out var foundStatus)
+                ? foundStatus
+                : InventoryValidityEvaluator.EvaluateLogicalContainerPages(container.Scope, retainerKey, [container], liveContext);
+            var containerFresh = InventoryValidityEvaluator.IsPageFresh(container, inventory.SessionStartedAtUtc)
+                && logicalStatus.Availability == InventoryContainerAvailability.Available;
+            var rowFreshFromLogical = logicalStatus.Freshness == InventoryDataFreshness.Current && containerFresh;
+
             var retainerName = container.RetainerName ?? retainerKey ?? "未知雇员";
             var retainerOrder = container.RetainerOrder ?? int.MaxValue;
 
-            if (liveRetainerMap is not null
+            if (scope == InventoryScope.Retainer
                 && !string.IsNullOrEmpty(retainerKey)
-                && liveRetainerMap.TryGetValue(retainerKey, out var liveInfo))
+                && liveContext.LiveRetainers is not null
+                && liveContext.LiveRetainers.TryGetValue(retainerKey, out var liveInfo))
             {
                 retainerOrder = liveInfo.SortOrder;
                 if (!string.IsNullOrWhiteSpace(liveInfo.Name))
@@ -222,10 +230,11 @@ internal static class InventoryPageModelBinder
                 totalStacks++;
                 totalQuantity += stack.Quantity;
 
+                var meta = inventory.GetItemMetadata(stack.ItemId);
+                var unconfirmedCollectable = InventoryValidityEvaluator.IsCollectableUncertain(container, stack, meta);
                 var key = InventoryRowViewModel.BuildSelectionKey(scope, retainerKey, stack.ItemId, stack.IsHq);
                 if (!map.TryGetValue(key, out var row))
                 {
-                    var meta = inventory.GetItemMetadata(stack.ItemId);
                     var displayName = InventoryKeys.ResolveItemDisplayName(stack.ItemId, meta.Name, stack.ItemName);
                     var profile = plugin.Knowledge.GetProfile(stack.ItemId);
                     var evaluation = plugin.Knowledge.EvaluateItem(stack.ItemId, plugin.Policy);
@@ -258,7 +267,10 @@ internal static class InventoryPageModelBinder
                         NpcSellPrice = meta.NpcSellPrice,
                         IsIndisposable = meta.IsIndisposable,
                         LastScannedAtUtc = container.LastScannedAtUtc,
-                        IsFreshThisSession = containerFresh,
+                        IsFreshThisSession = rowFreshFromLogical,
+                        Freshness = logicalStatus.Freshness,
+                        Availability = logicalStatus.Availability,
+                        HasUnconfirmedCollectable = unconfirmedCollectable,
                         IsMaterialInScope = profile.IsMaterialInScope,
                         IsCraftable = profile.IsCraftable,
                         IsUnobtainable = profile.IsUnobtainable,
@@ -289,7 +301,14 @@ internal static class InventoryPageModelBinder
                     row.LastScannedAtUtc = container.LastScannedAtUtc;
                 }
 
-                row.IsFreshThisSession |= containerFresh;
+                // 跨页聚合须所有相关页面及所属逻辑容器全部在本次会话确认后才标记为最新，禁止部分页面刷新把历史数量标为最新。
+                row.IsFreshThisSession &= rowFreshFromLogical;
+                if (!row.IsFreshThisSession && row.Freshness == InventoryDataFreshness.Current)
+                {
+                    row.Freshness = InventoryDataFreshness.Partial;
+                }
+
+                row.HasUnconfirmedCollectable |= unconfirmedCollectable;
                 row.QuantityByPage.TryGetValue(container.Page, out var existingPageQty);
                 row.QuantityByPage[container.Page] = existingPageQty + stack.Quantity;
                 row.Slots.Add(new InventorySlotRef(

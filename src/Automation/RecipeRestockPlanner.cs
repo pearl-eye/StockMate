@@ -13,7 +13,9 @@ public sealed record RecipeSubRecipeSpec(
 
 public sealed record RecipeStockSource(
     InventoryScope Scope, string? RetainerKey, string LocationName, int Quantity, int HqQuantity,
-    int NqQuantity, string PageSummary, bool IsFreshThisSession);
+    int NqQuantity, string PageSummary, bool IsFreshThisSession,
+    InventoryDataFreshness Freshness = InventoryDataFreshness.Current,
+    InventoryContainerAvailability Availability = InventoryContainerAvailability.Available);
 
 public sealed record RecipeRestockLine(
     uint ItemId, string DisplayName, uint IconId, bool IsCrystal, int AmountPerCraft, int RequiredTotal,
@@ -94,9 +96,17 @@ public static class RecipeRestockPlanner
         int craftCount, IReadOnlyList<RecipeIngredientSpec> ingredients, CharacterInventorySnapshot? snapshot,
         IReadOnlyDictionary<uint, int> crystalBagCounts, Func<uint, ItemMetadata> resolveMetadata,
         IReadOnlyDictionary<string, (int SortOrder, string Name)>? liveRetainerMap = null,
-        DateTime? sessionStartedAtUtc = null)
+        DateTime? sessionStartedAtUtc = null,
+        InventoryLiveContext? liveContext = null)
     {
         craftCount = Math.Clamp(craftCount, 1, 999);
+        var effectiveContext = liveContext ?? InventoryLiveContext.FromRetainerMap(
+            liveRetainerMap,
+            sessionStartedAtUtc,
+            retainerListReady: false,
+            premiumSaddleBagAvailable: null);
+        var logicalStatuses = InventoryValidityEvaluator.EvaluateAllLogicalContainers(snapshot, effectiveContext);
+
         var specs = ingredients.Where(i => i.ItemId != 0 && i.AmountPerCraft > 0)
             .GroupBy(i => i.ItemId)
             .Select(g =>
@@ -109,9 +119,13 @@ public static class RecipeRestockPlanner
             .ToList();
         var wanted = specs.Where(i => !i.IsCrystal).Select(i => i.ItemId).ToHashSet();
         var stock = (from page in snapshot?.Containers ?? new List<ContainerSnapshot>()
+                     let availability = InventoryValidityEvaluator.EvaluateAvailability(page.Scope, page.RetainerKey, effectiveContext)
+                     where InventoryValidityEvaluator.CanIncludeInActiveStock(availability)
                      from stack in page.Items
-                     where stack.Quantity > 0 && wanted.Contains(stack.ItemId)
-                     select (page, stack)).ToLookup(x => x.stack.ItemId);
+                     where stack.Quantity > 0
+                         && wanted.Contains(stack.ItemId)
+                         && !InventoryValidityEvaluator.IsStackEffectivelyCollectable(stack, resolveMetadata(stack.ItemId))
+                     select (page, stack, availability)).ToLookup(x => x.stack.ItemId);
 
         var materials = new List<RecipeRestockLine>();
         var crystals = new List<RecipeRestockLine>();
@@ -129,8 +143,8 @@ public static class RecipeRestockPlanner
             foreach (var group in stock[spec.ItemId].GroupBy(x => (x.page.Scope,
                          Key: x.page.Scope == InventoryScope.Retainer ? x.page.RetainerKey : null))
                          .OrderBy(g => g.Key.Scope)
-                         .ThenBy(g => g.Key.Key is { } key && liveRetainerMap != null
-                             && liveRetainerMap.TryGetValue(key, out var live)
+                         .ThenBy(g => g.Key.Key is { } key && effectiveContext.LiveRetainers != null
+                             && effectiveContext.LiveRetainers.TryGetValue(key, out var live)
                              ? live.SortOrder : g.First().page.RetainerOrder ?? int.MaxValue))
             {
                 var (scope, key) = group.Key;
@@ -145,7 +159,7 @@ public static class RecipeRestockPlanner
                         break;
                     case InventoryScope.Retainer:
                         retainers += quantity;
-                        name = key != null && liveRetainerMap != null && liveRetainerMap.TryGetValue(key, out var live)
+                        name = key != null && effectiveContext.LiveRetainers != null && effectiveContext.LiveRetainers.TryGetValue(key, out var live)
                             ? live.Name : group.First().page.RetainerName ?? "雇员";
                         break;
                     case InventoryScope.SaddleBag:
@@ -159,8 +173,12 @@ public static class RecipeRestockPlanner
 
                 var pages = group.GroupBy(x => x.page.Page).OrderBy(g => g.Key)
                     .Select(g => $"第{g.Key}页×{g.Sum(x => x.stack.Quantity)}");
-                var fresh = sessionStartedAtUtc == null || group.All(x => x.page.LastScannedAtUtc >= sessionStartedAtUtc.Value);
-                sources.Add(new(scope, key, name, quantity, hq, quantity - hq, string.Join("、", pages), fresh));
+                var logical = logicalStatuses.TryGetValue((scope, key), out var foundStatus)
+                    ? foundStatus
+                    : InventoryValidityEvaluator.EvaluateLogicalContainer(snapshot, scope, key, effectiveContext);
+                var fresh = logical.Freshness == InventoryDataFreshness.Current;
+                sources.Add(new(scope, key, name, quantity, hq, quantity - hq, string.Join("、", pages),
+                    fresh, logical.Freshness, logical.Availability));
             }
 
             var missing = Math.Max(0, required - bag);
@@ -191,7 +209,9 @@ public static class RecipeRestockPlanner
                 continue;
             var stackSize = resolveMetadata(line.ItemId).StackSize;
             foreach (var source in line.Sources.Where(s => s.Scope == InventoryScope.Retainer
-                         && !string.IsNullOrWhiteSpace(s.RetainerKey) && s.Quantity > 0)
+                         && !string.IsNullOrWhiteSpace(s.RetainerKey)
+                         && s.Quantity > 0
+                         && InventoryValidityEvaluator.CanExecuteDisposalOrWithdraw(s.Availability))
                          .OrderByDescending(s => s.Quantity))
             {
                 var amount = Math.Min(remaining, source.Quantity);

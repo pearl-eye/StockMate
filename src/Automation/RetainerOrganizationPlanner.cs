@@ -269,7 +269,7 @@ public static class RetainerOrganizationPlanner
                     }
 
                     var fact = GetFact(stack.ItemId);
-                    if (!fact.CanOrganizeInAllItems || (!hasActiveAllItemsRule && !fact.IsMaterialInScope))
+                    if (!fact.CanOrganizeInAllItems || (!container.HasCollectableMetadata && fact.CanBeCollectable) || (!hasActiveAllItemsRule && !fact.IsMaterialInScope))
                     {
                         continue;
                     }
@@ -314,9 +314,9 @@ public static class RetainerOrganizationPlanner
                 }
 
                 var fact = GetFact(stack.ItemId);
-                if (!fact.CanOrganizeInAllItems || (!hasActiveAllItemsRule && !fact.IsMaterialInScope))
+                if (!fact.CanOrganizeInAllItems || (!container.HasCollectableMetadata && fact.CanBeCollectable) || (!hasActiveAllItemsRule && !fact.IsMaterialInScope))
                 {
-                    // 不可移动或不在当前规则作用域内的物品永久留在原仓库，不参与迁出
+                    // 不可移动、旧版未确认收藏品标记或不在当前规则作用域内的物品留在原仓库，不参与迁出。
                     sim.AddStayingStack(stack.ItemId, stack.IsHq, stack.Quantity);
                     continue;
                 }

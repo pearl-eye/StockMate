@@ -122,7 +122,8 @@ public sealed record OrganizationItemFact(
     ItemSpecialSubtype SpecialSubtype = ItemSpecialSubtype.None,
     IReadOnlyList<string>? WhitelistGroupIds = null,
     SpecialWeaponSeriesGroup? SpecialWeaponGroup = null,
-    SpecialWeaponItemRole? SpecialWeaponRole = null)
+    SpecialWeaponItemRole? SpecialWeaponRole = null,
+    bool CanBeCollectable = false)
 {
     public bool IsSpecialWeapon => this.SpecialWeaponGroup.HasValue;
 

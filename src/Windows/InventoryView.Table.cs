@@ -174,6 +174,15 @@ internal sealed partial class InventoryView
                             this.openContextMenuPopup = true;
                         }
                     }
+                    else if (row.IsUnavailableHistorical)
+                    {
+                        ImGui.AlignTextToFramePadding();
+                        UiFormat.DrawColoredText(UiFormat.ColorMuted, "停用");
+                        if (ImGui.IsItemHovered())
+                        {
+                            ImGui.SetTooltip("该容器当前已停用，仅展示历史记录，无法勾选处置。");
+                        }
+                    }
                     else
                     {
                         var isSelected = this.model.IsSelected(row.SelectionKey);
@@ -272,8 +281,12 @@ internal sealed partial class InventoryView
 
                     if (locationHovered)
                     {
-                        var freshness = row.IsFreshThisSession ? "本次登录已读取" : "上次记录";
+                        var freshness = InventoryValidityEvaluator.FormatFreshnessLabel(row.Freshness, row.Availability);
                         var tip = $"{locationText}\n上次读取：{UiFormat.FormatLocalTime(row.LastScannedAtUtc)}（{freshness}）";
+                        if (row.HasUnconfirmedCollectable)
+                        {
+                            tip += "\n提示：该页来自旧版缓存且缺少收藏品标记，重新打开容器后会自动确认。";
+                        }
                         if (row.MergeGroup is not null)
                         {
                             tip += $"\n\n{row.MergeGroup.FormatTooltip()}";

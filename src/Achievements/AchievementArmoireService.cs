@@ -440,7 +440,7 @@ public sealed class AchievementArmoireService
         var cachedUnlockedSet = snapshot is not null && snapshot.UnlockedActionsScannedAtUtc != default
             ? new HashSet<uint>(snapshot.UnlockedAchievementItemIds)
             : null;
-        var liveUnlockedIds = new List<uint>();
+        var liveUnlockedIds = new HashSet<uint>();
         var observedLiveUnlock = false;
 
         // 收藏柜单独按 InArmoire 字段判定，不混入 HeldLocations。
@@ -530,15 +530,17 @@ public sealed class AchievementArmoireService
 
         if (snapshot is not null && observedLiveUnlock)
         {
-            liveUnlockedIds.Sort();
+            var sortedUnlockedIds = liveUnlockedIds.ToList();
+            sortedUnlockedIds.Sort();
             if (snapshot.UnlockedActionsScannedAtUtc == default
-                || (nowUtc - snapshot.UnlockedActionsScannedAtUtc).TotalSeconds >= 120.0d
-                || !snapshot.UnlockedAchievementItemIds.SequenceEqual(liveUnlockedIds))
+                || snapshot.UnlockedActionsScannedAtUtc < this.inventory.SessionStartedAtUtc
+                || !snapshot.UnlockedAchievementItemIds.SequenceEqual(sortedUnlockedIds))
             {
-                snapshot.UnlockedAchievementItemIds = liveUnlockedIds;
-                snapshot.UnlockedActionsScannedAtUtc = nowUtc;
-                snapshot.UpdatedAtUtc = nowUtc;
-                this.inventory.MarkSnapshotModified(nowUtc);
+                var effectiveNow = nowUtc >= this.inventory.SessionStartedAtUtc ? nowUtc : this.inventory.SessionStartedAtUtc;
+                snapshot.UnlockedAchievementItemIds = sortedUnlockedIds;
+                snapshot.UnlockedActionsScannedAtUtc = effectiveNow;
+                snapshot.UpdatedAtUtc = effectiveNow;
+                this.inventory.MarkSnapshotModified(effectiveNow);
             }
         }
 

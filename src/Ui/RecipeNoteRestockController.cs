@@ -5,6 +5,7 @@ using Dalamud.Game.Inventory;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
 using StockMate.Automation;
+using StockMate.Inventory;
 using Note = FFXIVClientStructs.FFXIV.Client.Game.UI.RecipeNote;
 using Recipe = Lumina.Excel.Sheets.Recipe;
 
@@ -286,8 +287,16 @@ internal sealed class RecipeNoteRestockController
     public static string FormatMaterialTooltip(RecipeRestockLine line, int craftCount, bool includeCopyHint)
     {
         var locations = line.Sources.Select(static s =>
-            $"{s.LocationName} ×{s.Quantity}（普通品质 {s.NqQuantity} / 高品质 {s.HqQuantity}） {s.PageSummary}"
-            + (s.IsFreshThisSession ? string.Empty : " · 本次登录前的记录"));
+        {
+            var freshnessNote = s.Freshness switch
+            {
+                InventoryDataFreshness.Current => string.Empty,
+                InventoryDataFreshness.Partial => " · 部分页面为历史记录",
+                InventoryDataFreshness.Unconfirmed => " · 未确认记录",
+                _ => " · 本次登录前的记录",
+            };
+            return $"{s.LocationName} ×{s.Quantity}（普通品质 {s.NqQuantity} / 高品质 {s.HqQuantity}） {s.PageSummary}{freshnessNote}";
+        });
         var hint = includeCopyHint ? " · 左键点击可复制名称" : string.Empty;
         var body = line.IsCrystal ? $"背包 ×{line.BagQuantity}" : string.Join("\n", locations);
         var need = line.Depth > 0
@@ -375,7 +384,11 @@ internal sealed class RecipeNoteRestockController
 
         var inventory = this.plugin.Inventory;
         var result = inventory.GetItemMetadata(resultId);
-        var live = inventory.GetRetainerTargetsForAutoScan().ToDictionary(t => t.RetainerKey, t => (t.SortOrder, t.Name));
+        var liveContext = inventory.GetLiveContext();
+        var live = liveContext.LiveRetainers?.ToDictionary(
+            static pair => pair.Key,
+            static pair => (pair.Value.SortOrder, pair.Value.Name),
+            StringComparer.Ordinal);
         var data = RecipeRestockPlanner.Evaluate(
             recipeId,
             resultId,
@@ -388,7 +401,8 @@ internal sealed class RecipeNoteRestockController
             crystals,
             inventory.GetItemMetadata,
             live,
-            inventory.SessionStartedAtUtc);
+            inventory.SessionStartedAtUtc,
+            liveContext);
 
         this.tasks = RecipeRestockPlanner.BuildWithdrawTasks(data, inventory.GetItemMetadata);
         this.resultIconId = result.IconId;

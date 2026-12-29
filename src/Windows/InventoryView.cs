@@ -144,6 +144,14 @@ internal sealed partial class InventoryView
                 "正在加载配方和整理建议…");
         }
 
+        if (this.scope == InventoryScope.PremiumSaddleBag
+            && inventory.GetLiveContext().PremiumSaddleBagAvailable is false)
+        {
+            UiFormat.DrawColoredTextWrapped(
+                UiFormat.ColorWarning,
+                "高级陆行鸟鞍囊当前未开通，仅展示历史记录，不参与备料、分仓整理和自动提取。");
+        }
+
         if (this.scope == InventoryScope.Retainer && !string.IsNullOrEmpty(inventory.ActiveRetainerName))
         {
             UiFormat.DrawColoredText(
@@ -224,13 +232,30 @@ internal sealed partial class InventoryView
             return;
         }
 
+        var liveContext = inventory.GetLiveContext();
         var height = MathF.Min(UiTheme.Scaled(150f), (containers.Count * UiTheme.Scaled(20f)) + UiTheme.Scaled(12f));
         if (ImGui.BeginChild("CoverageScroll"u8, new Vector2(0f, height), true, ImGuiWindowFlags.None))
         {
             foreach (var container in containers)
             {
-                var fresh = container.LastScannedAtUtc >= inventory.SessionStartedAtUtc;
-                var status = fresh ? "本次登录已读取" : "上次记录";
+                var availability = InventoryValidityEvaluator.EvaluateAvailability(
+                    container.Scope,
+                    container.RetainerKey,
+                    liveContext);
+                var fresh = availability == InventoryContainerAvailability.Available
+                    && InventoryValidityEvaluator.IsPageFresh(container, inventory.SessionStartedAtUtc);
+                var status = availability == InventoryContainerAvailability.Unavailable
+                    ? "已停用历史记录"
+                    : fresh
+                        ? "本次登录已读取"
+                        : availability == InventoryContainerAvailability.Unconfirmed
+                            ? "未确认历史记录"
+                            : "上次记录";
+                if (!container.HasCollectableMetadata && container.Items.Count > 0)
+                {
+                    status += " · 缺少收藏品标记";
+                }
+
                 var summary = container.Items.Count == 0 ? "暂无物品" : $"占用 {container.Items.Count} 格";
                 ImGui.Bullet();
                 ImGui.SameLine();

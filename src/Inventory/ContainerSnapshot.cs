@@ -31,5 +31,47 @@ public sealed class ContainerSnapshot
 
     public DateTime LastScannedAtUtc { get; set; }
 
+    /// <summary>
+    /// 该容器快照是否记录了准确的物品收藏品标志。
+    /// 从缺少 IsCollectable 字段的旧版本缓存读取时为 false，待本次实时重新扫描后置为 true。
+    /// </summary>
+    public bool HasCollectableMetadata { get; set; } = true;
+
     public List<ItemStackSnapshot> Items { get; set; } = [];
+
+    public ContainerSnapshot CreateDeepClone()
+    {
+        var items = new List<ItemStackSnapshot>(this.Items.Count);
+        for (var i = 0; i < this.Items.Count; i++)
+        {
+            var stack = this.Items[i];
+            if (stack is null)
+            {
+                continue;
+            }
+
+            items.Add(new ItemStackSnapshot
+            {
+                ItemId = stack.ItemId,
+                ItemName = stack.ItemName,
+                Quantity = stack.Quantity,
+                IsHq = stack.IsHq,
+                IsCollectable = stack.IsCollectable,
+                Slot = stack.Slot,
+            });
+        }
+
+        return new ContainerSnapshot
+        {
+            ContainerKey = this.ContainerKey,
+            Scope = this.Scope,
+            Page = this.Page,
+            RetainerKey = this.RetainerKey,
+            RetainerName = this.RetainerName,
+            RetainerOrder = this.RetainerOrder,
+            LastScannedAtUtc = this.LastScannedAtUtc,
+            HasCollectableMetadata = this.HasCollectableMetadata,
+            Items = items,
+        };
+    }
 }

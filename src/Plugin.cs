@@ -72,7 +72,11 @@ public sealed class Plugin : IAsyncDalamudPlugin
         this.OrganizationRules = this.Configuration.CreateOrganizationStore();
         this.SaveConfiguration(userInitiated: false);
 
-        var store = new InventoryCacheStore(pluginInterface.ConfigDirectory.FullName, log);
+        var store = new InventoryCacheStore(
+            pluginInterface.ConfigDirectory.FullName,
+            msg => log.Warning(msg),
+            (msg, ex) => log.Error(ex, msg),
+            msg => log.Debug(msg));
         var specialWeaponCatalog = SpecialWeaponCatalog.LoadEmbedded();
         this.Knowledge = new ItemKnowledgeService(dataManager, log, pluginInterface.ConfigDirectory.FullName, specialWeaponCatalog);
         this.Inventory = new InventoryScanService(

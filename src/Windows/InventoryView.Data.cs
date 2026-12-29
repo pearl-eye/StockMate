@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Dalamud.Bindings.ImGui;
+using StockMate.Inventory;
 using StockMate.Presentation;
 
 namespace StockMate.Windows;
@@ -25,9 +26,14 @@ internal sealed partial class InventoryView
         {
             var inventory = this.plugin.Inventory;
             var snapshot = inventory.CurrentSnapshot;
+            var liveContext = inventory.GetLiveContext();
             var snapshotItems = snapshot is null
                 ? Enumerable.Empty<(uint ItemId, int Quantity)>()
-                : snapshot.Containers.SelectMany(static c => c.Items).Select(static item => (item.ItemId, item.Quantity));
+                : snapshot.Containers
+                    .Where(c => InventoryValidityEvaluator.CanIncludeInActiveStock(
+                        InventoryValidityEvaluator.EvaluateAvailability(c.Scope, c.RetainerKey, liveContext)))
+                    .SelectMany(static c => c.Items)
+                    .Select(static item => (item.ItemId, item.Quantity));
             var fallbackItems = this.model.AllRows.Select(static r => (r.ItemId, r.IsMarketable));
             var ids = InventoryUiHelpers.CollectDistinctMarketableIds(
                 snapshotItems,
