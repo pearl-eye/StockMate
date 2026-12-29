@@ -255,12 +255,36 @@ internal sealed partial class AchievementArmoireView
             var retainers = inventory.GetRetainers();
             this.totalRetainerCount = retainers.Count;
             var cached = 0;
-            for (var i = 0; i < retainers.Count; i++)
+            if (retainers.Count > 0)
             {
-                if (retainers[i].LastScannedAtUtc.HasValue)
+                for (var i = 0; i < retainers.Count; i++)
                 {
-                    cached++;
+                    if (retainers[i].LastScannedAtUtc.HasValue)
+                    {
+                        cached++;
+                    }
                 }
+            }
+            else if (inventory.CurrentSnapshot is { } snapshot)
+            {
+                var cachedKeys = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var c in snapshot.Containers)
+                {
+                    if (c.Scope == Inventory.InventoryScope.Retainer && !string.IsNullOrWhiteSpace(c.RetainerKey))
+                    {
+                        cachedKeys.Add(c.RetainerKey);
+                    }
+                }
+
+                foreach (var key in snapshot.RetainerEquippedByKey.Keys)
+                {
+                    if (!string.IsNullOrWhiteSpace(key))
+                    {
+                        cachedKeys.Add(key);
+                    }
+                }
+
+                cached = cachedKeys.Count;
             }
 
             this.cachedRetainerCount = cached;
