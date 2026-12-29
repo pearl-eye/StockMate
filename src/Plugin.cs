@@ -32,11 +32,10 @@ public sealed class Plugin : IAsyncDalamudPlugin
     private readonly IPluginLog log;
     private readonly ConfigurationStore configStore;
     private readonly object configSaveLock = new();
+    private readonly PluginShutdownCoordinator shutdownCoordinator;
     private readonly BagContextMenuService bagContextMenu;
     private readonly IStockMateUiHost uiHost;
     private readonly StockMateIpcProvider ipcProvider;
-
-    private bool isDisposed;
 
     public Plugin(
         IDalamudPluginInterface pluginInterface,
@@ -62,215 +61,252 @@ public sealed class Plugin : IAsyncDalamudPlugin
         this.TextureProvider = textureProvider;
         this.DataManager = dataManager;
         this.VersionText = typeof(Plugin).Assembly.GetName().Version?.ToString(3) ?? "0.1.0";
+        this.shutdownCoordinator = new PluginShutdownCoordinator(
+            (step, ex) => log.Error(ex, $"[StockMate] 卸载步骤 {step} 发生异常，将继续清理其余资源。"));
 
-        this.configStore = new ConfigurationStore(
-            pluginInterface.ConfigFile.FullName,
-            pluginInterface.ConfigDirectory.FullName,
-            msg => log.Warning(msg));
-        this.Configuration = this.configStore.Load(() => pluginInterface.GetPluginConfig() as Configuration);
-        var loadResult = this.configStore.LastLoadResult;
-        if (loadResult.Status is not (ConfigurationLoadStatus.LoadedPrimary or ConfigurationLoadStatus.FirstInstall))
+        var rollback = new ConstructionRollbackScope();
+        rollback.Register("ShutdownCoordinator", () => this.shutdownCoordinator.DisposeAsync([], []).AsTask().GetAwaiter().GetResult());
+        try
         {
-            log.Information($"[StockMate] 配置加载状态：{loadResult.Status}（来源：{loadResult.Source}，自动覆写保护：{this.configStore.IsAutomaticOverwriteBlocked}）");
-        }
+            this.configStore = new ConfigurationStore(
+                pluginInterface.ConfigFile.FullName,
+                pluginInterface.ConfigDirectory.FullName,
+                msg => log.Warning(msg));
+            this.Configuration = this.configStore.Load(() => pluginInterface.GetPluginConfig() as Configuration);
+            var loadResult = this.configStore.LastLoadResult;
+            if (loadResult.Status is not (ConfigurationLoadStatus.LoadedPrimary or ConfigurationLoadStatus.FirstInstall))
+            {
+                log.Information($"[StockMate] 配置加载状态：{loadResult.Status}（来源：{loadResult.Source}，自动覆写保护：{this.configStore.IsAutomaticOverwriteBlocked}）");
+            }
 
-        this.Market = new MarketPriceService(pluginInterface.ConfigDirectory.FullName, this.Configuration.Market, this.VersionText);
-        this.Policy = this.Configuration.CreatePolicy();
-        this.OrganizationRules = this.Configuration.CreateOrganizationStore();
-        this.ManualOverrides = this.Configuration.CreateManualOverrides(this.OrganizationRules);
-        this.SaveConfiguration(userInitiated: false);
+            this.Market = new MarketPriceService(pluginInterface.ConfigDirectory.FullName, this.Configuration.Market, this.VersionText);
+            rollback.Register("Market", () => this.Market.Dispose());
+            this.Policy = this.Configuration.CreatePolicy();
+            this.OrganizationRules = this.Configuration.CreateOrganizationStore();
+            this.ManualOverrides = this.Configuration.CreateManualOverrides(this.OrganizationRules);
+            this.SaveConfiguration(userInitiated: false);
 
-        var store = new InventoryCacheStore(
-            pluginInterface.ConfigDirectory.FullName,
-            msg => log.Warning(msg),
-            (msg, ex) => log.Error(ex, msg),
-            msg => log.Debug(msg));
-        var specialWeaponCatalog = SpecialWeaponCatalog.LoadEmbedded();
-        this.Knowledge = new ItemKnowledgeService(dataManager, log, pluginInterface.ConfigDirectory.FullName, specialWeaponCatalog);
-        this.Inventory = new InventoryScanService(
-            gameInventory,
-            framework,
-            clientState,
-            playerState,
-            dataManager,
-            gameGui,
-            log,
-            store);
-        var ownershipReader = new CharacterItemOwnershipReader(dataManager, gameInventory, this.Inventory);
-        var achievementReader = new CharacterAchievementReader(this.Inventory, dataManager, log);
-        this.AchievementArmoire = new AchievementArmoireService(
-            dataManager,
-            log,
-            this.Inventory,
-            ownershipReader,
-            achievementReader);
-        this.SpecialWeapons = new SpecialWeaponService(
-            specialWeaponCatalog,
-            dataManager,
-            log,
-            this.Inventory,
-            ownershipReader,
-            achievementReader);
-        this.BellInteract = new BellInteractService(
-            framework, objectTable, clientState, playerState, dataManager, gameGui, condition, log,
-            () => this.Configuration.EnableAutoBellInteract,
-            () => this.IsAnyOtherAutomationRunning(this.BellInteract));
-        this.RetainerAutoScan = new RetainerAutoScanService(
-            framework,
-            gameGui,
-            condition,
-            clientState,
-            playerState,
-            chatGui,
-            log,
-            this.Inventory,
-            this.BellInteract);
-        this.BatchDisposal = new BatchDisposalService(
-            framework,
-            gameGui,
-            condition,
-            clientState,
-            playerState,
-            chatGui,
-            log,
-            this.Inventory,
-            () => this.IsAnyOtherAutomationRunning(this.BatchDisposal),
-            this.IsItemProtected);
-        this.StackMerge = new StackMergeService(
-            framework,
-            gameGui,
-            condition,
-            clientState,
-            playerState,
-            chatGui,
-            log,
-            this.Inventory,
-            () => this.IsAnyOtherAutomationRunning(this.StackMerge),
-            this.IsItemProtected,
-            () => this.Configuration.AutoSwitchSaddleBagWindow,
-            this.BellInteract,
-            () => this.Configuration.EnableAutoBellInteract);
-        this.RecipeRestock = new RecipeRestockService(
-            framework,
-            gameGui,
-            condition,
-            clientState,
-            playerState,
-            chatGui,
-            log,
-            this.Inventory,
-            () => this.IsAnyOtherAutomationRunning(this.RecipeRestock),
-            this.BellInteract,
-            () => this.Configuration.EnableAutoBellInteract);
-        this.SaddleBagWithdraw = new SaddleBagWithdrawService(
-            framework,
-            gameGui,
-            condition,
-            clientState,
-            playerState,
-            chatGui,
-            log,
-            this.Inventory,
-            () => this.IsAnyOtherAutomationRunning(this.SaddleBagWithdraw),
-            this.BellInteract);
-        this.RetainerOrganization = new RetainerOrganizationService(
-            framework,
-            gameGui,
-            dataManager,
-            condition,
-            clientState,
-            playerState,
-            chatGui,
-            log,
-            this.Inventory,
-            () => this.IsAnyOtherAutomationRunning(this.RetainerOrganization));
-        this.RetainerSwap = new RetainerSwapService(
-            framework,
-            gameGui,
-            dataManager,
-            condition,
-            clientState,
-            playerState,
-            chatGui,
-            log,
-            this.Inventory,
-            this.OrganizationRules,
-            this.SaveConfiguration,
-            () => this.IsAnyOtherAutomationRunning(this.RetainerSwap));
-        this.RetainerAutoScan.IsOtherTaskRunning = () => this.IsAnyOtherAutomationRunning(this.RetainerAutoScan);
-        this.IpcWithdraw = new IpcWithdrawCoordinator(
-            framework,
-            gameInventory,
-            log,
-            this.Inventory,
-            this.SaddleBagWithdraw,
-            this.RecipeRestock,
-            this.RetainerAutoScan,
-            this.BellInteract,
-            () => this.IsAnyOtherAutomationRunning(this.IpcWithdraw));
-        this.LocalInventory = new LocalInventoryService(
-            new LocalInventoryRuntime(framework, clientState, playerState, condition, gameGui, log, this.Inventory,
-                () => this.IsAnyOtherAutomationRunning(this.LocalInventory)),
-            this.PrintNotice, ex => log.Error(ex, "[StockMate] 刷新背包和鞍囊时出现异常。"));
-        this.ipcProvider = new StockMateIpcProvider(
-            pluginInterface,
-            this,
-            framework,
-            gameInventory,
-            log,
-            ownershipReader,
-            this.IpcWithdraw);
+            var store = new InventoryCacheStore(
+                pluginInterface.ConfigDirectory.FullName,
+                msg => log.Warning(msg),
+                (msg, ex) => log.Error(ex, msg),
+                msg => log.Debug(msg));
+            var specialWeaponCatalog = SpecialWeaponCatalog.LoadEmbedded();
+            this.Knowledge = new ItemKnowledgeService(dataManager, log, pluginInterface.ConfigDirectory.FullName, specialWeaponCatalog);
+            rollback.Register("Knowledge", () => this.Knowledge.DisposeAsync().AsTask().GetAwaiter().GetResult());
+            this.Inventory = new InventoryScanService(
+                gameInventory,
+                framework,
+                clientState,
+                playerState,
+                dataManager,
+                gameGui,
+                log,
+                store);
+            rollback.Register("Inventory", () => this.Inventory.Dispose());
+            var ownershipReader = new CharacterItemOwnershipReader(dataManager, gameInventory, this.Inventory);
+            var achievementReader = new CharacterAchievementReader(this.Inventory, dataManager, log);
+            this.AchievementArmoire = new AchievementArmoireService(
+                dataManager,
+                log,
+                this.Inventory,
+                ownershipReader,
+                achievementReader);
+            this.SpecialWeapons = new SpecialWeaponService(
+                specialWeaponCatalog,
+                dataManager,
+                log,
+                this.Inventory,
+                ownershipReader,
+                achievementReader);
+            this.BellInteract = new BellInteractService(
+                framework, objectTable, clientState, playerState, dataManager, gameGui, condition, log,
+                () => this.Configuration.EnableAutoBellInteract,
+                () => this.IsAnyOtherAutomationRunning(this.BellInteract));
+            rollback.Register("BellInteract", () => this.BellInteract.Dispose());
+            this.RetainerAutoScan = new RetainerAutoScanService(
+                framework,
+                gameGui,
+                condition,
+                clientState,
+                playerState,
+                chatGui,
+                log,
+                this.Inventory,
+                this.BellInteract);
+            rollback.Register("RetainerAutoScan", () => this.RetainerAutoScan.Dispose());
+            this.BatchDisposal = new BatchDisposalService(
+                framework,
+                gameGui,
+                condition,
+                clientState,
+                playerState,
+                chatGui,
+                log,
+                this.Inventory,
+                () => this.IsAnyOtherAutomationRunning(this.BatchDisposal),
+                this.IsItemProtected);
+            rollback.Register("BatchDisposal", () => this.BatchDisposal.Dispose());
+            this.StackMerge = new StackMergeService(
+                framework,
+                gameGui,
+                condition,
+                clientState,
+                playerState,
+                chatGui,
+                log,
+                this.Inventory,
+                () => this.IsAnyOtherAutomationRunning(this.StackMerge),
+                this.IsItemProtected,
+                () => this.Configuration.AutoSwitchSaddleBagWindow,
+                this.BellInteract,
+                () => this.Configuration.EnableAutoBellInteract);
+            rollback.Register("StackMerge", () => this.StackMerge.Dispose());
+            this.RecipeRestock = new RecipeRestockService(
+                framework,
+                gameGui,
+                condition,
+                clientState,
+                playerState,
+                chatGui,
+                log,
+                this.Inventory,
+                () => this.IsAnyOtherAutomationRunning(this.RecipeRestock),
+                this.BellInteract,
+                () => this.Configuration.EnableAutoBellInteract);
+            rollback.Register("RecipeRestock", () => this.RecipeRestock.Dispose());
+            this.SaddleBagWithdraw = new SaddleBagWithdrawService(
+                framework,
+                gameGui,
+                condition,
+                clientState,
+                playerState,
+                chatGui,
+                log,
+                this.Inventory,
+                () => this.IsAnyOtherAutomationRunning(this.SaddleBagWithdraw),
+                this.BellInteract);
+            rollback.Register("SaddleBagWithdraw", () => this.SaddleBagWithdraw.Dispose());
+            this.RetainerOrganization = new RetainerOrganizationService(
+                framework,
+                gameGui,
+                dataManager,
+                condition,
+                clientState,
+                playerState,
+                chatGui,
+                log,
+                this.Inventory,
+                () => this.IsAnyOtherAutomationRunning(this.RetainerOrganization));
+            rollback.Register("RetainerOrganization", () => this.RetainerOrganization.Dispose());
+            this.RetainerSwap = new RetainerSwapService(
+                framework,
+                gameGui,
+                dataManager,
+                condition,
+                clientState,
+                playerState,
+                chatGui,
+                log,
+                this.Inventory,
+                this.OrganizationRules,
+                this.SaveConfiguration,
+                () => this.IsAnyOtherAutomationRunning(this.RetainerSwap));
+            rollback.Register("RetainerSwap", () => this.RetainerSwap.Dispose());
+            this.RetainerAutoScan.IsOtherTaskRunning = () => this.IsAnyOtherAutomationRunning(this.RetainerAutoScan);
+            this.IpcWithdraw = new IpcWithdrawCoordinator(
+                framework,
+                gameInventory,
+                log,
+                this.Inventory,
+                this.SaddleBagWithdraw,
+                this.RecipeRestock,
+                this.RetainerAutoScan,
+                this.BellInteract,
+                () => this.IsAnyOtherAutomationRunning(this.IpcWithdraw));
+            rollback.Register("IpcWithdraw", () => this.IpcWithdraw.Dispose());
+            this.LocalInventory = new LocalInventoryService(
+                new LocalInventoryRuntime(framework, clientState, playerState, condition, gameGui, log, this.Inventory,
+                    () => this.IsAnyOtherAutomationRunning(this.LocalInventory)),
+                this.PrintNotice, ex => log.Error(ex, "[StockMate] 刷新背包和鞍囊时出现异常。"));
+            rollback.Register("LocalInventory", () => this.LocalInventory.DisposeAsync().AsTask().GetAwaiter().GetResult());
+            this.ipcProvider = new StockMateIpcProvider(
+                pluginInterface,
+                this,
+                framework,
+                gameInventory,
+                log,
+                ownershipReader,
+                this.IpcWithdraw);
+            rollback.Register("IpcProvider", () => this.ipcProvider.Dispose());
 
-        var recipeNoteController = new RecipeNoteRestockController(
-            this,
-            gameGui,
-            gameInventory,
-            dataManager,
-            pluginInterface);
-
-        this.UiFont = new UiFontService(this.Configuration, pluginInterface.UiBuilder, log);
-        this.BellQuickBar = new BellQuickBarController(this.Configuration, gameGui, this.SaveConfiguration);
-        this.uiHost = new StockMateUiHost(
-            () => this.Configuration.UiEngine,
-            engine => this.Configuration.UiEngine = engine,
-            () => this.Configuration.NativeWindowStyle,
-            style => this.Configuration.NativeWindowStyle = style,
-            () => this.Configuration.RecipeNoteDockMode,
-            this.SaveConfiguration,
-            this.PrintNotice,
-            msg => log.Information(msg),
-            msg => log.Warning(msg),
-            (getModel, openMain, openOrgBagReturn) => new ImGuiUiHost(
+            var recipeNoteController = new RecipeNoteRestockController(
                 this,
                 gameGui,
-                recipeNoteController,
-                getModel,
-                openMain,
-                openOrgBagReturn),
-            host => new AddonToolkitUiBackend(
-                this,
-                host,
-                recipeNoteController,
-                text => Dalamud.Bindings.ImGui.ImGui.SetClipboardText(text),
-                pluginInterface,
-                framework,
-                sigScanner,
-                log));
+                gameInventory,
+                dataManager,
+                pluginInterface);
 
-        this.bagContextMenu = new BagContextMenuService(
-            contextMenu, clientState, playerState, log, this,
-            this.uiHost.OpenItemUsageModal, this.uiHost.LocateItemInPlayerBag);
+            this.UiFont = new UiFontService(this.Configuration, pluginInterface.UiBuilder, log);
+            rollback.Register("UiFont", () => this.UiFont.Dispose());
+            this.BellQuickBar = new BellQuickBarController(this.Configuration, gameGui, this.SaveConfiguration);
+            rollback.Register("BellQuickBar", () => this.BellQuickBar.Dispose());
+            this.uiHost = new StockMateUiHost(
+                () => this.Configuration.UiEngine,
+                engine => this.Configuration.UiEngine = engine,
+                () => this.Configuration.NativeWindowStyle,
+                style => this.Configuration.NativeWindowStyle = style,
+                () => this.Configuration.RecipeNoteDockMode,
+                this.SaveConfiguration,
+                this.PrintNotice,
+                msg => log.Information(msg),
+                msg => log.Warning(msg),
+                (getModel, openMain, openOrgBagReturn) => new ImGuiUiHost(
+                    this,
+                    gameGui,
+                    recipeNoteController,
+                    getModel,
+                    openMain,
+                    openOrgBagReturn),
+                host => new AddonToolkitUiBackend(
+                    this,
+                    host,
+                    recipeNoteController,
+                    text => Dalamud.Bindings.ImGui.ImGui.SetClipboardText(text),
+                    pluginInterface,
+                    framework,
+                    sigScanner,
+                    log));
+            rollback.Register("UiHost", () => this.uiHost.DisposeAsync().AsTask().GetAwaiter().GetResult());
 
-        pluginInterface.UiBuilder.Draw += this.DrawUi;
-        pluginInterface.UiBuilder.OpenConfigUi += this.OpenMainWindow;
-        pluginInterface.UiBuilder.OpenMainUi += this.OpenMainWindow;
+            this.bagContextMenu = new BagContextMenuService(
+                contextMenu, clientState, playerState, log, this,
+                this.uiHost.OpenItemUsageModal, this.uiHost.LocateItemInPlayerBag);
+            rollback.Register("BagContextMenu", () => this.bagContextMenu.Dispose());
 
-        commandManager.AddHandler(CommandName, new CommandInfo(this.OnCommand)
+            pluginInterface.UiBuilder.Draw += this.DrawUi;
+            rollback.Register("UiBuilder.Draw", () => pluginInterface.UiBuilder.Draw -= this.DrawUi);
+            pluginInterface.UiBuilder.OpenConfigUi += this.OpenMainWindow;
+            rollback.Register("UiBuilder.OpenConfigUi", () => pluginInterface.UiBuilder.OpenConfigUi -= this.OpenMainWindow);
+            pluginInterface.UiBuilder.OpenMainUi += this.OpenMainWindow;
+            rollback.Register("UiBuilder.OpenMainUi", () => pluginInterface.UiBuilder.OpenMainUi -= this.OpenMainWindow);
+
+            commandManager.AddHandler(CommandName, new CommandInfo(this.OnCommand)
+            {
+                HelpMessage = CommandHelp,
+            });
+            rollback.Register("CommandHandler", () => commandManager.RemoveHandler(CommandName));
+
+            rollback.Commit();
+            log.Information($"[StockMate] 已构造：{this.Policy.Describe()}");
+        }
+        catch (Exception ex)
         {
-            HelpMessage = CommandHelp,
-        });
-
-        log.Information($"[StockMate] 已构造：{this.Policy.Describe()}");
+            log.Error(ex, "[StockMate] 插件构造失败，正在回滚已创建的资源与事件订阅。");
+            rollback.RollbackIfUncommitted((step, cleanupEx) =>
+                log.Warning($"[StockMate] 构造回滚步骤 {step} 异常：{cleanupEx.Message}"));
+            throw;
+        }
     }
 
     public Configuration Configuration { get; }
@@ -356,16 +392,36 @@ public sealed class Plugin : IAsyncDalamudPlugin
 
     public string VersionText { get; }
 
-    public async Task LoadAsync(CancellationToken cancellationToken)
+    public Task LoadAsync(CancellationToken cancellationToken)
+    {
+        if (!this.shutdownCoordinator.TryBeginLoad(this.LoadCoreAsync, cancellationToken, out var task))
+        {
+            return Task.CompletedTask;
+        }
+
+        return task;
+    }
+
+    private async Task LoadCoreAsync(CancellationToken cancellationToken)
     {
         await this.uiHost.InitializeAsync(cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
+        if (this.shutdownCoordinator.IsShuttingDown)
+        {
+            return;
+        }
+
         this.Knowledge.Start();
         this.log.Information($"[StockMate] 加载完成，附着侧边栏引擎：{this.uiHost.ActiveAttachedEngine}。");
     }
 
     public void PrintNotice(string message)
     {
+        if (this.shutdownCoordinator.IsShuttingDown)
+        {
+            return;
+        }
+
         this.chatGui.Print($"[StockMate] {message}");
     }
 
@@ -385,12 +441,16 @@ public sealed class Plugin : IAsyncDalamudPlugin
 
     public void SaveConfiguration() => this.SaveConfiguration(userInitiated: true);
 
-    private void SaveConfiguration(bool userInitiated)
+    private void SaveConfiguration(bool userInitiated, bool notifyMarket = true)
     {
         lock (this.configSaveLock)
         {
             this.Configuration.ApplyPolicy(this.Policy);
-            this.Market.NotifyConfigurationChanged(this.Configuration.Market);
+            if (notifyMarket && !this.shutdownCoordinator.IsShuttingDown)
+            {
+                this.Market.NotifyConfigurationChanged(this.Configuration.Market);
+            }
+
             this.Configuration.ApplyManualOverrides(this.ManualOverrides);
             this.Configuration.ApplyOrganizationRules(this.OrganizationRules);
             this.configStore.Save(this.Configuration, userInitiated);
@@ -399,59 +459,93 @@ public sealed class Plugin : IAsyncDalamudPlugin
 
     public void ResetPolicyToDefaults()
     {
+        if (this.shutdownCoordinator.IsShuttingDown)
+        {
+            return;
+        }
+
         this.Policy.ResetToDefaults();
         this.SaveConfiguration();
         this.PrintNotice("已恢复默认材料评估规则。");
         this.log.Information($"[StockMate] 规则策略已恢复默认：{this.Policy.Describe()}");
     }
 
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync()
     {
-        if (this.isDisposed)
-        {
-            return;
-        }
+        LifecycleCleanupStep[] stopEntryPoints =
+        [
+            LifecycleCleanupStep.Sync("UiBuilder.Draw", () => this.pluginInterface.UiBuilder.Draw -= this.DrawUi),
+            LifecycleCleanupStep.Sync("UiBuilder.OpenConfigUi", () => this.pluginInterface.UiBuilder.OpenConfigUi -= this.OpenMainWindow),
+            LifecycleCleanupStep.Sync("UiBuilder.OpenMainUi", () => this.pluginInterface.UiBuilder.OpenMainUi -= this.OpenMainWindow),
+            LifecycleCleanupStep.Sync("CommandHandler", () => this.commandManager.RemoveHandler(CommandName)),
+            LifecycleCleanupStep.Sync("IpcProvider", () => this.ipcProvider.Dispose()),
+            LifecycleCleanupStep.Sync("BagContextMenu", () => this.bagContextMenu.Dispose()),
+        ];
 
-        this.isDisposed = true;
-        // 即使其他服务清理失败，退出卸载流程前也必须等待所有索引任务结束。
-        await using var knowledge = this.Knowledge.ConfigureAwait(false);
-        this.pluginInterface.UiBuilder.Draw -= this.DrawUi;
-        this.pluginInterface.UiBuilder.OpenConfigUi -= this.OpenMainWindow;
-        this.pluginInterface.UiBuilder.OpenMainUi -= this.OpenMainWindow;
-        this.commandManager.RemoveHandler(CommandName);
-        this.ipcProvider.Dispose();
-        await this.LocalInventory.DisposeAsync().ConfigureAwait(false);
-        this.IpcWithdraw.Dispose();
-        this.bagContextMenu.Dispose();
-        this.UiFont.Dispose();
+        LifecycleCleanupStep[] teardownSteps =
+        [
+            // 先释放界面宿主与附着窗体，此时底层库存、知识索引与自动化服务均仍处于有效状态。
+            LifecycleCleanupStep.Async("UiHost", () => this.uiHost.DisposeAsync()),
+            LifecycleCleanupStep.Sync("UiFont", () => this.UiFont.Dispose()),
+            LifecycleCleanupStep.Sync("BellQuickBarFlush", () =>
+            {
+                var hadPendingMove = this.BellQuickBar.HasPendingSave;
+                this.BellQuickBar.Dispose();
+                if (hadPendingMove)
+                {
+                    this.SaveConfiguration(userInitiated: true, notifyMarket: false);
+                }
+            }),
+            LifecycleCleanupStep.Async("LocalInventory", () => this.LocalInventory.DisposeAsync()),
+            LifecycleCleanupStep.Sync("IpcWithdraw", () => this.IpcWithdraw.Dispose()),
+            // 依赖 BellInteract 与 Inventory 的自动化服务先于两者停止释放。
+            LifecycleCleanupStep.Sync("RetainerSwap", () => this.RetainerSwap.Dispose()),
+            LifecycleCleanupStep.Sync("RetainerOrganization", () => this.RetainerOrganization.Dispose()),
+            LifecycleCleanupStep.Sync("SaddleBagWithdraw", () => this.SaddleBagWithdraw.Dispose()),
+            LifecycleCleanupStep.Sync("RecipeRestock", () => this.RecipeRestock.Dispose()),
+            LifecycleCleanupStep.Sync("StackMerge", () => this.StackMerge.Dispose()),
+            LifecycleCleanupStep.Sync("BatchDisposal", () => this.BatchDisposal.Dispose()),
+            LifecycleCleanupStep.Sync("RetainerAutoScan", () => this.RetainerAutoScan.Dispose()),
+            LifecycleCleanupStep.Sync("BellInteract", () => this.BellInteract.Dispose()),
+            LifecycleCleanupStep.Sync("SaveConfiguration", () => this.SaveConfiguration(userInitiated: false, notifyMarket: false)),
+            LifecycleCleanupStep.Async("Market", () => this.Market.DisposeAsync()),
+            LifecycleCleanupStep.Sync("Inventory", () => this.Inventory.Dispose()),
+            LifecycleCleanupStep.Async("Knowledge", () => this.Knowledge.DisposeAsync()),
+            LifecycleCleanupStep.Sync("UnloadLog", () => this.log.Information("[StockMate] 已卸载。")),
+        ];
 
-        await this.uiHost.DisposeAsync().ConfigureAwait(false);
-
-        this.RetainerSwap.Dispose();
-        this.RetainerOrganization.Dispose();
-        this.SaddleBagWithdraw.Dispose();
-        this.RecipeRestock.Dispose();
-        this.StackMerge.Dispose();
-        this.BellInteract.Dispose();
-        this.BatchDisposal.Dispose();
-        this.RetainerAutoScan.Dispose();
-        this.SaveConfiguration(userInitiated: false);
-        await this.Market.DisposeAsync().ConfigureAwait(false);
-        this.Inventory.Dispose();
-        this.log.Information("[StockMate] 已卸载。");
+        return this.shutdownCoordinator.DisposeAsync(stopEntryPoints, teardownSteps);
     }
 
     private void DrawUi()
     {
+        if (this.shutdownCoordinator.IsShuttingDown)
+        {
+            return;
+        }
+
         this.UiFont.UpdateFrame();
         this.BellQuickBar.UpdateFrame();
         this.uiHost.DrawImGuiFrame();
     }
 
-    private void OpenMainWindow() => this.uiHost.OpenMainWindow();
+    private void OpenMainWindow()
+    {
+        if (this.shutdownCoordinator.IsShuttingDown)
+        {
+            return;
+        }
+
+        this.uiHost.OpenMainWindow();
+    }
 
     private void OnCommand(string command, string arguments)
     {
+        if (this.shutdownCoordinator.IsShuttingDown)
+        {
+            return;
+        }
+
         var trimmed = arguments.Trim();
         if (trimmed.Length == 0)
         {

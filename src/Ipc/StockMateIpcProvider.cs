@@ -168,22 +168,34 @@ public sealed class StockMateIpcProvider : IDisposable
         }
 
         this.disposed = true;
-        this.apiVersionProvider.UnregisterFunc();
-        this.isReadyProvider.UnregisterFunc();
-        this.isBusyProvider.UnregisterFunc();
-        this.queryItemsProvider.UnregisterFunc();
-        this.queryMarketPricesProvider.UnregisterFunc();
-        this.requestMarketRefreshProvider.UnregisterFunc();
-        this.startRetainerScanProvider.UnregisterFunc();
-        this.startWithdrawProvider.UnregisterFunc();
-        this.getWithdrawStatusProvider.UnregisterFunc();
-        this.stopWithdrawProvider.UnregisterAction();
-        this.ensureLocalInventoryProvider.UnregisterFunc();
-        this.cancelLocalInventoryProvider.UnregisterAction();
-        this.startLocalRefreshProvider.UnregisterFunc();
-        this.localRefreshStatusProvider.UnregisterFunc();
-        this.cancelLocalRefreshProvider.UnregisterFunc();
-        this.inventoryRevisionProvider.UnregisterFunc();
+        this.UnregisterSafe(IpcApiVersion, () => this.apiVersionProvider.UnregisterFunc());
+        this.UnregisterSafe(IpcIsReady, () => this.isReadyProvider.UnregisterFunc());
+        this.UnregisterSafe(IpcIsBusy, () => this.isBusyProvider.UnregisterFunc());
+        this.UnregisterSafe(IpcQueryItems, () => this.queryItemsProvider.UnregisterFunc());
+        this.UnregisterSafe(IpcQueryMarketPrices, () => this.queryMarketPricesProvider.UnregisterFunc());
+        this.UnregisterSafe(IpcRequestMarketRefresh, () => this.requestMarketRefreshProvider.UnregisterFunc());
+        this.UnregisterSafe(IpcStartRetainerScan, () => this.startRetainerScanProvider.UnregisterFunc());
+        this.UnregisterSafe(IpcStartWithdraw, () => this.startWithdrawProvider.UnregisterFunc());
+        this.UnregisterSafe(IpcGetWithdrawStatus, () => this.getWithdrawStatusProvider.UnregisterFunc());
+        this.UnregisterSafe(IpcStopWithdraw, () => this.stopWithdrawProvider.UnregisterAction());
+        this.UnregisterSafe(IpcEnsureLocalInventory, () => this.ensureLocalInventoryProvider.UnregisterFunc());
+        this.UnregisterSafe(IpcCancelLocalInventory, () => this.cancelLocalInventoryProvider.UnregisterAction());
+        this.UnregisterSafe(IpcStartLocalInventoryRefresh, () => this.startLocalRefreshProvider.UnregisterFunc());
+        this.UnregisterSafe(IpcGetLocalInventoryRefreshStatus, () => this.localRefreshStatusProvider.UnregisterFunc());
+        this.UnregisterSafe(IpcCancelLocalInventoryRefresh, () => this.cancelLocalRefreshProvider.UnregisterFunc());
+        this.UnregisterSafe(IpcInventoryRevision, () => this.inventoryRevisionProvider.UnregisterFunc());
+    }
+
+    private void UnregisterSafe(string name, Action unregister)
+    {
+        try
+        {
+            unregister();
+        }
+        catch (Exception ex)
+        {
+            this.log.Warning($"[StockMate] 注销 IPC 接口 {name} 时出现异常：{ex.Message}");
+        }
     }
 
     private static int GetApiVersion() => StockMateIpcJson.CurrentApiVersion;
@@ -525,7 +537,7 @@ public sealed class StockMateIpcProvider : IDisposable
 
     private T RunOnMainThreadSafe<T>(Func<T> func, Func<T> fallbackFactory)
     {
-        if (this.disposed)
+        if (this.disposed || this.framework.IsFrameworkUnloading)
         {
             return fallbackFactory();
         }
