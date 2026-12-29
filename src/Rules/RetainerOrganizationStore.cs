@@ -230,7 +230,7 @@ public sealed partial class RetainerOrganizationRule
 
 /// <summary>
 /// 按角色匿名标识（CharacterKey）隔离管理的分仓规则存储。
-/// 保证同一角色下每名雇员或仓库节点同一时间最多归属 1 条分仓规则，避免归属冲突。
+/// 同一仓库节点可关联多条分仓规则，单条规则内自动去重并保留目标顺序。
 /// </summary>
 public sealed class RetainerOrganizationStore
 {
