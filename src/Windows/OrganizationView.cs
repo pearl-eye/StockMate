@@ -57,6 +57,7 @@ internal sealed partial class OrganizationView
     private readonly Dictionary<string, (string MinText, string MaxText, double? SyncedMin, double? SyncedMax)> difficultyDrafts = new(StringComparer.Ordinal);
 
     private OrganizationPlanMode dashboardPreviewMode = OrganizationPlanMode.CrossRetainerReorganize;
+    private bool onlyShowUnassignedStorages;
 
     private string moveSearchText = string.Empty;
     private string moveRuleFilterId = string.Empty;
@@ -276,7 +277,7 @@ internal sealed partial class OrganizationView
         this.cachedSelectedMoves = plan.Moves.Where(static m => m.CanExecute).ToList();
         this.hasSplitMoves = this.cachedPreviewMoves.Any(static m => m.SelectionKey != m.EntryKey);
         this.cachedCapacity = plan.RetainerProjections
-            .Where(static p => p.IsAvailable && (!string.IsNullOrEmpty(p.AssignedRuleId) || p.OutboundSlots > 0 || p.InboundNewSlots > 0))
+            .Where(static p => p.IsAvailable && (p.IsAssigned || p.OutboundSlots > 0 || p.InboundNewSlots > 0))
             .Select(static p => (Projection: p, Label: p.OverflowSlotCount > 0
                 ? $"{p.RetainerName} {p.CurrentUsedSlots}→{p.ProjectedUsedSlots}/{p.MaxSlots}（缺少 {p.OverflowSlotCount} 格）"
                 : $"{p.RetainerName} {p.CurrentUsedSlots}→{p.ProjectedUsedSlots}/{p.MaxSlots}"))

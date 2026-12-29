@@ -93,8 +93,8 @@ internal sealed partial class OrganizationView
         (int From, int To)? pendingRuleMove = null;
         string? pendingRemoveRuleId = null;
         RetainerOrganizationRule? pendingCloneRule = null;
-        (string RetainerKey, string TargetRuleId, int InsertIndex)? pendingAssign = null;
-        string? pendingUnassignRetainer = null;
+        (string RetainerKey, string? SourceRuleId, string TargetRuleId, int InsertIndex)? pendingAssign = null;
+        (string RetainerKey, string RuleId)? pendingUnassign = null;
 
         for (var i = 0; i < rules.Count; i++)
         {
@@ -271,7 +271,7 @@ internal sealed partial class OrganizationView
                     projMap,
                     orgRunning,
                     ref pendingAssign,
-                    ref pendingUnassignRetainer);
+                    ref pendingUnassign);
             }
 
             if (capacityWarning != null)
@@ -296,9 +296,9 @@ internal sealed partial class OrganizationView
                     pendingRuleMove = (fromIdx, i);
                 }
 
-                if (ImGuiDragDrop.TryAcceptRetainerPayload(out var droppedRetKey))
+                if (ImGuiDragDrop.TryAcceptRetainerPayload(out var droppedRetKey, out var droppedSourceRuleId))
                 {
-                    pendingAssign = (droppedRetKey, rule.RuleId, -1);
+                    pendingAssign = (droppedRetKey, droppedSourceRuleId, rule.RuleId, -1);
                 }
 
                 ImGui.EndDragDropTarget();
@@ -332,16 +332,18 @@ internal sealed partial class OrganizationView
 
         if (pendingAssign.HasValue)
         {
-            configChanged |= orgStore.AssignRetainerToRule(
-                charKey,
-                pendingAssign.Value.RetainerKey,
-                pendingAssign.Value.TargetRuleId,
-                pendingAssign.Value.InsertIndex);
+            var assign = pendingAssign.Value;
+            configChanged |= string.IsNullOrEmpty(assign.SourceRuleId)
+                ? orgStore.AssignRetainerToRule(charKey, assign.RetainerKey, assign.TargetRuleId, assign.InsertIndex)
+                : orgStore.MoveRetainerBetweenRules(charKey, assign.RetainerKey, assign.SourceRuleId, assign.TargetRuleId, assign.InsertIndex);
         }
 
-        if (!string.IsNullOrEmpty(pendingUnassignRetainer))
+        if (pendingUnassign.HasValue)
         {
-            configChanged |= orgStore.UnassignRetainer(charKey, pendingUnassignRetainer);
+            configChanged |= orgStore.UnassignRetainerFromRule(
+                charKey,
+                pendingUnassign.Value.RetainerKey,
+                pendingUnassign.Value.RuleId);
         }
 
         if (configChanged)
@@ -372,18 +374,18 @@ internal sealed partial class OrganizationView
         Dictionary<string, OrganizationStorageTarget> targetMap,
         Dictionary<string, RetainerCapacityProjection> projMap,
         bool orgRunning,
-        ref (string RetainerKey, string TargetRuleId, int InsertIndex)? pendingAssign,
-        ref string? pendingUnassignRetainer)
+        ref (string RetainerKey, string? SourceRuleId, string TargetRuleId, int InsertIndex)? pendingAssign,
+        ref (string RetainerKey, string RuleId)? pendingUnassign)
     {
         ImGui.AlignTextToFramePadding();
         UiFormat.DrawColoredText(UiFormat.ColorGold, $"目标仓库（{rule.AssignedRetainerKeys.Count}）");
 
-        var unassigned = allTargets
+        var addable = allTargets
             .Where(t => !rule.AssignedRetainerKeys.Contains(t.StorageKey, StringComparer.Ordinal))
             .ToList();
 
         ImGui.SameLine(0f, UiTheme.Scaled(6f));
-        ImGui.BeginDisabled(orgRunning || unassigned.Count == 0);
+        ImGui.BeginDisabled(orgRunning || addable.Count == 0);
         if (ImGui.SmallButton("+ 添加仓库##addRetBtn"u8))
         {
             ImGui.OpenPopup($"addRetPop_{rule.RuleId}");
@@ -393,21 +395,34 @@ internal sealed partial class OrganizationView
 
         if (ImGui.BeginPopup($"addRetPop_{rule.RuleId}"))
         {
-            foreach (var target in unassigned)
+            foreach (var target in addable)
             {
-                var currentRule = this.plugin.OrganizationRules.FindAssignedRule(this.cachedCharKey ?? string.Empty, target.StorageKey);
+                var otherRules = this.plugin.OrganizationRules.FindAssignedRules(this.cachedCharKey ?? string.Empty, target.StorageKey);
                 var capacity = target.CanExecute
                     ? $"{target.CachedItemCount}/{target.MaxSlots} 格"
                     : OrganizationRuleHints.StorageLabel(target);
-                var suffix = currentRule is not null ? $"（将从「{this.FormatRuleTitle(currentRule)}」移入）" : "（未分配）";
+                var suffix = otherRules.Count switch
+                {
+                    0 => "（未分配）",
+                    1 => $"（同时用于「{this.FormatRuleTitle(otherRules[0])}」）",
+                    _ => $"（同时用于 {otherRules.Count} 条规则）",
+                };
                 if (ImGui.Selectable($"{target.Name}（{capacity}）{suffix}##opt_{target.StorageKey}"))
                 {
-                    pendingAssign = (target.StorageKey, rule.RuleId, -1);
+                    pendingAssign = (target.StorageKey, null, rule.RuleId, -1);
                 }
 
-                if (!target.CanExecute && ImGui.IsItemHovered())
+                if (ImGui.IsItemHovered())
                 {
-                    ImGui.SetTooltip(OrganizationRuleHints.StorageIssue(target));
+                    if (!target.CanExecute)
+                    {
+                        ImGui.SetTooltip(OrganizationRuleHints.StorageIssue(target));
+                    }
+                    else if (otherRules.Count > 0)
+                    {
+                        var names = string.Join("、", otherRules.Select(this.FormatRuleTitle));
+                        ImGui.SetTooltip($"已关联规则：{names}\n点击将以共享方式加入当前规则，保留原有规则关联。");
+                    }
                 }
             }
 
@@ -421,7 +436,7 @@ internal sealed partial class OrganizationView
             return;
         }
 
-        // 展示已拖入的仓库芯片（支持继续拖到别的规则、组内拖拽排序或点击 × 移除）
+        // 展示已加入的仓库芯片（支持组内排序、拖到其他规则移动、拖回右侧或点 × 仅移出当前规则）
         var wrapRight = ImGui.GetWindowPos().X + ImGui.GetWindowContentRegionMax().X - UiTheme.Scaled(8f);
         var style = ImGui.GetStyle();
         for (var idx = 0; idx < rule.AssignedRetainerKeys.Count; idx++)
@@ -473,23 +488,26 @@ internal sealed partial class OrganizationView
             {
                 var tip = !isAvailable
                     ? OrganizationRuleHints.StorageIssue(info)
-                    : "拖动可调整存入顺序。拖到其他规则可重新分配，拖回右侧可取消分配。";
+                    : proj is { AssignedRuleNames.Count: > 1 }
+                        ? $"共享仓库（{proj.AssignedRuleNames.Count} 条规则：{string.Join("、", proj.AssignedRuleNames)}）\n拖动可调整存入顺序；拖到其他规则可移过去，拖回右侧可从本规则移出。"
+                        : "拖动可调整存入顺序；拖到其他规则可移过去，拖回右侧可从本规则移出。";
                 ImGui.SetTooltip(tip);
             }
 
             if (!orgRunning && ImGui.BeginDragDropSource())
             {
-                ImGuiDragDrop.SetRetainerPayload(storageKey);
+                ImGuiDragDrop.SetRetainerPayload(storageKey, rule.RuleId);
                 ImGui.TextUnformatted($"移动仓库：{targetName}");
                 ImGui.EndDragDropSource();
             }
 
             if (!orgRunning && ImGui.BeginDragDropTarget())
             {
-                if (ImGuiDragDrop.TryAcceptRetainerPayload(out var droppedKey)
-                    && !string.Equals(droppedKey, storageKey, StringComparison.Ordinal))
+                if (ImGuiDragDrop.TryAcceptRetainerPayload(out var droppedKey, out var droppedSourceRuleId)
+                    && (!string.Equals(droppedKey, storageKey, StringComparison.Ordinal)
+                        || !string.Equals(droppedSourceRuleId, rule.RuleId, StringComparison.Ordinal)))
                 {
-                    pendingAssign = (droppedKey, rule.RuleId, idx);
+                    pendingAssign = (droppedKey, droppedSourceRuleId, rule.RuleId, idx);
                 }
 
                 ImGui.EndDragDropTarget();
@@ -499,7 +517,12 @@ internal sealed partial class OrganizationView
             ImGui.BeginDisabled(orgRunning);
             if (ImGui.SmallButton("×##rmRet"u8))
             {
-                pendingUnassignRetainer = storageKey;
+                pendingUnassign = (storageKey, rule.RuleId);
+            }
+
+            if (ImGui.IsItemHovered())
+            {
+                ImGui.SetTooltip("仅从当前规则移出该仓库。");
             }
 
             ImGui.EndDisabled();
@@ -514,29 +537,54 @@ internal sealed partial class OrganizationView
         bool orgRunning)
     {
         var orgStore = this.plugin.OrganizationRules;
-        var assignedSet = rules.SelectMany(static r => r.AssignedRetainerKeys).ToHashSet(StringComparer.Ordinal);
-        var unassignedTargets = storageTargets.Where(t => !assignedSet.Contains(t.StorageKey)).ToList();
+        var assignedRulesByKey = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        for (var i = 0; i < rules.Count; i++)
+        {
+            var title = this.FormatRuleTitle(rules[i]);
+            foreach (var key in rules[i].AssignedRetainerKeys)
+            {
+                if (!assignedRulesByKey.TryGetValue(key, out var list))
+                {
+                    list = [];
+                    assignedRulesByKey[key] = list;
+                }
 
-        UiFormat.DrawColoredText(UiFormat.ColorGold, $"未分配仓库（{unassignedTargets.Count}）");
-        UiFormat.DrawColoredTextWrapped(UiFormat.ColorMuted, "拖入左侧规则即可分配，拖回此处可取消。");
+                list.Add(title);
+            }
+        }
+
+        var displayedTargets = this.onlyShowUnassignedStorages
+            ? storageTargets.Where(t => !assignedRulesByKey.ContainsKey(t.StorageKey)).ToList()
+            : storageTargets;
+
+        ImGui.AlignTextToFramePadding();
+        UiFormat.DrawColoredText(UiFormat.ColorGold, $"全部仓库（{storageTargets.Count}）");
+        ImGui.SameLine(0f, UiTheme.Scaled(10f));
+        ImGui.Checkbox("仅看未分配##onlyUnassignedPool"u8, ref this.onlyShowUnassignedStorages);
+        UiFormat.DrawColoredTextWrapped(UiFormat.ColorMuted, "拖入左侧规则可新增共享；将规则内仓库拖回此处可移出对应规则。");
         ImGui.Spacing();
 
-        var poolHeight = Math.Clamp((Math.Max(1, unassignedTargets.Count) * UiTheme.Scaled(28f)) + UiTheme.Scaled(18f), UiTheme.Scaled(54f), UiTheme.Scaled(210f));
-        if (ImGui.BeginChild("StockMateUnassignedRetainerPool"u8, new Vector2(0f, poolHeight), true, ImGuiWindowFlags.None))
+        var poolHeight = Math.Clamp((Math.Max(1, displayedTargets.Count) * UiTheme.Scaled(28f)) + UiTheme.Scaled(18f), UiTheme.Scaled(54f), UiTheme.Scaled(210f));
+        if (ImGui.BeginChild("StockMateAllRetainerPool"u8, new Vector2(0f, poolHeight), true, ImGuiWindowFlags.None))
         {
-            if (unassignedTargets.Count == 0)
+            if (displayedTargets.Count == 0)
             {
-                UiFormat.DrawColoredText(UiFormat.ColorMuted, "全部仓库均已分配。");
+                UiFormat.DrawColoredText(
+                    UiFormat.ColorMuted,
+                    this.onlyShowUnassignedStorages ? "全部仓库均已关联规则。" : "暂无可用仓库。");
             }
             else
             {
-                foreach (var target in unassignedTargets)
+                foreach (var target in displayedTargets)
                 {
                     ImGui.PushID(target.StorageKey);
                     var capacity = target.CanExecute
                         ? $"{target.CachedItemCount}/{target.MaxSlots} 格"
                         : OrganizationRuleHints.StorageLabel(target);
-                    var label = $":: {target.Name}（{capacity}）##poolCard";
+                    assignedRulesByKey.TryGetValue(target.StorageKey, out var linkedRules);
+                    var linkedCount = linkedRules?.Count ?? 0;
+                    var linkBadge = linkedCount == 0 ? "未分配" : $"已关联 {linkedCount} 条";
+                    var label = $":: {target.Name}（{capacity} · {linkBadge}）##poolCard";
                     var pushedTextColor = false;
                     if (!target.CanExecute)
                     {
@@ -555,15 +603,34 @@ internal sealed partial class OrganizationView
                         ImGui.PopStyleColor();
                     }
 
-                    if (!target.CanExecute && ImGui.IsItemHovered())
+                    if (ImGui.IsItemHovered())
                     {
-                        ImGui.SetTooltip(OrganizationRuleHints.StorageIssue(target));
+                        var lines = new List<string>(3);
+                        if (!target.CanExecute)
+                        {
+                            lines.Add(OrganizationRuleHints.StorageIssue(target));
+                        }
+
+                        if (linkedCount > 0)
+                        {
+                            lines.Add($"已关联规则（{linkedCount} 条）：{string.Join("、", linkedRules!)}");
+                            lines.Add("拖入左侧任意规则可继续共享使用。");
+                        }
+                        else if (target.CanExecute)
+                        {
+                            lines.Add("尚未分配给任何规则，拖入左侧规则即可使用。");
+                        }
+
+                        if (lines.Count > 0)
+                        {
+                            ImGui.SetTooltip(string.Join("\n", lines));
+                        }
                     }
 
                     if (!orgRunning && ImGui.BeginDragDropSource())
                     {
-                        ImGuiDragDrop.SetRetainerPayload(target.StorageKey);
-                        ImGui.TextUnformatted($"拖入规则：{target.Name}");
+                        ImGuiDragDrop.SetRetainerPayload(target.StorageKey, sourceRuleId: null);
+                        ImGui.TextUnformatted(linkedCount > 0 ? $"共享加入规则：{target.Name}" : $"拖入规则：{target.Name}");
                         ImGui.EndDragDropSource();
                     }
 
@@ -574,11 +641,12 @@ internal sealed partial class OrganizationView
 
         ImGui.EndChild();
 
-        // 仓库池接受来自规则的回拖（取消分配）
+        // 仓库池接受来自左侧规则芯片的回拖，仅移出对应源规则。
         if (!orgRunning && ImGui.BeginDragDropTarget())
         {
-            if (ImGuiDragDrop.TryAcceptRetainerPayload(out var droppedKey)
-                && orgStore.UnassignRetainer(charKey, droppedKey))
+            if (ImGuiDragDrop.TryAcceptRetainerPayload(out var droppedKey, out var droppedSourceRuleId)
+                && !string.IsNullOrEmpty(droppedSourceRuleId)
+                && orgStore.UnassignRetainerFromRule(charKey, droppedKey, droppedSourceRuleId))
             {
                 this.plugin.SaveConfiguration();
             }
@@ -632,9 +700,21 @@ internal sealed partial class OrganizationView
         ImGui.EndChild();
     }
 
+    private static string FormatAssignedRuleLabel(RetainerCapacityProjection proj)
+    {
+        if (proj.AssignedRuleNames.Count == 0)
+        {
+            return string.IsNullOrEmpty(proj.AssignedRuleName) ? "未分配" : proj.AssignedRuleName;
+        }
+
+        return proj.AssignedRuleNames.Count <= 2
+            ? string.Join("、", proj.AssignedRuleNames)
+            : $"{proj.AssignedRuleNames[0]}、{proj.AssignedRuleNames[1]} 等 {proj.AssignedRuleNames.Count} 条规则";
+    }
+
     private void DrawRetainerCapacityCard(RetainerCapacityProjection proj)
     {
-        var roleLabel = string.IsNullOrEmpty(proj.AssignedRuleName) ? "未分配" : proj.AssignedRuleName;
+        var roleLabel = FormatAssignedRuleLabel(proj);
         var delta = proj.NetSlotDelta;
         var deltaText = delta switch
         {
@@ -645,11 +725,15 @@ internal sealed partial class OrganizationView
 
         var headerColor = proj.IsOverCapacity
             ? UiFormat.ColorDanger
-            : string.IsNullOrEmpty(proj.AssignedRuleName)
+            : !proj.IsAssigned
                 ? UiFormat.ColorMuted
                 : proj.IsSaddleBag ? UiFormat.ColorSuccess : UiFormat.ColorTextSoft;
 
         UiFormat.DrawColoredTextWrapped(headerColor, $"{proj.RetainerName}  [{roleLabel}]");
+        if (proj.AssignedRuleNames.Count > 2 && ImGui.IsItemHovered())
+        {
+            ImGui.SetTooltip($"所属规则（{proj.AssignedRuleNames.Count} 条）：\n{string.Join("、", proj.AssignedRuleNames)}");
+        }
 
         var overlay = proj.OverflowSlotCount > 0
             ? $"{proj.CurrentUsedSlots} → {proj.ProjectedUsedSlots}/{proj.MaxSlots}（缺少 {proj.OverflowSlotCount} 格）"
