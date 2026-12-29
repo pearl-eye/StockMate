@@ -147,4 +147,280 @@ public sealed class OrganizationMultiRuleStorageTests
         Assert.Equal([RetainerB, RetainerC, RetainerA], r2.AssignedRetainerKeys);
         Assert.Equal([RetainerA], r3.AssignedRetainerKeys);
     }
+
+    [Fact]
+    public void BuildPlan_SharedRetainerAtCapacity_HigherPriorityRuleFillsFirstEvenOverLowerRuleBagItems()
+    {
+        var filler = CreateFillerStacks(174, startItemId: 50000u);
+        var snapshot = new CharacterInventorySnapshot
+        {
+            CharacterKey = CharKey,
+            Containers =
+            [
+                .. BuildRetainerPages(RetainerA, "雇员A", 0, filler),
+                MakeRetainerPage(RetainerB, "雇员B", 1, 1, [MakeStack(1001, "高优先矿石", 10, 0)]),
+                MakeBagPage(1, [MakeStack(1002, "低优先鱼饵", 99, 0)]),
+            ],
+        };
+
+        var targets = new List<OrganizationStorageTarget>
+        {
+            MakeTarget(RetainerA, "雇员A", 0, 174),
+            MakeTarget(RetainerB, "雇员B", 1, 1),
+        };
+        var r1 = MakePinnedRule("r1", "矿石", [1001u], [RetainerA]);
+        var r2 = MakePinnedRule("r2", "鱼饵", [1002u], [RetainerA]);
+
+        var plan = RetainerOrganizationPlanner.BuildPlan(
+            OrganizationSourceScopes.All,
+            [r1, r2],
+            snapshot,
+            targets,
+            MakeFact);
+
+        var move1 = Assert.Single(plan.Moves, m => m.ItemId == 1001u);
+        Assert.True(move1.CanExecute);
+        Assert.Equal(RetainerA, move1.TargetRetainerKey);
+        Assert.Equal("r1", move1.MatchedRuleId);
+
+        var move2 = Assert.Single(plan.Moves, m => m.ItemId == 1002u);
+        Assert.False(move2.CanExecute);
+        Assert.Equal(OrganizationMoveEffect.TargetPoolFull, move2.Effect);
+        Assert.Equal("r2", move2.MatchedRuleId);
+    }
+
+    [Fact]
+    public void BuildPlan_SharedRetainer_ItemsMatchingLowerRuleAlreadyInPlaceStayUntouched()
+    {
+        var snapshot = new CharacterInventorySnapshot
+        {
+            CharacterKey = CharKey,
+            Containers =
+            [
+                MakeRetainerPage(RetainerA, "雇员A", 1, 0, [MakeStack(1002, "鱼饵", 25, 0)]),
+                MakeBagPage(1, [MakeStack(1001, "矿石", 10, 0)]),
+            ],
+        };
+
+        var targets = new List<OrganizationStorageTarget> { MakeTarget(RetainerA, "雇员A", 0, 1) };
+        var r1 = MakePinnedRule("r1", "矿石", [1001u], [RetainerA]);
+        var r2 = MakePinnedRule("r2", "鱼饵", [1002u], [RetainerA]);
+
+        var plan = RetainerOrganizationPlanner.BuildPlan(
+            OrganizationSourceScopes.All,
+            [r1, r2],
+            snapshot,
+            targets,
+            MakeFact);
+
+        Assert.Equal(1, plan.AlreadyInPlaceCount);
+        var move = Assert.Single(plan.Moves);
+        Assert.Equal(1001u, move.ItemId);
+        Assert.Equal(RetainerA, move.TargetRetainerKey);
+    }
+
+    [Fact]
+    public void BuildPlan_SharedRetainer_MultiRoundDepartureFreedSlotsGoToHigherPriorityRuleFirst()
+    {
+        var filler = CreateFillerStacks(174, startItemId: 51000u);
+        filler.Add(MakeStack(1003, "迁出物品", 10, 174));
+        var snapshot = new CharacterInventorySnapshot
+        {
+            CharacterKey = CharKey,
+            Containers =
+            [
+                .. BuildRetainerPages(RetainerA, "雇员A", 0, filler),
+                MakeRetainerPage(RetainerB, "雇员B", 1, 1, [MakeStack(1001, "高优先矿石", 5, 0)]),
+                MakeRetainerPage(RetainerC, "雇员C", 1, 2, []),
+                MakeBagPage(1, [MakeStack(1002, "低优先鱼饵", 50, 0)]),
+            ],
+        };
+
+        var targets = new List<OrganizationStorageTarget>
+        {
+            MakeTarget(RetainerA, "雇员A", 0, 175),
+            MakeTarget(RetainerB, "雇员B", 1, 1),
+            MakeTarget(RetainerC, "雇员C", 2, 0),
+        };
+        var r1 = MakePinnedRule("r1", "矿石", [1001u], [RetainerA]);
+        var r2 = MakePinnedRule("r2", "鱼饵", [1002u], [RetainerA]);
+        var r3 = MakePinnedRule("r3", "迁出仓", [1003u], [RetainerC]);
+
+        var plan = RetainerOrganizationPlanner.BuildPlan(
+            OrganizationSourceScopes.All,
+            [r1, r2, r3],
+            snapshot,
+            targets,
+            MakeFact);
+
+        var move3 = Assert.Single(plan.Moves, m => m.ItemId == 1003u);
+        Assert.True(move3.CanExecute);
+        Assert.Equal(0, move3.ExecutionOrder);
+        Assert.Equal(RetainerC, move3.TargetRetainerKey);
+
+        var move1 = Assert.Single(plan.Moves, m => m.ItemId == 1001u);
+        Assert.True(move1.CanExecute);
+        Assert.Equal(1, move1.ExecutionOrder);
+        Assert.Equal(RetainerA, move1.TargetRetainerKey);
+
+        var move2 = Assert.Single(plan.Moves, m => m.ItemId == 1002u);
+        Assert.False(move2.CanExecute);
+        Assert.Equal(OrganizationMoveEffect.TargetPoolFull, move2.Effect);
+    }
+
+    [Fact]
+    public void BuildPlan_SharedRetainer_OverflowAccountingSeparatesByRuleAndProjectsAllAssignedRules()
+    {
+        var filler = CreateFillerStacks(174, startItemId: 52000u);
+        var snapshot = new CharacterInventorySnapshot
+        {
+            CharacterKey = CharKey,
+            Containers =
+            [
+                .. BuildRetainerPages(RetainerA, "雇员A", 0, filler),
+                MakeRetainerPage(RetainerB, "雇员B", 1, 1, []),
+                MakeBagPage(1,
+                [
+                    MakeStack(1001, "矿石", 999, 0),
+                    MakeStack(1001, "矿石", 500, 1),
+                    MakeStack(1002, "鱼饵", 30, 2),
+                    MakeStack(1003, "杂货", 10, 3),
+                ]),
+            ],
+        };
+
+        var targets = new List<OrganizationStorageTarget>
+        {
+            MakeTarget(RetainerA, "雇员A", 0, 174),
+            MakeTarget(RetainerB, "雇员B", 1, 0),
+        };
+        var r1 = MakePinnedRule("r1", "矿石", [1001u], [RetainerA]);
+        var r2 = MakePinnedRule("r2", "鱼饵", [1002u], [RetainerA, RetainerB]);
+        var r3 = MakePinnedRule("r3", "杂货", [1003u], [RetainerA]);
+
+        var plan = RetainerOrganizationPlanner.BuildPlan(
+            OrganizationSourceScopes.PlayerBag,
+            [r1, r2, r3],
+            snapshot,
+            targets,
+            MakeFact);
+
+        // 规则 2 的鱼饵自动顺延至雇员 B
+        var move2 = Assert.Single(plan.Moves, m => m.ItemId == 1002u);
+        Assert.True(move2.CanExecute);
+        Assert.Equal(RetainerB, move2.TargetRetainerKey);
+
+        // 规则 1 与规则 3 在雇员 A 上各自计 1 格缺口
+        Assert.Equal(1, plan.OverflowByRuleId["r1"]);
+        Assert.Equal(1, plan.OverflowByRuleId["r3"]);
+        Assert.False(plan.OverflowByRuleId.ContainsKey("r2"));
+
+        // 雇员 A 的容量投影列出全部 3 条所属规则
+        var projA = Assert.Single(plan.RetainerProjections, p => p.RetainerKey == RetainerA);
+        Assert.True(projA.IsAssigned);
+        Assert.Equal("r1", projA.AssignedRuleId);
+        Assert.Equal("矿石、鱼饵、杂货", projA.AssignedRuleName);
+        Assert.Equal(["r1", "r2", "r3"], projA.AssignedRuleIds);
+        Assert.Equal(["矿石", "鱼饵", "杂货"], projA.AssignedRuleNames);
+        Assert.Equal(2, projA.OverflowSlotCount);
+    }
+
+    private static RetainerOrganizationRule MakePinnedRule(string id, string name, List<uint> items, List<string> storages) =>
+        new()
+        {
+            RuleId = id,
+            Name = name,
+            Enabled = true,
+            RuleVersion = RetainerOrganizationRule.CurrentRuleVersion,
+            ItemScope = RuleItemScope.AllItems,
+            TargetItemIds = items,
+            AssignedRetainerKeys = storages,
+        };
+
+    private static OrganizationStorageTarget MakeTarget(string key, string name, int order, int used) =>
+        new(
+            key,
+            InventoryScope.Retainer,
+            name,
+            order,
+            IsAvailable: true,
+            MaxSlots: OrganizationStorageKeys.RetainerMaxSlots,
+            CachedItemCount: used,
+            LastScannedAtUtc: DateTime.UtcNow,
+            IsScannedThisSession: true);
+
+    private static OrganizationItemFact MakeFact(uint itemId) =>
+        new(
+            itemId,
+            $"物品{itemId}",
+            0u,
+            999u,
+            61u,
+            IsMaterialInScope: false,
+            MaterialUsageSummary.Empty,
+            [],
+            RuleVerdict.PendingReview,
+            IsWhitelisted: false,
+            WhitelistNote: string.Empty,
+            DifficultyScore: 0d);
+
+    private static ItemStackSnapshot MakeStack(uint itemId, string name, int qty, int slot) =>
+        new() { ItemId = itemId, ItemName = name, Quantity = qty, Slot = slot };
+
+    private static List<ItemStackSnapshot> CreateFillerStacks(int count, uint startItemId)
+    {
+        var list = new List<ItemStackSnapshot>(count);
+        for (var i = 0; i < count; i++)
+        {
+            list.Add(MakeStack(startItemId + (uint)i, $"占位{i}", 1, i));
+        }
+
+        return list;
+    }
+
+    private static List<ContainerSnapshot> BuildRetainerPages(string key, string name, int order, List<ItemStackSnapshot> allStacks)
+    {
+        var pages = new List<ContainerSnapshot>(7);
+        for (var page = 1; page <= 7; page++)
+        {
+            var start = (page - 1) * 25;
+            var slice = start < allStacks.Count
+                ? allStacks.Skip(start).Take(25).Select((s, idx) => new ItemStackSnapshot
+                {
+                    ItemId = s.ItemId,
+                    ItemName = s.ItemName,
+                    Quantity = s.Quantity,
+                    Slot = idx,
+                }).ToList()
+                : [];
+            pages.Add(MakeRetainerPage(key, name, page, order, slice));
+        }
+
+        return pages;
+    }
+
+    private static ContainerSnapshot MakeRetainerPage(string key, string name, int page, int order, List<ItemStackSnapshot> items) =>
+        new()
+        {
+            ContainerKey = InventoryKeys.RetainerPage(key, page),
+            Scope = InventoryScope.Retainer,
+            Page = page,
+            RetainerKey = key,
+            RetainerName = name,
+            RetainerOrder = order,
+            LastScannedAtUtc = DateTime.UtcNow,
+            HasCollectableMetadata = true,
+            Items = items,
+        };
+
+    private static ContainerSnapshot MakeBagPage(int page, List<ItemStackSnapshot> items) =>
+        new()
+        {
+            ContainerKey = InventoryKeys.PlayerBag(page),
+            Scope = InventoryScope.PlayerBag,
+            Page = page,
+            LastScannedAtUtc = DateTime.UtcNow,
+            HasCollectableMetadata = true,
+            Items = items,
+        };
 }

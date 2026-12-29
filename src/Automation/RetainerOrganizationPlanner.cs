@@ -328,12 +328,14 @@ public static class RetainerOrganizationPlanner
         var unmatched = 0;
         foreach (var group in sources.Values)
         {
-            var rule = ruleSet.Resolve(group.Fact).Winner?.Rule;
-            if (rule is null)
+            var winner = ruleSet.Resolve(group.Fact).Winner;
+            if (winner is null)
             {
                 unmatched++;
                 continue;
             }
+
+            var rule = winner.Rule;
 
             // 统计当前来源实际匹配的件数，包含已归位和容量不足的物品，按物品种类合并各来源与品质。
             var selected = selectedEntryKeysFilter is null || selectedEntryKeysFilter.Contains(group.SelectionKey);
@@ -355,12 +357,13 @@ public static class RetainerOrganizationPlanner
             {
                 var candidates = rule.AssignedRetainerKeys.Where(available.Contains).Distinct(StringComparer.Ordinal)
                     .Select(key => storage[key]).ToList();
-                pending.Add(new Allocation(group, rule, FormatTitle(rule), candidates));
+                pending.Add(new Allocation(group, rule, winner.Index, FormatTitle(rule), candidates));
             }
         }
 
-        // 先安排背包迁出。只有目标能接收整堆才计入释放空间，避免将失败项或未勾选项算作空格。
-        var ordered = pending.OrderBy(static p => p.Group.Source is not null)
+        // 共享仓库按规则从上到下优先占格；同规则内先安排背包迁出。只有目标能接收整堆才计入释放空间。
+        var ordered = pending.OrderBy(static p => p.RuleIndex)
+            .ThenBy(static p => p.Group.Source is not null)
             .ThenByDescending(static p => p.Group.Slots.Sum(static s => s.Quantity))
             .ThenBy(static p => p.Group.Fact.DisplayName, StringComparer.CurrentCulture)
             .ToList();
@@ -402,7 +405,9 @@ public static class RetainerOrganizationPlanner
         foreach (var sim in storage.Values.OrderBy(static s => s.Target.SortOrder))
         {
             var target = sim.Target;
-            var rule = rules.FirstOrDefault(r => r.AssignedRetainerKeys.Contains(target.StorageKey, StringComparer.Ordinal));
+            var matchedRules = rules.Where(r => r.AssignedRetainerKeys.Contains(target.StorageKey, StringComparer.Ordinal)).ToList();
+            var ruleIds = matchedRules.Count == 0 ? Array.Empty<string>() : matchedRules.Select(static r => r.RuleId).ToArray();
+            var ruleNames = matchedRules.Count == 0 ? Array.Empty<string>() : matchedRules.Select(FormatTitle).ToArray();
             projections.Add(new RetainerCapacityProjection
             {
                 RetainerKey = target.StorageKey,
@@ -410,8 +415,10 @@ public static class RetainerOrganizationPlanner
                 Scope = target.Scope,
                 SortOrder = target.SortOrder,
                 IsAvailable = target.CanExecute,
-                AssignedRuleId = rule?.RuleId,
-                AssignedRuleName = rule is null ? null : FormatTitle(rule),
+                AssignedRuleId = ruleIds.Length > 0 ? ruleIds[0] : null,
+                AssignedRuleName = ruleNames.Length > 0 ? string.Join("、", ruleNames) : null,
+                AssignedRuleIds = ruleIds,
+                AssignedRuleNames = ruleNames,
                 CurrentUsedSlots = sim.CurrentUsedSlots,
                 MaxSlots = target.MaxSlots,
                 OutboundSlots = sim.OutboundSlots,
@@ -514,6 +521,7 @@ public static class RetainerOrganizationPlanner
     private sealed class Allocation(
         SourceGroup group,
         RetainerOrganizationRule rule,
+        int ruleIndex,
         string ruleTitle,
         IReadOnlyList<StorageSimState> candidates)
     {
@@ -522,6 +530,7 @@ public static class RetainerOrganizationPlanner
         private OrganizationOverflow.Shortage? shortage;
 
         public SourceGroup Group { get; } = group;
+        public int RuleIndex { get; } = ruleIndex;
 
         // 游戏的移动接口不能指定数量。每个来源格只交给一个目标，允许在该目标内部依次填充多个未满堆叠。
         public bool Assign(PlayerState player, int round)
