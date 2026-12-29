@@ -123,18 +123,13 @@ internal sealed partial class InventoryView
         if (ImGui.InputTextWithHint("##categorySearch"u8, "搜索分类"u8, ref this.categorySearch, 80)
             || this.categoryMatches is null)
         {
-            var term = this.categorySearch.Trim();
-            this.categoryMatches = term.Length == 0 ? categories
-                : categories.Where(c => c.Name.Contains(term, StringComparison.OrdinalIgnoreCase)).ToArray();
+            this.categoryMatches = InventoryPageModel.SearchCategories(categories, this.categorySearch);
         }
 
         var matches = this.categoryMatches;
         if (ImGui.SmallButton(matches == categories ? "全选分类" : "全选搜索结果"))
         {
-            foreach (var category in matches)
-            {
-                this.model.SetCategorySelected(category.Id, true);
-            }
+            this.model.SelectCategories(matches);
         }
 
         ImGui.SameLine();
@@ -643,7 +638,7 @@ internal sealed partial class InventoryView
 
         if (ImGui.IsItemHovered())
         {
-            ImGui.SetTooltip("其他筛选条件仍然生效。隐藏的已选物品也会列入售卖或丢弃清单。");
+            ImGui.SetTooltip("其他筛选条件仍然生效。隐藏的已选物品也会参与转存等批量操作。");
         }
 
         var resetWidth = ImGui.CalcTextSize("重置筛选").X + (ImGui.GetStyle().FramePadding.X * 2f);

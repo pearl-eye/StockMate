@@ -163,6 +163,43 @@ internal sealed partial class InventoryPageModel
 
     public IReadOnlySet<uint> SelectedCategories => this.selectedCategories;
 
+    // 受保护的行只在明确选择转存用途后可勾选。退出时移除这些勾选。
+    public bool TransferOnly { get; private set; }
+
+    public void SetTransferOnly(bool enabled)
+    {
+        this.TransferOnly = enabled;
+        if (!enabled)
+        {
+            this.RemoveSelectionKeys(this.allRows.Where(r => r.IsProtected).Select(r => r.SelectionKey));
+        }
+    }
+
+    public bool CanSelect(InventoryRowViewModel row) =>
+        !row.IsUnavailableHistorical && (this.TransferOnly || !row.IsProtected);
+
+    public static IReadOnlyList<(uint Id, string Name)> SearchCategories(
+        IReadOnlyList<(uint Id, string Name)> categories, string text)
+    {
+        var term = text.Trim();
+        return term.Length == 0 ? categories
+            : categories.Where(c => c.Name.Contains(term, StringComparison.OrdinalIgnoreCase)).ToArray();
+    }
+
+    public void SelectCategories(IReadOnlyList<(uint Id, string Name)> categories)
+    {
+        var count = this.selectedCategories.Count;
+        foreach (var category in categories)
+        {
+            this.selectedCategories.Add(category.Id);
+        }
+
+        if (this.selectedCategories.Count != count)
+        {
+            this.InvalidateVisibleCache();
+        }
+    }
+
     public void SetCategorySelected(uint id, bool selected)
     {
         if (selected ? this.selectedCategories.Add(id) : this.selectedCategories.Remove(id))
@@ -188,6 +225,15 @@ internal sealed partial class InventoryPageModel
         }
 
         return this.hiddenSelectionCount;
+    }
+
+    public void UnselectHidden()
+    {
+        var visible = this.GetVisibleRows().Select(r => r.SelectionKey).ToHashSet(StringComparer.Ordinal);
+        if (this.selectedKeys.RemoveWhere(key => !visible.Contains(key)) > 0)
+        {
+            this.selectionRevision++;
+        }
     }
 
     public int UnselectDisposalHighValueWarningItems()

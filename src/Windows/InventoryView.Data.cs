@@ -23,6 +23,8 @@ internal sealed partial class InventoryView
 
     public void OnDeactivated()
     {
+        this.transferDialog = null;
+        this.followingTransfer = false;
         this.visibleIds.Clear();
         this.pendingVisibleIds.Clear();
         this.requestedIds.Clear();
@@ -84,6 +86,11 @@ internal sealed partial class InventoryView
 
     private void OpenConfirmation(DisposalActionKind action)
     {
+        if (this.model.TransferOnly)
+        {
+            return;
+        }
+
         this.RequestSelected();
         this.confirmModal.Open(this.scope, action, this.model.GetSelectionSummary().Rows,
             () => this.model.ClearSelection(), () => this.model.GetSelectionSummary().Rows,

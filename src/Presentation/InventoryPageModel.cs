@@ -120,6 +120,8 @@ internal sealed partial class InventoryPageModel
 
     public long ViewRevision => this.allRowsVersion + this.filterRevision + this.selectionRevision;
 
+    public long TransferRevision => this.allRowsVersion + this.selectionRevision;
+
     public int SelectedCount => this.selectedKeys.Count;
 
     public IReadOnlyList<ContainerSnapshot> ScopeContainers => this.scopeContainers;
@@ -357,6 +359,7 @@ internal sealed partial class InventoryPageModel
         if (this.cachedCharKey != charKey || this.sessionStartedAt != sessionStartedAt)
         {
             this.ClearSelection();
+            this.TransferOnly = false;
             this.sessionStartedAt = sessionStartedAt;
         }
 
@@ -571,7 +574,7 @@ internal sealed partial class InventoryPageModel
         var changed = false;
         foreach (var row in rows)
         {
-            if (!row.IsProtected && !row.IsUnavailableHistorical)
+            if (this.CanSelect(row))
             {
                 changed |= this.selectedKeys.Add(row.SelectionKey);
             }
@@ -609,7 +612,7 @@ internal sealed partial class InventoryPageModel
         var changed = false;
         foreach (var row in rows)
         {
-            if (row.IsProtected || row.IsUnavailableHistorical)
+            if (!this.CanSelect(row))
             {
                 changed |= this.selectedKeys.Remove(row.SelectionKey);
                 continue;
@@ -759,12 +762,12 @@ internal sealed partial class InventoryPageModel
         }
 
         var before = this.selectedKeys.Count;
-        // 允许已搬走的整格消失。新格、换格或数量变化都需重新勾选，不能把新增物品带入操作。
+        // 保留原格中未搬走的部分。新增、换格或数量增加都需重新勾选。
         var previous = this.GetSelectionSummary().Rows.ToDictionary(static row => row.SelectionKey);
         this.selectedKeys.Clear();
         foreach (var row in rows)
         {
-            if (row.IsProtected || row.IsUnavailableHistorical || !previous.TryGetValue(row.SelectionKey, out var old))
+            if (!this.CanSelect(row) || !previous.TryGetValue(row.SelectionKey, out var old))
             {
                 continue;
             }

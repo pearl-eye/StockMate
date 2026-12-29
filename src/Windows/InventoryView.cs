@@ -68,6 +68,7 @@ internal sealed partial class InventoryView
         UiFormat.DrawColoredText(UiFormat.ColorAccent, title);
         if (!InventoryPageModelBinder.EnsureSynced(this.model, this.plugin))
         {
+            this.transferDialog = null;
             ImGui.Separator();
             ImGui.TextWrapped("登录后自动读取背包和陆行鸟鞍囊。使用传唤铃后，在“功能”页点击“一键扫描全部雇员”更新雇员库存。");
             if (inventory.IsLoggedIn && ImGui.Button("重新扫描库存"u8))
@@ -81,12 +82,15 @@ internal sealed partial class InventoryView
 
         this.DrawHeaderSummary();
         this.DrawCoverageHeader(this.model.ScopeContainers, inventory);
+        this.DrawTransferStatus();
         ImGui.Separator();
 
         this.DrawFilterAndSortBar();
         var visibleRows = this.model.GetVisibleRows();
 
         this.DrawSelectionAndActionBar(visibleRows);
+        this.DrawTransferDialog();
+        visibleRows = this.model.GetVisibleRows();
         ImGui.Separator();
 
         if (this.model.AllRows.Count == 0)
@@ -131,12 +135,10 @@ internal sealed partial class InventoryView
         var highCount = this.model.OnlyCraftingMaterials ? stats.MaterialHighCount : stats.AllHighCount;
         var pendingCount = this.model.OnlyCraftingMaterials ? stats.MaterialPendingCount : stats.AllPendingCount;
 
-        ImGui.SameLine(0f, UiTheme.Scaled(14f));
-        UiFormat.DrawColoredText(
-            UiFormat.ColorMuted,
-            $"本次登录已读取 {InventoryUiHelpers.FormatCount(stats.FreshContainers)} / {InventoryUiHelpers.FormatCount(stats.ContainerCount)} 页，{InventoryUiHelpers.FormatCount(stats.StaleContainers)} 页沿用上次记录  |  共 {InventoryUiHelpers.FormatCount(stats.TotalQuantity)} 件，占用 {InventoryUiHelpers.FormatCount(stats.TotalStacks)} 格");
-
-        ImGui.SameLine();
+        var coverage = $"本次登录已读取 {InventoryUiHelpers.FormatCount(stats.FreshContainers)} / {InventoryUiHelpers.FormatCount(stats.ContainerCount)} 页，{InventoryUiHelpers.FormatCount(stats.StaleContainers)} 页沿用上次记录  |  共 {InventoryUiHelpers.FormatCount(stats.TotalQuantity)} 件，占用 {InventoryUiHelpers.FormatCount(stats.TotalStacks)} 格";
+        ContinueActionRow(coverage, 14f);
+        UiFormat.DrawColoredTextWrapped(UiFormat.ColorMuted, coverage);
+        ContinueActionRow("重新扫描");
         if (ImGui.SmallButton("重新扫描"u8))
         {
             inventory.RequestImmediateRefresh();
@@ -284,7 +286,7 @@ internal sealed partial class InventoryView
         var hasSelection = selectedRows.Count > 0;
         var anyAutomationRunning = this.plugin.IsAnyAutomationRunning;
 
-        ImGui.BeginDisabled(!hasSelection);
+        ImGui.BeginDisabled(!hasSelection || this.model.TransferOnly);
         if (hasSelection)
         {
             UiFormat.PushGoldButtonStyle();
@@ -309,14 +311,25 @@ internal sealed partial class InventoryView
         {
             ImGui.SetTooltip(
                 $"将所选物品加入「{this.plugin.ManualOverrides.DefaultGroup.Name}」，保护所有位置的同种物品。\n"
-                + "受保护的物品无法勾选、售卖或丢弃。可在“白名单”页解除保护。");
+                + "受保护的物品可转存，无法售卖或丢弃。");
         }
 
         ImGui.EndDisabled();
 
-        UiFormat.DrawInlineVerticalDivider(UiTheme.Scaled(12f));
+        this.DrawTransferButton(hasSelection, anyAutomationRunning);
+        var disposalWidth = ImGui.CalcTextSize("丢弃所选物品").X + 2 * ImGui.GetStyle().FramePadding.X;
+        if (this.scope == InventoryScope.Retainer)
+        {
+            disposalWidth += ImGui.CalcTextSize("npc商店售卖").X + 2 * ImGui.GetStyle().FramePadding.X + UiTheme.Scaled(8f);
+        }
 
-        var disableDisposalButtons = !hasSelection || anyAutomationRunning || !this.HasSuggestions;
+        var edge = ImGui.GetWindowPos().X + ImGui.GetWindowContentRegionMax().X;
+        if (!InventoryUiHelpers.ShouldWrapFlowItem(ImGui.GetItemRectMax().X, disposalWidth, edge, false, UiTheme.Scaled(26f)))
+        {
+            UiFormat.DrawInlineVerticalDivider(UiTheme.Scaled(12f));
+        }
+
+        var disableDisposalButtons = !hasSelection || anyAutomationRunning || !this.HasSuggestions || this.model.TransferOnly;
         ImGui.BeginDisabled(disableDisposalButtons);
 
         if (this.scope == InventoryScope.Retainer)
@@ -343,7 +356,7 @@ internal sealed partial class InventoryView
                     + "自动切换雇员，跳过受保护或无法售卖的物品。");
             }
 
-            ImGui.SameLine(0f, UiTheme.Scaled(8f));
+            ContinueActionRow("丢弃所选物品");
         }
 
         if (hasSelection)
@@ -376,7 +389,7 @@ internal sealed partial class InventoryView
         var disposal = this.plugin.BatchDisposal;
         if (disposal.IsRunning && disposal.ActiveScope == this.scope)
         {
-            ImGui.SameLine(0f, UiTheme.Scaled(10f));
+            ContinueActionRow("停止当前任务");
             if (ImGui.Button("停止当前任务"u8))
             {
                 disposal.Stop();
@@ -392,8 +405,7 @@ internal sealed partial class InventoryView
         {
             if (Environment.TickCount64 - this.actionToastTick < 4000)
             {
-                ImGui.SameLine(0f, UiTheme.Scaled(12f));
-                UiFormat.DrawColoredText(UiFormat.ColorGold, this.actionToastMessage);
+                UiFormat.DrawColoredTextWrapped(UiFormat.ColorGold, this.actionToastMessage);
             }
             else
             {
@@ -408,7 +420,7 @@ internal sealed partial class InventoryView
             this.RequestSelected();
         }
 
-        ImGui.SameLine();
+        ContinueActionRow("勾选可精简物品");
         ImGui.BeginDisabled(!this.HasSuggestions);
         if (ImGui.SmallButton("勾选可精简物品"u8))
         {
@@ -422,29 +434,47 @@ internal sealed partial class InventoryView
         }
         ImGui.EndDisabled();
 
-        ImGui.SameLine();
+        ContinueActionRow("反向选择");
         if (ImGui.SmallButton("反向选择"u8))
         {
             this.model.InvertVisibleSelection(visibleRows);
             this.RequestSelected();
         }
 
-        ImGui.SameLine();
+        ContinueActionRow("取消全部勾选");
         if (ImGui.SmallButton("取消全部勾选"u8))
         {
             this.model.ClearSelection();
+        }
+
+        ContinueActionRow("仅转存（可选受保护物品）", extraWidth: ImGui.GetFrameHeight());
+        var transferOnly = this.model.TransferOnly;
+        if (ImGui.Checkbox("仅转存（可选受保护物品）##transferOnly"u8, ref transferOnly))
+        {
+            this.model.SetTransferOnly(transferOnly);
         }
 
         var latestSelection = this.model.GetSelectionSummary();
         var summary = $"已勾选 {InventoryUiHelpers.FormatCount(latestSelection.Rows.Count)} 项，共 {InventoryUiHelpers.FormatCount(latestSelection.TotalQuantity)} 件";
         if (this.scope == InventoryScope.Retainer && latestSelection.Rows.Count > 0)
         {
-            summary += $"，涉及 {latestSelection.RetainerCount} 名雇员，NPC 商店预计获得 {UiFormat.FormatGil(latestSelection.EstimatedNpcGil)}";
+            summary += $"，涉及 {latestSelection.RetainerCount} 名雇员";
+            if (!this.model.TransferOnly)
+            {
+                summary += $"，npc商店售卖预计获得 {UiFormat.FormatGil(latestSelection.EstimatedNpcGil)}";
+            }
         }
 
         var hidden = this.model.GetHiddenSelectionCount();
         if (hidden > 0)
         {
+            ContinueActionRow("取消隐藏项勾选");
+            if (ImGui.SmallButton("取消隐藏项勾选"u8))
+            {
+                this.model.UnselectHidden();
+                return;
+            }
+
             summary += $"。其中 {hidden} 项已隐藏，仍会参与批量操作。";
         }
 
