@@ -501,11 +501,32 @@ internal static unsafe partial class RetainerAddonHelper
     public static bool TryExecuteNativeRetainerSort(IGameGui gameGui, IDataManager dataManager, out string executedSummary)
     {
         executedSummary = string.Empty;
-        if (!TryGetReadyRetainerInventoryAddon(gameGui, out _))
+        return TryGetReadyRetainerInventoryAddon(gameGui, out _)
+            && TryExecuteNativeStorageSort(dataManager, 261, "retainer", out executedSummary);
+    }
+
+    internal static bool TryExecuteNativeSaddleBagSort(
+        IGameGui gameGui, IDataManager dataManager, bool premium, out string executedSummary)
+    {
+        executedSummary = string.Empty;
+        if (!GetInventoryWindow(gameGui, true).CanHide || HasPendingInventoryOperations()
+            || LocalInventoryRuntime.IsSaddleBagUnlocked() != true
+            || (premium && !InventoryScanService.IsPremiumSaddleBagAvailable())
+            || !AreSaddleBagContainersLoaded(premium)
+            || !TryGetSaddleBagSorterProgress(premium, out var index, out _) || index != -1)
         {
             return false;
         }
 
+        // 国服 TextCommand[210] 的 /itemsort 对象，分别为“陆行鸟鞍囊”和“陆行鸟鞍囊2”。
+        return TryExecuteNativeStorageSort(dataManager, premium ? 469u : 467u,
+            premium ? "rightsaddlebag" : "saddlebag", out executedSummary);
+    }
+
+    private static bool TryExecuteNativeStorageSort(
+        IDataManager dataManager, uint storageRowId, string fallback, out string executedSummary)
+    {
+        executedSummary = string.Empty;
         var uiModule = UIModule.Instance();
         var shell = RaptureShellModule.Instance();
         if (uiModule is null || shell is null || shell->IsTextCommandUnavailable)
@@ -514,10 +535,10 @@ internal static unsafe partial class RetainerAddonHelper
         }
 
         var parameters = dataManager.GetExcelSheet<TextCommandParam>();
-        var retainer = ResolveToken(261, "retainer");
+        var storage = ResolveToken(storageRowId, fallback);
         var category = ResolveToken(263, "category");
-        var lv = ResolveToken(265, "lv");
-        var ilv = ResolveToken(267, "ilv");
+        var lv = ResolveToken(265, "level");
+        var ilv = ResolveToken(267, "itemlevel");
         var stack = ResolveToken(269, "stack");
         var id = ResolveToken(271, "id");
         var hq = ResolveToken(277, "hq");
@@ -527,14 +548,14 @@ internal static unsafe partial class RetainerAddonHelper
         // 原生整理条件按优先级从低到高追加；不按页分隔，让物品从第一页开始紧凑排列。
         string[] commands =
         [
-            $"/itemsort clear {retainer}",
-            $"/itemsort condition {retainer} {stack} {des}",
-            $"/itemsort condition {retainer} {hq} {des}",
-            $"/itemsort condition {retainer} {id} {asc}",
-            $"/itemsort condition {retainer} {ilv} {des}",
-            $"/itemsort condition {retainer} {lv} {des}",
-            $"/itemsort condition {retainer} {category} {asc}",
-            $"/itemsort execute {retainer}",
+            $"/itemsort clear {storage}",
+            $"/itemsort condition {storage} {stack} {des}",
+            $"/itemsort condition {storage} {hq} {des}",
+            $"/itemsort condition {storage} {id} {asc}",
+            $"/itemsort condition {storage} {ilv} {des}",
+            $"/itemsort condition {storage} {lv} {des}",
+            $"/itemsort condition {storage} {category} {asc}",
+            $"/itemsort execute {storage}",
         ];
         foreach (var line in commands)
         {
@@ -569,6 +590,15 @@ internal static unsafe partial class RetainerAddonHelper
 
     public static bool IsActiveRetainerSorting()
         => TryGetActiveRetainerSorterProgress(out var sortFunctionIndex, out _) && sortFunctionIndex != -1;
+
+    internal static bool TryGetSaddleBagSorterProgress(bool premium, out int sortFunctionIndex, out int percentComplete)
+    {
+        var module = ItemOrderModule.Instance();
+        var sorter = module is null ? null : premium ? module->PremiumSaddleBagSorter : module->SaddleBagSorter;
+        sortFunctionIndex = sorter is null ? -1 : sorter->SortFunctionIndex;
+        percentComplete = sorter is null ? -1 : sorter->PercentComplete;
+        return sorter is not null;
+    }
 
     public static bool TryGetActiveRetainerSorterProgress(out int sortFunctionIndex, out int percentComplete)
     {
