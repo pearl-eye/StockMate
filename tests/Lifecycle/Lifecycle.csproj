@@ -1,0 +1,58 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" PrivateAssets="all" />
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" PrivateAssets="all" />
+    <PackageReference Include="xunit" Version="2.9.3" PrivateAssets="all" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" PrivateAssets="all" />
+    <Compile Include="../ConfigRecovery/DalamudShims.cs" Link="DalamudShims.cs" />
+    <Compile Include="../../src/Configuration.cs" />
+    <Compile Include="../../src/Ui/PluginLifecycleCoordinator.cs" />
+    <Compile Include="../../src/Ui/IStockMateUiHost.cs" />
+    <Compile Include="../../src/Ui/INativeUiBackend.cs" />
+    <Compile Include="../../src/Ui/StockMateUiHost.cs" />
+    <Compile Include="../../src/NativeUi/NativeUiLifecycleCore.cs" />
+    <Compile Include="../../src/Presentation/BellQuickBarLayout.cs" />
+    <Compile Include="../../src/Presentation/UiFontSettings.cs" />
+    <Compile Include="../../src/Presentation/NativeSignatureHealth.cs" />
+    <Compile Include="../../src/Presentation/NativeStyleCatalog.cs" />
+    <Compile Include="../../src/Presentation/NavPage.cs" />
+    <Compile Include="../../src/Presentation/InventoryPageModel.cs" />
+    <Compile Include="../../src/Presentation/InventoryPageModel.FilterSort.cs" />
+    <Compile Include="../../src/Windows/InventoryRowViewModel.cs" />
+    <Compile Include="../../src/Automation/RecipeNoteLayout.cs" />
+    <Compile Include="../../src/Market/MarketConfiguration.cs" />
+    <Compile Include="../../src/Market/MarketPriceSnapshot.cs" />
+    <Compile Include="../../src/Market/MarketValueEvaluator.cs" />
+    <Compile Include="../../src/Inventory/CharacterInventorySnapshot.cs" />
+    <Compile Include="../../src/Inventory/ContainerSnapshot.cs" />
+    <Compile Include="../../src/Inventory/InventoryKeys.cs" />
+    <Compile Include="../../src/Inventory/InventoryScope.cs" />
+    <Compile Include="../../src/Inventory/InventoryValidity.cs" />
+    <Compile Include="../../src/Inventory/ItemMetadata.cs" />
+    <Compile Include="../../src/Inventory/ItemStackSnapshot.cs" />
+    <Compile Include="../../src/Inventory/StackFragmentationAnalyzer.cs" />
+    <Compile Include="../../src/Knowledge/AcquisitionEvidence.cs" />
+    <Compile Include="../../src/Knowledge/ItemKnowledgeEvaluation.cs" />
+    <Compile Include="../../src/Knowledge/ItemKnowledgeProfile.cs" />
+    <Compile Include="../../src/Knowledge/MaterialUsageInfo.cs" />
+    <Compile Include="../../src/Rules/AcquisitionSourceType.cs" />
+    <Compile Include="../../src/Rules/ItemCategoryTaxonomy.cs" />
+    <Compile Include="../../src/Rules/ManualItemOverride.cs" />
+    <Compile Include="../../src/Rules/RetainerOrganizationRule.cs" />
+    <Compile Include="../../src/Rules/RetainerOrganizationStore.cs" />
+    <Compile Include="../../src/Rules/RulePolicy.cs" />
+    <Compile Include="../../src/Rules/RuleTier.cs" />
+    <Compile Include="../../src/Rules/RuleVerdict.cs" />
+    <Compile Include="../../src/Rules/SourceRule.cs" />
+    <Compile Include="../../src/Rules/VerdictResult.cs" />
+    <Compile Include="../../src/Rules/WhitelistGroup.cs" />
+    <Compile Include="../../src/SpecialWeapons/SpecialWeaponModels.cs" />
+  </ItemGroup>
+</Project>
