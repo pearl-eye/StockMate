@@ -1,8 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.Linq;
 using System.Text;
+using System.Threading;
 
 namespace StockMate.Knowledge;
 
@@ -77,6 +77,8 @@ public sealed class MaterialUsageSummary
 {
     public static readonly MaterialUsageSummary Empty = new();
 
+    private string? compactLabel;
+
     public int DirectRecipeCount { get; init; }
 
     public int DirectMinLevel { get; init; }
@@ -134,7 +136,9 @@ public sealed class MaterialUsageSummary
         _ => "未知版本",
     };
 
-    public string FormatCompactLabel()
+    public string FormatCompactLabel() => this.compactLabel ??= this.BuildCompactLabel();
+
+    private string BuildCompactLabel()
     {
         if (!this.HasUsage)
         {
@@ -253,12 +257,16 @@ public static class MaterialUsageIndexBuilder
 {
     private const int MaxTransitiveDepth = 8;
 
-    public static Dictionary<uint, MaterialUsageSummary> Build(IEnumerable<RawRecipeUsageRecord> records)
+    public static Dictionary<uint, MaterialUsageSummary> Build(
+        IEnumerable<RawRecipeUsageRecord> records,
+        CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var groupedByIngredient = new Dictionary<uint, Dictionary<uint, MutableResultUsage>>();
 
         foreach (var rec in records)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (rec.IngredientItemId == 0 || rec.ResultItemId == 0 || rec.AmountRequired <= 0)
             {
                 continue;
@@ -279,97 +287,27 @@ public static class MaterialUsageIndexBuilder
             acc.Merge(rec);
         }
 
-        // 先为每个原料整理去重且排序后的直接用途列表与直达最高等级。
-        var directEntriesByIngredient = new Dictionary<uint, List<RecipeUsageEntry>>(groupedByIngredient.Count);
-        var directMaxLevelByIngredient = new Dictionary<uint, int>(groupedByIngredient.Count);
-
+        var directEntries = new Dictionary<uint, RecipeUsageEntry[]>(groupedByIngredient.Count);
         foreach (var (ingredientId, byResult) in groupedByIngredient)
         {
-            var entries = byResult.Values
-                .Select(static acc => acc.ToEntry())
-                .OrderByDescending(static e => !e.IsQuestExclusive)
-                .ThenByDescending(static e => e.RecipeLevel)
-                .ThenByDescending(static e => e.Stars)
-                .ThenByDescending(static e => e.IsExpert)
-                .ThenByDescending(static e => e.RequiresMasterBook)
-                .ThenBy(static e => e.ResultItemName, StringComparer.CurrentCulture)
-                .ThenBy(static e => e.ResultItemId)
-                .ToList();
-
-            directEntriesByIngredient[ingredientId] = entries;
-
-            var hasNonQuest = entries.Any(static e => !e.IsQuestExclusive);
-            var maxLv = 0;
-            foreach (var entry in entries)
+            cancellationToken.ThrowIfCancellationRequested();
+            var entries = new RecipeUsageEntry[byResult.Count];
+            var index = 0;
+            foreach (var usage in byResult.Values)
             {
-                if (hasNonQuest && entry.IsQuestExclusive)
-                {
-                    continue;
-                }
-
-                if (entry.RecipeLevel > maxLv)
-                {
-                    maxLv = entry.RecipeLevel;
-                }
+                entries[index++] = usage.ToEntry();
             }
 
-            directMaxLevelByIngredient[ingredientId] = maxLv;
+            Array.Sort(entries, CompareUsages);
+            directEntries.Add(ingredientId, entries);
         }
 
-        // 计算经由非任务半成品可延伸达到的最高等级（带环路和深度保护）。
-        var transitiveCache = new Dictionary<uint, int>(directEntriesByIngredient.Count);
-        int ComputeTransitiveMax(uint itemId, HashSet<uint> visiting, int depth)
+        var transitive = ComputeTransitiveLevels(directEntries, cancellationToken);
+        var result = new Dictionary<uint, MaterialUsageSummary>(directEntries.Count);
+        foreach (var (ingredientId, entries) in directEntries)
         {
-            if (transitiveCache.TryGetValue(itemId, out var cached))
-            {
-                return cached;
-            }
-
-            if (!directEntriesByIngredient.TryGetValue(itemId, out var entries) || entries.Count == 0)
-            {
-                return 0;
-            }
-
-            var best = directMaxLevelByIngredient.TryGetValue(itemId, out var directLv) ? directLv : 0;
-            if (depth >= MaxTransitiveDepth || !visiting.Add(itemId))
-            {
-                return best;
-            }
-
-            try
-            {
-                foreach (var entry in entries)
-                {
-                    if (entry.IsQuestExclusive)
-                    {
-                        continue;
-                    }
-
-                    var downstream = ComputeTransitiveMax(entry.ResultItemId, visiting, depth + 1);
-                    if (downstream > best)
-                    {
-                        best = downstream;
-                    }
-                }
-            }
-            finally
-            {
-                visiting.Remove(itemId);
-            }
-
-            if (visiting.Count == 0)
-            {
-                transitiveCache[itemId] = best;
-            }
-
-            return best;
-        }
-
-        var result = new Dictionary<uint, MaterialUsageSummary>(directEntriesByIngredient.Count);
-        var visitingSet = new HashSet<uint>();
-        foreach (var (ingredientId, entries) in directEntriesByIngredient)
-        {
-            var hasNonQuest = entries.Any(static e => !e.IsQuestExclusive);
+            cancellationToken.ThrowIfCancellationRequested();
+            var hasNonQuest = !entries[0].IsQuestExclusive;
             var minLv = int.MaxValue;
             var maxLv = 0;
             var maxStarsAtMaxLv = 0;
@@ -409,18 +347,16 @@ public static class MaterialUsageIndexBuilder
                 }
             }
 
-            var transitiveMax = ComputeTransitiveMax(ingredientId, visitingSet, 0);
-
             result[ingredientId] = new MaterialUsageSummary
             {
-                DirectRecipeCount = entries.Count,
+                DirectRecipeCount = entries.Length,
                 DirectMinLevel = minLv == int.MaxValue ? 0 : minLv,
                 DirectMaxLevel = maxLv,
                 DirectMaxStars = maxStarsAtMaxLv,
-                TransitiveMaxLevel = Math.Max(maxLv, transitiveMax),
+                TransitiveMaxLevel = transitive[ingredientId],
                 MasterBookUsageCount = masterCount,
                 ExpertUsageCount = expertCount,
-                IsQuestOnlyUsage = !hasNonQuest && entries.Count > 0,
+                IsQuestOnlyUsage = !hasNonQuest,
                 Usages = entries,
             };
         }
@@ -428,11 +364,71 @@ public static class MaterialUsageIndexBuilder
         return result;
     }
 
+    private static int CompareUsages(RecipeUsageEntry left, RecipeUsageEntry right)
+    {
+        var order = left.IsQuestExclusive.CompareTo(right.IsQuestExclusive);
+        if (order == 0) order = right.RecipeLevel.CompareTo(left.RecipeLevel);
+        if (order == 0) order = right.Stars.CompareTo(left.Stars);
+        if (order == 0) order = right.IsExpert.CompareTo(left.IsExpert);
+        if (order == 0) order = right.RequiresMasterBook.CompareTo(left.RequiresMasterBook);
+        if (order == 0) order = StringComparer.CurrentCulture.Compare(left.ResultItemName, right.ResultItemName);
+        return order != 0 ? order : left.ResultItemId.CompareTo(right.ResultItemId);
+    }
+
+    private static Dictionary<uint, int> ComputeTransitiveLevels(
+        Dictionary<uint, RecipeUsageEntry[]> direct,
+        CancellationToken cancellationToken)
+    {
+        var levels = new Dictionary<uint, int>(direct.Count);
+        var links = new List<(uint Ingredient, uint Result)>();
+        foreach (var (id, entries) in direct)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            // 非任务用途优先，同组按等级降序排序，首条就是直接用途的最高等级。
+            levels.Add(id, entries[0].RecipeLevel);
+            foreach (var entry in entries)
+            {
+                if (!entry.IsQuestExclusive && direct.ContainsKey(entry.ResultItemId))
+                {
+                    links.Add((id, entry.ResultItemId));
+                }
+            }
+        }
+
+        // 每轮只读取上一层的结果。环路不会增加最高等级，共享半成品也严格遵守同一深度上限。
+        var next = new Dictionary<uint, int>(direct.Count);
+        for (var depth = 0; depth < MaxTransitiveDepth; depth++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            next.Clear();
+            foreach (var (ingredient, product) in links)
+            {
+                var level = levels[product];
+                if (level > levels[ingredient] && (!next.TryGetValue(ingredient, out var best) || level > best))
+                {
+                    next[ingredient] = level;
+                }
+            }
+
+            if (next.Count == 0)
+            {
+                break;
+            }
+
+            foreach (var (id, level) in next)
+            {
+                levels[id] = level;
+            }
+        }
+
+        return levels;
+    }
+
     private sealed class MutableResultUsage
     {
         private readonly uint resultItemId;
-        private readonly List<string> craftJobs = [];
-        private readonly HashSet<string> seenJobs = new(StringComparer.Ordinal);
+        private string? firstJob;
+        private List<string>? moreJobs;
         private string resultItemName;
         private uint resultIconId;
         private int recipeLevel;
@@ -480,9 +476,18 @@ public static class MaterialUsageIndexBuilder
             this.isExpert |= rec.IsExpert;
             this.allQuestExclusive &= rec.IsQuestExclusive;
 
-            if (!string.IsNullOrWhiteSpace(rec.CraftJobName) && this.seenJobs.Add(rec.CraftJobName))
+            if (string.IsNullOrWhiteSpace(rec.CraftJobName) || this.firstJob == rec.CraftJobName)
             {
-                this.craftJobs.Add(rec.CraftJobName);
+                return;
+            }
+
+            if (this.firstJob is null)
+            {
+                this.firstJob = rec.CraftJobName;
+            }
+            else if (this.moreJobs is null || !this.moreJobs.Contains(rec.CraftJobName))
+            {
+                (this.moreJobs ??= []).Add(rec.CraftJobName);
             }
         }
 
@@ -491,9 +496,12 @@ public static class MaterialUsageIndexBuilder
             var displayName = string.IsNullOrEmpty(this.resultItemName)
                 ? $"未知物品（编号 {this.resultItemId}）"
                 : this.resultItemName;
-            var jobSummary = this.craftJobs.Count <= 2
-                ? string.Join("、", this.craftJobs)
-                : $"{this.craftJobs[0]}、{this.craftJobs[1]}等 {this.craftJobs.Count} 个职业";
+            var jobSummary = this.moreJobs switch
+            {
+                null => this.firstJob ?? string.Empty,
+                { Count: 1 } => $"{this.firstJob}、{this.moreJobs[0]}",
+                _ => $"{this.firstJob}、{this.moreJobs[0]}等 {this.moreJobs.Count + 1} 个职业",
+            };
 
             return new RecipeUsageEntry(
                 this.resultItemId,

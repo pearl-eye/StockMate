@@ -42,6 +42,7 @@ public sealed class RulePolicy
     ];
 
     private readonly List<SourceRule> rules;
+    private volatile EvaluationSnapshot snapshot;
 
     public RulePolicy(
         IEnumerable<SourceRule>? rules = null,
@@ -52,6 +53,7 @@ public sealed class RulePolicy
         double expensiveNpcGilWeight = DefaultExpensiveNpcGilWeight)
     {
         this.rules = NormalizeRules(rules, savedPolicyVersion);
+        this.snapshot = new EvaluationSnapshot(this);
         if (savedPolicyVersion >= CurrentVersion)
         {
             var low = double.IsFinite(lowDifficultyMaxScore) && lowDifficultyMaxScore > 0
@@ -83,7 +85,7 @@ public sealed class RulePolicy
         {
             this.LowDifficultyMaxScore = lowDifficultyMaxScore;
             this.PriorityKeepMinScore = priorityKeepMinScore;
-            this.Revision++;
+            this.PublishChange();
         }
 
         return true;
@@ -100,7 +102,7 @@ public sealed class RulePolicy
         {
             this.NpcGilPurchaseMaxUnitPrice = maxUnitPrice;
             this.ExpensiveNpcGilWeight = expensiveWeight;
-            this.Revision++;
+            this.PublishChange();
         }
 
         return true;
@@ -126,16 +128,21 @@ public sealed class RulePolicy
     /// </summary>
     public int Revision { get; private set; } = 1;
 
+    internal EvaluationSnapshot Snapshot => this.snapshot;
+
+    private void PublishChange()
+    {
+        this.snapshot = new EvaluationSnapshot(this);
+        this.Revision++;
+    }
+
     public IReadOnlyList<SourceRule> Rules => this.rules;
 
-    public IReadOnlyList<SourceRule> LowShortcutRules =>
-        this.rules.Where(static rule => rule.Tier == RuleTier.LowShortcut).ToArray();
+    public IReadOnlyList<SourceRule> LowShortcutRules => this.snapshot.Low;
 
-    public IReadOnlyList<SourceRule> HighWeightedRules =>
-        this.rules.Where(static rule => rule.Tier == RuleTier.HighWeighted).ToArray();
+    public IReadOnlyList<SourceRule> HighWeightedRules => this.snapshot.High;
 
-    public IReadOnlyList<SourceRule> UnconfiguredRules =>
-        this.rules.Where(static rule => rule.Tier == RuleTier.Unconfigured).ToArray();
+    public IReadOnlyList<SourceRule> UnconfiguredRules => this.snapshot.Unconfigured;
 
     public static List<SourceRule> CreateDefaultRules() =>
     [
@@ -275,7 +282,7 @@ public sealed class RulePolicy
         this.PriorityKeepMinScore = DefaultPriorityKeepMinScore;
         this.NpcGilPurchaseMaxUnitPrice = DefaultNpcGilPurchaseMaxUnitPrice;
         this.ExpensiveNpcGilWeight = DefaultExpensiveNpcGilWeight;
-        this.Revision++;
+        this.PublishChange();
     }
 
     /// <summary>
@@ -316,7 +323,7 @@ public sealed class RulePolicy
         if (rule.Weight != weight)
         {
             rule.Weight = weight;
-            this.Revision++;
+            this.PublishChange();
         }
 
         return true;
@@ -354,75 +361,141 @@ public sealed class RulePolicy
         this.rules.AddRange(low);
         this.rules.AddRange(high);
         this.rules.AddRange(unconfigured);
-        this.Revision++;
+        this.PublishChange();
         return true;
     }
 
-    public RuleVerdict ClassifyScore(double? score)
-    {
-        if (score is not double value || !double.IsFinite(value) || value <= 0)
-        {
-            return RuleVerdict.PendingReview;
-        }
-
-        return value <= this.LowDifficultyMaxScore ? RuleVerdict.LowDifficulty
-            : value < this.PriorityKeepMinScore ? RuleVerdict.HighDifficulty : RuleVerdict.PriorityKeep;
-    }
+    public RuleVerdict ClassifyScore(double? score) => this.snapshot.ClassifyScore(score);
 
     public VerdictResult Evaluate(IEnumerable<AcquisitionSourceType>? presentSources) =>
-        this.Evaluate(presentSources, lowestNpcBuyPrice: null, npcPriceChecked: false);
+        this.snapshot.Evaluate(presentSources, lowestNpcBuyPrice: null, npcPriceChecked: false);
 
     public VerdictResult Evaluate(IEnumerable<AcquisitionSourceType>? presentSources, uint? lowestNpcBuyPrice) =>
-        this.Evaluate(presentSources, lowestNpcBuyPrice, npcPriceChecked: true);
+        this.snapshot.Evaluate(presentSources, lowestNpcBuyPrice, npcPriceChecked: true);
 
-    private VerdictResult Evaluate(IEnumerable<AcquisitionSourceType>? presentSources, uint? lowestNpcBuyPrice, bool npcPriceChecked)
+    /// <summary>
+    /// 每次递归只读同一份权重和阈值。十类来源的组合有限，商店价格只需区分未计入、平价和高价。
+    /// 设置变化时整体替换，旧判定随旧快照一起释放。
+    /// </summary>
+    internal sealed class EvaluationSnapshot
     {
-        var present = presentSources?.ToHashSet();
-        if (present is null || present.Count == 0)
+        private static readonly VerdictResult Pending = new(RuleVerdict.PendingReview, null, [], [], []);
+        private readonly (AcquisitionSourceType Type, double Weight)[] enabled;
+        private readonly double lowMax;
+        private readonly double priorityMin;
+        private readonly double expensiveWeight;
+        private readonly Dictionary<(uint Sources, bool Expensive), VerdictResult> verdicts = [];
+
+        internal EvaluationSnapshot(RulePolicy policy)
         {
-            return Pending();
+            this.lowMax = policy.LowDifficultyMaxScore;
+            this.priorityMin = policy.PriorityKeepMinScore;
+            this.NpcGilPurchaseMaxUnitPrice = policy.NpcGilPurchaseMaxUnitPrice;
+            this.expensiveWeight = policy.ExpensiveNpcGilWeight;
+            this.enabled = policy.rules.Where(static r => r.Tier != RuleTier.Unconfigured)
+                .Select(static r => (r.Type, r.Weight)).ToArray();
+            this.Low = policy.rules.Where(static r => r.Tier == RuleTier.LowShortcut).ToArray();
+            this.High = policy.rules.Where(static r => r.Tier == RuleTier.HighWeighted).ToArray();
+            this.Unconfigured = policy.rules.Where(static r => r.Tier == RuleTier.Unconfigured).ToArray();
         }
 
-        var low = new List<AcquisitionSourceType>();
-        var high = new List<AcquisitionSourceType>();
-        var easiest = new List<AcquisitionSourceType>();
-        var minimum = double.PositiveInfinity;
-        var expensive = lowestNpcBuyPrice > this.NpcGilPurchaseMaxUnitPrice;
-        foreach (var rule in this.rules)
+        internal uint NpcGilPurchaseMaxUnitPrice { get; }
+        internal IReadOnlyList<SourceRule> Low { get; }
+        internal IReadOnlyList<SourceRule> High { get; }
+        internal IReadOnlyList<SourceRule> Unconfigured { get; }
+
+        internal RuleVerdict ClassifyScore(double? score)
         {
-            if (rule.Tier == RuleTier.Unconfigured || !present.Contains(rule.Type))
+            if (score is not double value || !double.IsFinite(value) || value <= 0)
             {
-                continue;
+                return RuleVerdict.PendingReview;
             }
 
-            var npc = rule.Type == AcquisitionSourceType.NpcGilPurchase;
-            if (npc && npcPriceChecked && lowestNpcBuyPrice is null or 0)
+            return value <= this.lowMax ? RuleVerdict.LowDifficulty
+                : value < this.priorityMin ? RuleVerdict.HighDifficulty : RuleVerdict.PriorityKeep;
+        }
+
+        internal VerdictResult Evaluate(IEnumerable<AcquisitionSourceType>? sources, uint? lowestNpcBuyPrice, bool npcPriceChecked)
+        {
+            uint mask = 0;
+            if (sources is IReadOnlyList<AcquisitionSourceType> list)
             {
-                continue;
+                for (var i = 0; i < list.Count; i++)
+                {
+                    mask |= SourceBit(list[i]);
+                }
+            }
+            else if (sources is not null)
+            {
+                foreach (var source in sources)
+                {
+                    mask |= SourceBit(source);
+                }
             }
 
-            var score = npc && expensive ? this.ExpensiveNpcGilWeight : rule.Weight;
-            if (!IsValidWeight(score) || score <= 0)
+            var npcBit = SourceBit(AcquisitionSourceType.NpcGilPurchase);
+            if (npcPriceChecked && lowestNpcBuyPrice is null or 0)
             {
-                continue;
+                mask &= ~npcBit;
             }
 
-            (score <= this.LowDifficultyMaxScore ? low : high).Add(rule.Type);
-            if (score < minimum)
+            if (mask == 0)
             {
-                minimum = score;
-                easiest.Clear();
+                return Pending;
             }
 
-            if (score == minimum)
+            var expensive = (mask & npcBit) != 0 && lowestNpcBuyPrice > this.NpcGilPurchaseMaxUnitPrice;
+            lock (this.verdicts)
             {
-                easiest.Add(rule.Type);
+                if (!this.verdicts.TryGetValue((mask, expensive), out var result))
+                {
+                    result = this.ComputeVerdict(mask, expensive);
+                    this.verdicts.Add((mask, expensive), result);
+                }
+
+                return result;
             }
         }
 
-        return easiest.Count == 0 ? Pending() : new VerdictResult(
-            this.ClassifyScore(minimum), minimum, low, high, easiest,
-            expensive && easiest.Contains(AcquisitionSourceType.NpcGilPurchase));
+        private static uint SourceBit(AcquisitionSourceType type) =>
+            (uint)type < DefaultOrder.Length ? 1u << (int)type : 0u;
+
+        private VerdictResult ComputeVerdict(uint mask, bool expensive)
+        {
+            var low = new List<AcquisitionSourceType>();
+            var high = new List<AcquisitionSourceType>();
+            var easiest = new List<AcquisitionSourceType>();
+            var minimum = double.PositiveInfinity;
+            foreach (var (type, weight) in this.enabled)
+            {
+                if ((mask & SourceBit(type)) == 0)
+                {
+                    continue;
+                }
+
+                var score = type == AcquisitionSourceType.NpcGilPurchase && expensive ? this.expensiveWeight : weight;
+                if (!IsValidWeight(score) || score <= 0)
+                {
+                    continue;
+                }
+
+                (score <= this.lowMax ? low : high).Add(type);
+                if (score < minimum)
+                {
+                    minimum = score;
+                    easiest.Clear();
+                }
+
+                if (score == minimum)
+                {
+                    easiest.Add(type);
+                }
+            }
+
+            return easiest.Count == 0 ? Pending : new VerdictResult(
+                this.ClassifyScore(minimum), minimum, low.AsReadOnly(), high.AsReadOnly(), easiest.AsReadOnly(),
+                expensive && easiest.Contains(AcquisitionSourceType.NpcGilPurchase));
+        }
     }
 
     public string Describe()
@@ -455,8 +528,6 @@ public sealed class RulePolicy
         RuleTier.Unconfigured => unconfigured,
         _ => high,
     };
-
-    private static VerdictResult Pending() => new(RuleVerdict.PendingReview, null, [], [], []);
 
     private SourceRule? FindRule(AcquisitionSourceType type) =>
         this.rules.FirstOrDefault(rule => rule.Type == type);
