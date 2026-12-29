@@ -488,7 +488,7 @@ internal sealed partial class WhitelistView
         int scopeTotalCount,
         IReadOnlyList<WhitelistRow> visibleRows)
     {
-        if (ImGui.SmallButton("全选当前列表##wlSelAll"u8))
+        if (ImGui.Button("全选当前列表##wlSelAll"u8))
         {
             var changed = false;
             foreach (var row in visibleRows)
@@ -499,8 +499,8 @@ internal sealed partial class WhitelistView
             if (changed) this.selectionRevision++;
         }
 
-        ImGui.SameLine(0f, UiTheme.Scaled(4f));
-        if (ImGui.SmallButton("取消勾选##wlSelClr"u8))
+        ImGui.SameLine(0f, UiTheme.Scaled(6f));
+        if (ImGui.Button("取消勾选##wlSelClr"u8))
         {
             if (this.selectedItemIds.Count > 0)
             {
@@ -510,6 +510,7 @@ internal sealed partial class WhitelistView
         }
 
         ImGui.SameLine(0f, UiTheme.Scaled(10f));
+        ImGui.AlignTextToFramePadding();
         var countSummary = visibleRows.Count == scopeTotalCount
             ? $"已选 {this.selectedItemIds.Count} 项"
             : $"已选 {this.selectedItemIds.Count} 项 · 显示 {visibleRows.Count}/{scopeTotalCount}";
@@ -522,7 +523,7 @@ internal sealed partial class WhitelistView
         if (this.IsViewingCustomGroup)
         {
             UiFormat.PushAmberButtonStyle();
-            if (ImGui.SmallButton("移出本组##wlRmFromGrp"u8))
+            if (ImGui.Button("移出本组##wlRmFromGrp"u8))
             {
                 var removed = store.RemoveRangeFromGroup(this.selectedItemIds.ToList(), this.activeGroupFilterId);
                 if (removed > 0) this.plugin.SaveConfiguration();
@@ -540,7 +541,7 @@ internal sealed partial class WhitelistView
             ImGui.SameLine(0f, UiTheme.Scaled(6f));
         }
 
-        if (ImGui.SmallButton("加入分组…##wlCopyToGrp"u8))
+        if (ImGui.Button("加入分组…##wlCopyToGrp"u8))
         {
             ImGui.OpenPopup("##wlBatchAssignGrpPop"u8);
         }
@@ -563,7 +564,7 @@ internal sealed partial class WhitelistView
         {
             ImGui.SameLine(0f, UiTheme.Scaled(6f));
             UiFormat.PushAmberButtonStyle();
-            if (ImGui.SmallButton("删除所选记录##wlClearAllSel"u8))
+            if (ImGui.Button("删除所选记录##wlClearAllSel"u8))
             {
                 var removed = store.ClearRange(this.selectedItemIds.ToList());
                 if (removed > 0) this.plugin.SaveConfiguration();
@@ -582,7 +583,7 @@ internal sealed partial class WhitelistView
         ImGui.EndDisabled();
 
         ImGui.SameLine(0f, UiTheme.Scaled(6f));
-        if (ImGui.SmallButton("更多 ▼##wlMoreOps"u8))
+        if (ImGui.Button("更多 ▼##wlMoreOps"u8))
         {
             ImGui.OpenPopup("##wlMoreOpsPop"u8);
         }
@@ -643,6 +644,7 @@ internal sealed partial class WhitelistView
             if (Environment.TickCount64 - this.toastTick < 4000)
             {
                 ImGui.SameLine(0f, UiTheme.Scaled(12f));
+                ImGui.AlignTextToFramePadding();
                 UiFormat.DrawColoredText(UiFormat.ColorGold, this.toastMessage);
             }
             else

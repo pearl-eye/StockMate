@@ -16,11 +16,11 @@ internal sealed partial class WhitelistView
     {
         var showGroupCol = !this.IsViewingCustomGroup;
         var colCount = showGroupCol ? 6 : 5;
-        var tableId = showGroupCol ? "StockMateWhitelistTableAllV7"u8 : "StockMateWhitelistTableGrpV7"u8;
+        var tableId = showGroupCol ? "StockMateWhitelistTableAllV8"u8 : "StockMateWhitelistTableGrpV8"u8;
         var avail = ImGui.GetContentRegionAvail();
         var tableHeight = MathF.Max(UiTheme.Scaled(180f), avail.Y);
-        var minInnerWidth = UiTheme.Scaled(showGroupCol ? 740f : 580f);
-        var innerWidth = MathF.Max(avail.X, minInnerWidth);
+        var minInnerWidth = UiTheme.Scaled(showGroupCol ? 720f : 560f);
+        var innerWidth = avail.X < minInnerWidth ? minInnerWidth : 0f;
         if (!ImGui.BeginTable(
                 tableId,
                 colCount,
@@ -44,13 +44,13 @@ internal sealed partial class WhitelistView
             + (btnPadX * 3f) + UiTheme.Scaled(12f);
         ImGui.TableSetupScrollFreeze(0, 1);
         ImGui.TableSetupColumn("勾选"u8, ImGuiTableColumnFlags.WidthFixed | ImGuiTableColumnFlags.NoResize, checkColWidth);
-        ImGui.TableSetupColumn("物品"u8, ImGuiTableColumnFlags.WidthStretch, showGroupCol ? 1.20f : 1.30f);
+        ImGui.TableSetupColumn("物品"u8, ImGuiTableColumnFlags.WidthStretch, showGroupCol ? 1.15f : 1.30f);
         ImGui.TableSetupColumn("操作"u8, ImGuiTableColumnFlags.WidthFixed | ImGuiTableColumnFlags.NoResize, actionColWidth);
-        ImGui.TableSetupColumn("用途 / 版本"u8, ImGuiTableColumnFlags.WidthStretch, showGroupCol ? 1.00f : 1.05f);
-        ImGui.TableSetupColumn("自动建议"u8, ImGuiTableColumnFlags.WidthStretch, showGroupCol ? 1.20f : 1.30f);
+        ImGui.TableSetupColumn("用途 / 版本"u8, ImGuiTableColumnFlags.WidthStretch, showGroupCol ? 0.90f : 1.05f);
+        ImGui.TableSetupColumn("自动建议"u8, ImGuiTableColumnFlags.WidthStretch, showGroupCol ? 1.05f : 1.30f);
         if (showGroupCol)
         {
-            ImGui.TableSetupColumn("所属分组"u8, ImGuiTableColumnFlags.WidthStretch, 1.15f);
+            ImGui.TableSetupColumn("所属分组"u8, ImGuiTableColumnFlags.WidthStretch, 1.50f);
         }
 
         ImGui.TableHeadersRow();
@@ -74,6 +74,12 @@ internal sealed partial class WhitelistView
                     ImGui.PushID((int)entry.ItemId);
 
                     ImGui.TableNextColumn();
+                    var chkOffset = MathF.Max(0f, (ImGui.GetColumnWidth() - rowHeight) * 0.5f);
+                    if (chkOffset > 0f)
+                    {
+                        ImGui.SetCursorPosX(ImGui.GetCursorPosX() + chkOffset);
+                    }
+
                     var isSelected = this.selectedItemIds.Contains(entry.ItemId);
                     if (ImGui.Checkbox("##wlChk"u8, ref isSelected))
                     {

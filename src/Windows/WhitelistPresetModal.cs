@@ -25,7 +25,7 @@ internal sealed class WhitelistPresetModal
     private IReadOnlyList<WhitelistPresetDefinition>? allPresets;
     private WhitelistPresetDefinition? selectedPreset;
     private string? cachedPresetFilter;
-    private readonly List<(string Header, (WhitelistPresetDefinition Preset, string Label)[] Entries)> visibleGroups = [];
+    private readonly List<(string Header, (WhitelistPresetDefinition Preset, string Title, string IdSuffix)[] Entries)> visibleGroups = [];
     private bool includeSubRecipes = true;
     private bool leafMaterialsOnly;
     private bool alsoProtectTargetItems;
@@ -82,7 +82,7 @@ internal sealed class WhitelistPresetModal
             "在左侧选择预设，勾选要加入白名单的材料。尚未持有的材料也可添加。");
         ImGui.Spacing();
 
-        var footerHeight = UiTheme.Scaled(64f);
+        var footerHeight = ImGui.GetFrameHeightWithSpacing() + UiTheme.Scaled(8f);
         var bodyHeight = MathF.Max(UiTheme.Scaled(220f), ImGui.GetContentRegionAvail().Y - footerHeight);
 
         if (ImGui.BeginChild("StockMatePresetLeftPane"u8, new Vector2(LeftPaneWidth, bodyHeight), true, ImGuiWindowFlags.None))
@@ -125,7 +125,7 @@ internal sealed class WhitelistPresetModal
                         && (term.Length == 0
                             || p.Title.Contains(term, StringComparison.OrdinalIgnoreCase)
                             || p.Subtitle.Contains(term, StringComparison.OrdinalIgnoreCase)))
-                    .Select(static p => (p, $"{p.Title}###p_{p.PresetId}"))
+                    .Select(static p => (p, FormatCompactPresetTitle(p.Title), $"###p_{p.PresetId}"))
                     .ToArray();
                 if (entries.Length > 0)
                 {
@@ -137,11 +137,12 @@ internal sealed class WhitelistPresetModal
             this.cachedPresetFilter = this.presetSearchText;
         }
 
+        var maxLabelWidth = MathF.Max(UiTheme.Scaled(80f), ImGui.GetContentRegionAvail().X - UiTheme.Scaled(6f));
         foreach (var (header, entries) in this.visibleGroups)
         {
             if (ImGui.CollapsingHeader(header, ImGuiTreeNodeFlags.DefaultOpen))
             {
-                foreach (var (preset, label) in entries)
+                foreach (var (preset, title, idSuffix) in entries)
                 {
                     var isSelected = ReferenceEquals(preset, this.selectedPreset);
                     if (preset.IsLatestHighlight)
@@ -149,7 +150,8 @@ internal sealed class WhitelistPresetModal
                         ImGui.PushStyleColor(ImGuiCol.Text, isSelected ? UiFormat.ColorGold : UiFormat.ColorGoldMuted);
                     }
 
-                    if (ImGui.Selectable(label, isSelected))
+                    var visibleTitle = TruncatePresetLabel(title, maxLabelWidth);
+                    if (ImGui.Selectable($"{visibleTitle}{idSuffix}", isSelected))
                     {
                         this.selectedPreset = preset;
                     }
@@ -161,7 +163,7 @@ internal sealed class WhitelistPresetModal
 
                     if (ImGui.IsItemHovered())
                     {
-                        ImGui.SetTooltip(preset.Subtitle);
+                        ImGui.SetTooltip($"{preset.Title}\n{preset.Subtitle}");
                     }
                 }
 
@@ -173,6 +175,22 @@ internal sealed class WhitelistPresetModal
         {
             UiFormat.DrawColoredText(UiFormat.ColorMuted, "没有符合筛选条件的预设。");
         }
+    }
+
+    private static string TruncatePresetLabel(string text, float maxWidth)
+    {
+        if (string.IsNullOrEmpty(text) || ImGui.CalcTextSize(text).X <= maxWidth)
+        {
+            return text;
+        }
+
+        var len = text.Length;
+        while (len > 1 && ImGui.CalcTextSize($"{text[..len]}…").X > maxWidth)
+        {
+            len--;
+        }
+
+        return $"{text[..len]}…";
     }
 
     private void DrawPresetDetailPane(WhitelistPresetDefinition preset)
@@ -273,7 +291,7 @@ internal sealed class WhitelistPresetModal
         }
 
         ImGui.SameLine(0f, UiTheme.Scaled(8f));
-        if (ImGui.SmallButton("全选当前列表##prSelAll"u8))
+        if (ImGui.Button("全选当前列表##prSelAll"u8))
         {
             this.selectedIds = null;
             foreach (var m in this.visibleMaterials)
@@ -283,7 +301,7 @@ internal sealed class WhitelistPresetModal
         }
 
         ImGui.SameLine(0f, UiTheme.Scaled(6f));
-        if (ImGui.SmallButton("仅勾选未保护的材料##prSelUnprot"u8))
+        if (ImGui.Button("仅勾选未保护##prSelUnprot"u8))
         {
             this.selectedIds = null;
             this.checkedMaterialIds.Clear();
@@ -297,7 +315,7 @@ internal sealed class WhitelistPresetModal
         }
 
         ImGui.SameLine(0f, UiTheme.Scaled(6f));
-        if (ImGui.SmallButton("取消全部勾选##prSelClr"u8))
+        if (ImGui.Button("取消勾选##prSelClr"u8))
         {
             this.selectedIds = null;
             this.checkedMaterialIds.Clear();
@@ -332,7 +350,8 @@ internal sealed class WhitelistPresetModal
 
         var avail = ImGui.GetContentRegionAvail();
         var tableHeight = MathF.Max(UiTheme.Scaled(140f), avail.Y);
-        var innerWidth = MathF.Max(avail.X, UiTheme.Scaled(640f));
+        var minInner = UiTheme.Scaled(600f);
+        var innerWidth = avail.X < minInner ? minInner : 0f;
         if (!ImGui.BeginTable(
                 "StockMatePresetMaterialsTableV4"u8,
                 6,
@@ -366,6 +385,12 @@ internal sealed class WhitelistPresetModal
             ImGui.PushID((int)mat.ItemId);
 
             ImGui.TableNextColumn();
+            var chkOffset = MathF.Max(0f, (ImGui.GetColumnWidth() - ImGui.GetFrameHeight()) * 0.5f);
+            if (chkOffset > 0f)
+            {
+                ImGui.SetCursorPosX(ImGui.GetCursorPosX() + chkOffset);
+            }
+
             var isChecked = this.checkedMaterialIds.Contains(mat.ItemId);
             if (ImGui.Checkbox("##pmChk"u8, ref isChecked))
             {
@@ -444,6 +469,14 @@ internal sealed class WhitelistPresetModal
         ImGui.EndTable();
     }
 
+    private static string FormatCompactPresetTitle(string title) => title
+        .Replace("生产与采集职业", "生产采集", StringComparison.Ordinal)
+        .Replace("生产与采集药茶", "生产采集药茶", StringComparison.Ordinal)
+        .Replace("战斗职业", "战斗", StringComparison.Ordinal)
+        .Replace(" · 物品等级 ", " · i", StringComparison.Ordinal)
+        .Replace(" (", "（", StringComparison.Ordinal)
+        .Replace(")", "）", StringComparison.Ordinal);
+
     private static string BuildDefaultPresetGroupName(WhitelistPresetDefinition preset)
     {
         var raw = string.IsNullOrWhiteSpace(preset.ShortTag) ? preset.Title : preset.ShortTag;
@@ -459,40 +492,8 @@ internal sealed class WhitelistPresetModal
     {
         var store = this.plugin.ManualOverrides;
         var defaultGroupName = this.defaultGroupName;
-        ImGui.Checkbox("按预设名称分组##prAutoGroup"u8, ref this.createGroupByPresetName);
-        ImGui.SameLine(0f, UiTheme.Scaled(10f));
-        if (this.createGroupByPresetName)
-        {
-            var existing = store.FindGroupByName(defaultGroupName);
-            UiFormat.DrawColoredText(
-                UiFormat.ColorMuted,
-                existing is not null
-                    ? $"加入已有分组「{existing.Name}」"
-                    : $"新建分组「{defaultGroupName}」");
-        }
-        else
-        {
-            var targetGrp = store.FindGroup(this.targetExistingGroupId) ?? store.DefaultGroup;
-            this.targetExistingGroupId = targetGrp.GroupId;
-            ImGui.AlignTextToFramePadding();
-            ImGui.TextUnformatted("目标分组：");
-            ImGui.SameLine(0f, UiTheme.Scaled(4f));
-            ImGui.SetNextItemWidth(UiTheme.Scaled(210f));
-            if (ImGui.BeginCombo("##prTargetGrp"u8, targetGrp.Name))
-            {
-                foreach (var grp in store.Groups)
-                {
-                    if (ImGui.Selectable($"{grp.Name} ({store.GetGroupItemCount(grp.GroupId)})##prGrp_{grp.GroupId}", string.Equals(grp.GroupId, this.targetExistingGroupId, StringComparison.Ordinal)))
-                    {
-                        this.targetExistingGroupId = grp.GroupId;
-                    }
-                }
-
-                ImGui.EndCombo();
-            }
-        }
-
         var addIds = this.selectedIds ??= this.CollectSelectedIdsToApply(preset);
+
         ImGui.BeginDisabled(addIds.Count == 0);
         UiFormat.PushGoldButtonStyle();
         if (ImGui.Button($"加入白名单（{addIds.Count} 种）##applyPresetBtn"))
@@ -511,11 +512,47 @@ internal sealed class WhitelistPresetModal
         UiFormat.PopButtonStyle();
         ImGui.EndDisabled();
 
+        ImGui.SameLine(0f, UiTheme.Scaled(14f));
+        ImGui.Checkbox("按预设名称分组##prAutoGroup"u8, ref this.createGroupByPresetName);
+        ImGui.SameLine(0f, UiTheme.Scaled(8f));
+        if (this.createGroupByPresetName)
+        {
+            var existing = store.FindGroupByName(defaultGroupName);
+            ImGui.AlignTextToFramePadding();
+            UiFormat.DrawColoredText(
+                UiFormat.ColorMuted,
+                existing is not null
+                    ? $"加入已有分组「{existing.Name}」"
+                    : $"新建分组「{defaultGroupName}」");
+        }
+        else
+        {
+            var targetGrp = store.FindGroup(this.targetExistingGroupId) ?? store.DefaultGroup;
+            this.targetExistingGroupId = targetGrp.GroupId;
+            ImGui.AlignTextToFramePadding();
+            ImGui.TextUnformatted("目标分组：");
+            ImGui.SameLine(0f, UiTheme.Scaled(4f));
+            ImGui.SetNextItemWidth(UiTheme.Scaled(190f));
+            if (ImGui.BeginCombo("##prTargetGrp"u8, targetGrp.Name))
+            {
+                foreach (var grp in store.Groups)
+                {
+                    if (ImGui.Selectable($"{grp.Name} ({store.GetGroupItemCount(grp.GroupId)})##prGrp_{grp.GroupId}", string.Equals(grp.GroupId, this.targetExistingGroupId, StringComparison.Ordinal)))
+                    {
+                        this.targetExistingGroupId = grp.GroupId;
+                    }
+                }
+
+                ImGui.EndCombo();
+            }
+        }
+
         if (!string.IsNullOrEmpty(this.inlineToast))
         {
             if (Environment.TickCount64 - this.inlineToastTick < 5000)
             {
                 ImGui.SameLine(0f, UiTheme.Scaled(12f));
+                ImGui.AlignTextToFramePadding();
                 UiFormat.DrawColoredText(UiFormat.ColorSuccess, this.inlineToast);
             }
             else
