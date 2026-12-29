@@ -93,6 +93,21 @@ public sealed class LocalInventoryRequestTests
     }
 
     [Fact]
+    public void OriginalBag_ManuallyClosedWhileSaddleStillVisible_IsNotReopened()
+    {
+        var game = new Game { PlayerWindow = Bag, AutoHide = false };
+        var start = game.Service.StartRefresh();
+        game.Until(() => game.Actions.Contains("-saddle"));
+        game.PlayerWindow = default;
+        game.Tick();
+        game.SaddleWindow = default;
+
+        Assert.Equal("Interrupted", game.Finish(start.RequestId).Status);
+        Assert.False(game.PlayerWindow.Open);
+        Assert.Equal(["+saddle", "-saddle"], game.Actions);
+    }
+
+    [Fact]
     public void LinkedClose_WaitsForOwnedBagAgentWithoutSendingAnotherHide()
     {
         var game = new Game();

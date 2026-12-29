@@ -80,8 +80,8 @@ internal sealed class LocalInventoryRequest
 
         var bagState = this.IsRefresh ? this.game.GetWindow(false) : default;
         var saddleState = this.game.GetWindow(true);
-        if (this.saddle.HideSent && this.saddle.NeedsClose && bagState.Window == default
-            && !this.bag.HideSent && !this.bag.RestoreOriginal)
+        if (this.saddle.HideSent && this.saddle.NeedsClose && saddleState.Window == default
+            && bagState.Window == default && !this.bag.HideSent && !this.bag.RestoreOriginal)
         {
             this.bag.ClosedWithSaddleBag();
         }
