@@ -1,9 +1,9 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.IO;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using System.Threading;
 
 namespace StockMate.Inventory;
 
@@ -15,44 +15,53 @@ public sealed partial class InventoryCacheStore
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
 
-    private static void WriteJsonFile(string path, InventoryCache cache)
+    private static void WriteJsonFile(string path, InventoryCache cache, CancellationToken cancellationToken)
     {
         using var stream = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None, bufferSize: 65536);
         using var writer = new Utf8JsonWriter(stream, WriterOptions);
 
         writer.WriteStartObject();
-        writer.WriteNumber("Version", InventoryCache.CurrentVersion);
-        writer.WritePropertyName("Characters");
+        writer.WriteNumber("Version"u8, InventoryCache.CurrentVersion);
+        writer.WritePropertyName("Characters"u8);
         writer.WriteStartObject();
 
         foreach (var (charKey, snap) in cache.Characters)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (string.IsNullOrWhiteSpace(charKey) || snap is null)
             {
                 continue;
             }
 
             writer.WritePropertyName(charKey);
-            WriteCharacterSnapshot(writer, charKey, snap);
+            WriteCharacterSnapshot(writer, charKey, snap, cancellationToken);
         }
 
         writer.WriteEndObject();
         writer.WriteEndObject();
         writer.Flush();
+        cancellationToken.ThrowIfCancellationRequested();
         stream.Flush(flushToDisk: true);
     }
 
-    private static void WriteCharacterSnapshot(Utf8JsonWriter writer, string fallbackKey, CharacterInventorySnapshot snap)
+    private static void WriteCharacterSnapshot(
+        Utf8JsonWriter writer,
+        string fallbackKey,
+        CharacterInventorySnapshot snap,
+        CancellationToken cancellationToken)
     {
         writer.WriteStartObject();
-        writer.WriteString("CharacterKey", string.IsNullOrWhiteSpace(snap.CharacterKey) ? fallbackKey : snap.CharacterKey);
-        writer.WriteString("CharacterName", snap.CharacterName ?? string.Empty);
-        WriteDateTime(writer, "UpdatedAtUtc", snap.UpdatedAtUtc);
+        writer.WriteString("CharacterKey"u8, string.IsNullOrWhiteSpace(snap.CharacterKey) ? fallbackKey : snap.CharacterKey);
+        writer.WriteString("CharacterName"u8, snap.CharacterName ?? string.Empty);
+        WriteDateTime(writer, "UpdatedAtUtc"u8, snap.UpdatedAtUtc);
 
-        writer.WritePropertyName("Containers");
+        writer.WritePropertyName("Containers"u8);
         writer.WriteStartArray();
-        foreach (var container in snap.Containers)
+        var containers = snap.Containers;
+        for (var i = 0; i < containers.Count; i++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
+            var container = containers[i];
             if (container is null || string.IsNullOrWhiteSpace(container.ContainerKey))
             {
                 continue;
@@ -63,13 +72,13 @@ public sealed partial class InventoryCacheStore
 
         writer.WriteEndArray();
 
-        WriteDateTime(writer, "ArmoireScannedAtUtc", snap.ArmoireScannedAtUtc);
-        WriteUIntList(writer, "ArmoireCabinetRowIds", snap.ArmoireCabinetRowIds);
+        WriteDateTime(writer, "ArmoireScannedAtUtc"u8, snap.ArmoireScannedAtUtc);
+        WriteUIntList(writer, "ArmoireCabinetRowIds"u8, snap.ArmoireCabinetRowIds);
 
-        WriteDateTime(writer, "GlamourDresserScannedAtUtc", snap.GlamourDresserScannedAtUtc);
-        WriteUIntList(writer, "GlamourDresserItemIds", snap.GlamourDresserItemIds);
+        WriteDateTime(writer, "GlamourDresserScannedAtUtc"u8, snap.GlamourDresserScannedAtUtc);
+        WriteUIntList(writer, "GlamourDresserItemIds"u8, snap.GlamourDresserItemIds);
 
-        writer.WritePropertyName("RetainerEquippedByKey");
+        writer.WritePropertyName("RetainerEquippedByKey"u8);
         writer.WriteStartObject();
         foreach (var (retKey, equipped) in snap.RetainerEquippedByKey)
         {
@@ -80,23 +89,23 @@ public sealed partial class InventoryCacheStore
 
             writer.WritePropertyName(retKey);
             writer.WriteStartObject();
-            writer.WriteString("RetainerName", equipped.RetainerName ?? string.Empty);
-            WriteDateTime(writer, "ScannedAtUtc", equipped.ScannedAtUtc);
-            WriteUIntList(writer, "ItemIds", equipped.ItemIds);
+            writer.WriteString("RetainerName"u8, equipped.RetainerName ?? string.Empty);
+            WriteDateTime(writer, "ScannedAtUtc"u8, equipped.ScannedAtUtc);
+            WriteUIntList(writer, "ItemIds"u8, equipped.ItemIds);
             writer.WriteEndObject();
         }
 
         writer.WriteEndObject();
 
-        WriteDateTime(writer, "AchievementsScannedAtUtc", snap.AchievementsScannedAtUtc);
-        WriteUIntList(writer, "CompletedAchievementIds", snap.CompletedAchievementIds);
-        writer.WriteString("AchievementRewardBitmapBase64", snap.AchievementRewardBitmapBase64 ?? string.Empty);
+        WriteDateTime(writer, "AchievementsScannedAtUtc"u8, snap.AchievementsScannedAtUtc);
+        WriteUIntList(writer, "CompletedAchievementIds"u8, snap.CompletedAchievementIds);
+        writer.WriteString("AchievementRewardBitmapBase64"u8, snap.AchievementRewardBitmapBase64 ?? string.Empty);
 
-        WriteDateTime(writer, "ArmoryScannedAtUtc", snap.ArmoryScannedAtUtc);
-        WriteUIntList(writer, "ArmoryAndEquippedItemIds", snap.ArmoryAndEquippedItemIds);
+        WriteDateTime(writer, "ArmoryScannedAtUtc"u8, snap.ArmoryScannedAtUtc);
+        WriteUIntList(writer, "ArmoryAndEquippedItemIds"u8, snap.ArmoryAndEquippedItemIds);
 
-        WriteDateTime(writer, "UnlockedActionsScannedAtUtc", snap.UnlockedActionsScannedAtUtc);
-        WriteUIntList(writer, "UnlockedAchievementItemIds", snap.UnlockedAchievementItemIds);
+        WriteDateTime(writer, "UnlockedActionsScannedAtUtc"u8, snap.UnlockedActionsScannedAtUtc);
+        WriteUIntList(writer, "UnlockedAchievementItemIds"u8, snap.UnlockedAchievementItemIds);
 
         writer.WriteEndObject();
     }
@@ -104,55 +113,57 @@ public sealed partial class InventoryCacheStore
     private static void WriteContainerSnapshot(Utf8JsonWriter writer, ContainerSnapshot container)
     {
         writer.WriteStartObject();
-        writer.WriteString("ContainerKey", container.ContainerKey);
-        writer.WriteNumber("Scope", (int)container.Scope);
-        writer.WriteNumber("Page", container.Page);
+        writer.WriteString("ContainerKey"u8, container.ContainerKey);
+        writer.WriteNumber("Scope"u8, (int)container.Scope);
+        writer.WriteNumber("Page"u8, container.Page);
         if (container.RetainerKey is not null)
         {
-            writer.WriteString("RetainerKey", container.RetainerKey);
+            writer.WriteString("RetainerKey"u8, container.RetainerKey);
         }
         else
         {
-            writer.WriteNull("RetainerKey");
+            writer.WriteNull("RetainerKey"u8);
         }
 
         if (container.RetainerName is not null)
         {
-            writer.WriteString("RetainerName", container.RetainerName);
+            writer.WriteString("RetainerName"u8, container.RetainerName);
         }
         else
         {
-            writer.WriteNull("RetainerName");
+            writer.WriteNull("RetainerName"u8);
         }
 
         if (container.RetainerOrder.HasValue)
         {
-            writer.WriteNumber("RetainerOrder", container.RetainerOrder.Value);
+            writer.WriteNumber("RetainerOrder"u8, container.RetainerOrder.Value);
         }
         else
         {
-            writer.WriteNull("RetainerOrder");
+            writer.WriteNull("RetainerOrder"u8);
         }
 
-        WriteDateTime(writer, "LastScannedAtUtc", container.LastScannedAtUtc);
-        writer.WriteBoolean("HasCollectableMetadata", container.HasCollectableMetadata);
+        WriteDateTime(writer, "LastScannedAtUtc"u8, container.LastScannedAtUtc);
+        writer.WriteBoolean("HasCollectableMetadata"u8, container.HasCollectableMetadata);
 
-        writer.WritePropertyName("Items");
+        writer.WritePropertyName("Items"u8);
         writer.WriteStartArray();
-        foreach (var item in container.Items)
+        var items = container.Items;
+        for (var i = 0; i < items.Count; i++)
         {
+            var item = items[i];
             if (item is null)
             {
                 continue;
             }
 
             writer.WriteStartObject();
-            writer.WriteNumber("ItemId", item.ItemId);
-            writer.WriteString("ItemName", item.ItemName ?? string.Empty);
-            writer.WriteNumber("Quantity", item.Quantity);
-            writer.WriteBoolean("IsHq", item.IsHq);
-            writer.WriteBoolean("IsCollectable", item.IsCollectable);
-            writer.WriteNumber("Slot", item.Slot);
+            writer.WriteNumber("ItemId"u8, item.ItemId);
+            writer.WriteString("ItemName"u8, item.ItemName ?? string.Empty);
+            writer.WriteNumber("Quantity"u8, item.Quantity);
+            writer.WriteBoolean("IsHq"u8, item.IsHq);
+            writer.WriteBoolean("IsCollectable"u8, item.IsCollectable);
+            writer.WriteNumber("Slot"u8, item.Slot);
             writer.WriteEndObject();
         }
 
@@ -160,19 +171,19 @@ public sealed partial class InventoryCacheStore
         writer.WriteEndObject();
     }
 
-    private static void WriteDateTime(Utf8JsonWriter writer, string propertyName, DateTime value)
+    private static void WriteDateTime(Utf8JsonWriter writer, ReadOnlySpan<byte> propertyName, DateTime value)
     {
         if (value == default)
         {
-            writer.WriteString(propertyName, "0001-01-01T00:00:00");
+            writer.WriteString(propertyName, "0001-01-01T00:00:00"u8);
             return;
         }
 
         var utc = value.Kind == DateTimeKind.Utc ? value : DateTime.SpecifyKind(value, DateTimeKind.Utc);
-        writer.WriteString(propertyName, utc.ToString("O", CultureInfo.InvariantCulture));
+        writer.WriteString(propertyName, utc);
     }
 
-    private static void WriteUIntList(Utf8JsonWriter writer, string propertyName, List<uint>? values)
+    private static void WriteUIntList(Utf8JsonWriter writer, ReadOnlySpan<byte> propertyName, List<uint>? values)
     {
         writer.WritePropertyName(propertyName);
         writer.WriteStartArray();

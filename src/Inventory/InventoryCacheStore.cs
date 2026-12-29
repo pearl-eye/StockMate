@@ -16,9 +16,18 @@ public enum InventoryCacheLoadOutcome
     EmptyAfterCorruption = 5,
 }
 
+public enum InventorySaveOutcome
+{
+    Saved = 0,
+    SkippedEmptyProtected = 1,
+    SkippedStaleVersion = 2,
+    Cancelled = 3,
+    Failed = 4,
+}
+
 /// <summary>
 /// 库存缓存的本地 JSON 存储（纯 C#）。
-/// 支持主备文件完整性校验与损坏恢复、原子替换、写失败状态回报以及后台线程流式 UTF-8 序列化。
+/// 支持主备文件完整性校验与损坏恢复、原子替换、版本单调防回退、写失败状态回报以及后台线程流式 UTF-8 序列化。
 /// </summary>
 public sealed partial class InventoryCacheStore
 {
@@ -26,28 +35,36 @@ public sealed partial class InventoryCacheStore
     private const int LoadRetryDelayMs = 80;
     private const int MoveRetryCount = 3;
     private const int MoveRetryDelayMs = 50;
+    private static readonly TimeSpan ErrorLogThrottleInterval = TimeSpan.FromMinutes(5);
 
     private readonly string filePath;
     private readonly string backupPath;
     private readonly Action<string>? logWarning;
     private readonly Action<string, Exception?>? logError;
     private readonly Action<string>? logDebug;
+    private readonly Func<DateTime> utcNow;
     private readonly SemaphoreSlim saveLock = new(1, 1);
 
     private bool primaryOnDiskVerifiedValid;
     private bool backupOnDiskVerifiedValid;
+    private long lastWrittenVersion;
+    private int consecutiveWriteErrors;
+    private string? lastWriteErrorKey;
+    private DateTime lastWriteErrorLoggedUtc = DateTime.MinValue;
 
     public InventoryCacheStore(
         string configDirectory,
         Action<string>? logWarning = null,
         Action<string, Exception?>? logError = null,
-        Action<string>? logDebug = null)
+        Action<string>? logDebug = null,
+        Func<DateTime>? utcNow = null)
     {
         this.filePath = Path.Combine(configDirectory, "inventory-cache.json");
         this.backupPath = this.filePath + ".bak";
         this.logWarning = logWarning;
         this.logError = logError;
         this.logDebug = logDebug;
+        this.utcNow = utcNow ?? (() => DateTime.UtcNow);
     }
 
     public string FilePath => this.filePath;
@@ -60,6 +77,11 @@ public sealed partial class InventoryCacheStore
 
     /// <summary>仅供自动化测试模拟临时写入失败或同步阻塞。</summary>
     internal Action? BeforePrimaryReplaceHook { get; set; }
+
+    /// <summary>仅供自动化测试在进入写入锁前控制异步保存完成顺序。</summary>
+    internal Func<long, CancellationToken, Task>? BeforeAcquireSaveLockHook { get; set; }
+
+    internal long LastWrittenVersion => Volatile.Read(ref this.lastWrittenVersion);
 
     public InventoryCache Load()
     {
@@ -155,9 +177,24 @@ public sealed partial class InventoryCacheStore
     /// 调用方须保证 detachedSnapshot 内的容器与列表在调用后不再被修改。
     /// </summary>
     public Task<bool> SaveDetachedSnapshotAsync(InventoryCache detachedSnapshot, CancellationToken cancellationToken = default)
+        => this.SaveDetachedSnapshotAsync(detachedSnapshot, snapshotVersion: 0, cancellationToken);
+
+    public async Task<bool> SaveDetachedSnapshotAsync(
+        InventoryCache detachedSnapshot,
+        long snapshotVersion,
+        CancellationToken cancellationToken = default)
+    {
+        var outcome = await this.SaveDetachedSnapshotWithOutcomeAsync(detachedSnapshot, snapshotVersion, cancellationToken).ConfigureAwait(false);
+        return IsSuccessOutcome(outcome);
+    }
+
+    internal Task<InventorySaveOutcome> SaveDetachedSnapshotWithOutcomeAsync(
+        InventoryCache detachedSnapshot,
+        long snapshotVersion,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(detachedSnapshot);
-        return Task.Run(() => this.WriteSnapshotLockedAsync(detachedSnapshot, cancellationToken), cancellationToken);
+        return Task.Run(() => this.WriteSnapshotLockedAsync(detachedSnapshot, snapshotVersion, cancellationToken));
     }
 
     public bool SaveNow(InventoryCache cache)
@@ -168,18 +205,29 @@ public sealed partial class InventoryCacheStore
     }
 
     public bool SaveDetachedNow(InventoryCache detachedSnapshot)
+        => this.SaveDetachedNow(detachedSnapshot, snapshotVersion: 0);
+
+    public bool SaveDetachedNow(InventoryCache detachedSnapshot, long snapshotVersion)
+        => IsSuccessOutcome(this.SaveDetachedNowWithOutcome(detachedSnapshot, snapshotVersion));
+
+    internal InventorySaveOutcome SaveDetachedNowWithOutcome(InventoryCache detachedSnapshot, long snapshotVersion)
     {
         ArgumentNullException.ThrowIfNull(detachedSnapshot);
         try
         {
-            return this.WriteSnapshotLockedAsync(detachedSnapshot, CancellationToken.None).GetAwaiter().GetResult();
+            return this.WriteSnapshotLockedAsync(detachedSnapshot, snapshotVersion, CancellationToken.None).GetAwaiter().GetResult();
         }
         catch (Exception ex)
         {
             this.LogSaveError(ex);
-            return false;
+            return InventorySaveOutcome.Failed;
         }
     }
+
+    internal static bool IsSuccessOutcome(InventorySaveOutcome outcome) => outcome is
+        InventorySaveOutcome.Saved
+        or InventorySaveOutcome.SkippedEmptyProtected
+        or InventorySaveOutcome.SkippedStaleVersion;
 
     public static bool HasMeaningfulData(InventoryCache? cache)
     {
@@ -245,25 +293,68 @@ public sealed partial class InventoryCacheStore
         return backup.CorruptionCount == primary.CorruptionCount && backup.DataScore > primary.DataScore;
     }
 
-    private async Task<bool> WriteSnapshotLockedAsync(InventoryCache snapshot, CancellationToken cancellationToken)
+    private async Task<InventorySaveOutcome> WriteSnapshotLockedAsync(
+        InventoryCache snapshot,
+        long snapshotVersion,
+        CancellationToken cancellationToken)
     {
-        await this.saveLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        if (this.BeforeAcquireSaveLockHook is { } preHook)
+        {
+            try
+            {
+                await preHook(snapshotVersion, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return InventorySaveOutcome.Cancelled;
+            }
+        }
+
         try
         {
+            await this.saveLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return InventorySaveOutcome.Cancelled;
+        }
+
+        try
+        {
+            if (snapshotVersion > 0 && snapshotVersion <= this.lastWrittenVersion)
+            {
+                return InventorySaveOutcome.SkippedStaleVersion;
+            }
+
+            if (cancellationToken.IsCancellationRequested)
+            {
+                return InventorySaveOutcome.Cancelled;
+            }
+
             var hasMeaningful = HasMeaningfulData(snapshot);
             if (!hasMeaningful && this.HasProtectedDiskData())
             {
                 this.logWarning?.Invoke($"[StockMate] 跳过写入空库存缓存，保留磁盘上已有数据：{this.filePath}");
-                return true;
+                return InventorySaveOutcome.SkippedEmptyProtected;
             }
 
             this.WriteSnapshotAtomic(snapshot, cancellationToken);
-            return true;
+            if (snapshotVersion > this.lastWrittenVersion)
+            {
+                Volatile.Write(ref this.lastWrittenVersion, snapshotVersion);
+            }
+
+            this.RecordWriteRecoveredIfNeeded();
+            return InventorySaveOutcome.Saved;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return InventorySaveOutcome.Cancelled;
         }
         catch (Exception ex)
         {
             this.LogSaveError(ex);
-            return false;
+            return InventorySaveOutcome.Failed;
         }
         finally
         {
@@ -292,8 +383,9 @@ public sealed partial class InventoryCacheStore
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
-            WriteJsonFile(tempPath, snapshot);
+            WriteJsonFile(tempPath, snapshot, cancellationToken);
 
+            cancellationToken.ThrowIfCancellationRequested();
             this.BeforePrimaryReplaceHook?.Invoke();
 
             // 仅当磁盘上的主文件已验证有效时才轮转覆盖 .bak，保护最后一份有效备份不被损坏或空主文件覆盖。
@@ -397,8 +489,41 @@ public sealed partial class InventoryCacheStore
         }
     }
 
-    private void LogSaveError(Exception ex) =>
-        this.logError?.Invoke($"[StockMate] 写入库存缓存失败：{this.filePath}", ex);
+    private void RecordWriteRecoveredIfNeeded()
+    {
+        if (this.consecutiveWriteErrors <= 0)
+        {
+            return;
+        }
+
+        var priorFailures = this.consecutiveWriteErrors;
+        this.consecutiveWriteErrors = 0;
+        this.lastWriteErrorKey = null;
+        this.lastWriteErrorLoggedUtc = DateTime.MinValue;
+        this.logDebug?.Invoke($"[StockMate] 库存缓存写入已恢复正常（此前连续失败 {priorFailures} 次）：{this.filePath}");
+    }
+
+    private void LogSaveError(Exception ex)
+    {
+        var now = this.utcNow();
+        this.consecutiveWriteErrors++;
+        var errorKey = $"{ex.GetType().Name}:{ex.HResult}";
+        var shouldLogError = this.consecutiveWriteErrors == 1
+            || !string.Equals(this.lastWriteErrorKey, errorKey, StringComparison.Ordinal)
+            || this.lastWriteErrorLoggedUtc == DateTime.MinValue
+            || (now - this.lastWriteErrorLoggedUtc) >= ErrorLogThrottleInterval;
+
+        if (shouldLogError)
+        {
+            this.lastWriteErrorKey = errorKey;
+            this.lastWriteErrorLoggedUtc = now;
+            this.logError?.Invoke($"[StockMate] 写入库存缓存失败（连续第 {this.consecutiveWriteErrors} 次）：{this.filePath}", ex);
+        }
+        else
+        {
+            this.logDebug?.Invoke($"[StockMate] 写入库存缓存仍受阻（连续第 {this.consecutiveWriteErrors} 次）：{ex.Message}");
+        }
+    }
 
     private readonly record struct ParseResult(
         bool Readable,

@@ -22,15 +22,13 @@ public sealed partial class InventoryCacheStore
         {
             try
             {
-                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-                using var reader = new StreamReader(stream, Encoding.UTF8);
-                var json = reader.ReadToEnd();
-                if (string.IsNullOrWhiteSpace(json))
+                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, bufferSize: 65536);
+                if (stream.Length == 0)
                 {
                     return ParseResult.Unreadable;
                 }
 
-                using var doc = JsonDocument.Parse(json, ParseOptions);
+                using var doc = JsonDocument.Parse(stream, ParseOptions);
                 return ParseDocument(doc.RootElement);
             }
             catch (IOException ex) when (attempt + 1 < LoadRetryCount)
