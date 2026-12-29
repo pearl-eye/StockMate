@@ -34,13 +34,13 @@ public sealed class SpecialWeaponService
     private string? lastCharacterKey;
     private DateTime lastEvaluationUtc = DateTime.MinValue;
     private long lastSnapshotRevision = -1;
+    private long lastOwnershipVersion = -1;
+    private int lastAchievementSignature;
     private bool lastAchievementLoaded;
     private bool lastAchievementLive;
     private bool lastLinearProgress = true;
+    private bool forceNextEvaluation;
     private SpecialWeaponReport cachedReport = SpecialWeaponReport.Empty;
-    private CharacterItemOwnershipSnapshot? lastOwnershipSnapshot;
-    private long lastOwnershipSnapshotRevision = -1;
-    private DateTime lastOwnershipCapturedUtc = DateTime.MinValue;
 
     public SpecialWeaponService(
         SpecialWeaponCatalog catalog,
@@ -89,14 +89,14 @@ public sealed class SpecialWeaponService
 
     public void Invalidate()
     {
+        this.forceNextEvaluation = true;
         this.lastEvaluationUtc = DateTime.MinValue;
         this.lastSnapshotRevision = -1;
-        this.lastOwnershipSnapshotRevision = -1;
-        this.lastOwnershipCapturedUtc = DateTime.MinValue;
+        this.lastOwnershipVersion = -1;
     }
 
     /// <summary>
-    /// 返回全 25 个特殊武器系列的收录报告（按 0.75 秒 + 快照修订号 + 成就状态 + 线性开关节流缓存）。
+    /// 返回全 25 个特殊武器系列的收录报告（按 0.75 秒 + 共享持有快照版本 + 成就位图签名 + 线性开关节流缓存）。
     /// </summary>
     public SpecialWeaponReport GetReport(bool enableLinearProgress)
     {
@@ -108,30 +108,43 @@ public sealed class SpecialWeaponService
         }
 
         var now = DateTime.UtcNow;
-        this.achievementReader.TrySyncLiveToSnapshot(now, force: false);
         var snapRev = this.inventory.SnapshotRevision;
-        var achLoaded = this.achievementReader.IsLoaded;
-        var achLive = this.achievementReader.IsLiveLoaded;
-
-        if (this.cachedReport.CatalogReady
+        if (!this.forceNextEvaluation
+            && this.cachedReport.CatalogReady
             && snapRev == this.lastSnapshotRevision
-            && achLoaded == this.lastAchievementLoaded
-            && achLive == this.lastAchievementLive
             && enableLinearProgress == this.lastLinearProgress
             && (now - this.lastEvaluationUtc).TotalSeconds < EvaluationIntervalSeconds)
         {
             return this.cachedReport;
         }
 
+        var forceRefresh = this.forceNextEvaluation;
+        this.forceNextEvaluation = false;
+        this.achievementReader.TrySyncLiveToSnapshot(now, force: forceRefresh);
+        var achLoaded = this.achievementReader.IsLoaded;
+        var achLive = this.achievementReader.IsLiveLoaded;
+        var achSig = this.achievementReader.ComputeStateSignature();
+
         var ownership = this.ownershipReader.Capture(
             now,
             filterItemIds: this.Catalog.Data.AllKnownItemIds,
             includeArmoireInLocations: true,
-            includeDresserInLocations: true);
+            includeDresserInLocations: true,
+            forceRefresh: forceRefresh);
 
-        this.lastOwnershipSnapshot = ownership;
-        this.lastOwnershipSnapshotRevision = this.inventory.SnapshotRevision;
-        this.lastOwnershipCapturedUtc = now;
+        if (!forceRefresh
+            && this.cachedReport.CatalogReady
+            && ownership.Version == this.lastOwnershipVersion
+            && achSig == this.lastAchievementSignature
+            && achLoaded == this.lastAchievementLoaded
+            && achLive == this.lastAchievementLive
+            && enableLinearProgress == this.lastLinearProgress)
+        {
+            this.lastEvaluationUtc = now;
+            this.lastSnapshotRevision = this.inventory.SnapshotRevision;
+            return this.cachedReport;
+        }
+
         this.cachedReport = SpecialWeaponEvaluator.Evaluate(
             this.Catalog.Data,
             ownership.GetLocations,
@@ -149,6 +162,8 @@ public sealed class SpecialWeaponService
 
         this.lastEvaluationUtc = now;
         this.lastSnapshotRevision = this.inventory.SnapshotRevision;
+        this.lastOwnershipVersion = ownership.Version;
+        this.lastAchievementSignature = achSig;
         this.lastAchievementLoaded = achLoaded;
         this.lastAchievementLive = achLive;
         this.lastLinearProgress = enableLinearProgress;
@@ -157,7 +172,7 @@ public sealed class SpecialWeaponService
 
     /// <summary>
     /// 供库存页悬停详情查询某把特殊武器当前在全仓库/投影台/收藏柜/兵装库的存放位置。
-    /// 若尚未评估，则按需捕获一次轻量快照。
+    /// 直接复用共享 <see cref="CharacterItemOwnershipReader"/> 缓存，避免独立维护过期副本。
     /// </summary>
     public IReadOnlyList<string> GetOwnershipLocations(uint itemId)
     {
@@ -167,22 +182,13 @@ public sealed class SpecialWeaponService
         }
 
         this.HandleCharacterChangeIfNeeded();
-        var now = DateTime.UtcNow;
-        var snapRev = this.inventory.SnapshotRevision;
-        if (this.lastOwnershipSnapshot is null
-            || snapRev != this.lastOwnershipSnapshotRevision
-            || (now - this.lastOwnershipCapturedUtc).TotalSeconds >= 2.0d)
-        {
-            this.lastOwnershipSnapshot = this.ownershipReader.Capture(
-                now,
-                filterItemIds: this.Catalog.Data.AllKnownItemIds,
-                includeArmoireInLocations: true,
-                includeDresserInLocations: true);
-            this.lastOwnershipSnapshotRevision = this.inventory.SnapshotRevision;
-            this.lastOwnershipCapturedUtc = now;
-        }
+        var ownership = this.ownershipReader.Capture(
+            DateTime.UtcNow,
+            filterItemIds: this.Catalog.Data.AllKnownItemIds,
+            includeArmoireInLocations: true,
+            includeDresserInLocations: true);
 
-        return this.lastOwnershipSnapshot.GetLocations(itemId);
+        return ownership.GetLocations(itemId);
     }
 
     public SpecialWeaponJobDisplay GetJobDisplay(uint jobId)
@@ -249,11 +255,11 @@ public sealed class SpecialWeaponService
 
         this.lastCharacterKey = currentKey;
         this.achievementReader.SyncCharacterState();
+        this.forceNextEvaluation = false;
         this.lastEvaluationUtc = DateTime.MinValue;
         this.lastSnapshotRevision = -1;
-        this.lastOwnershipSnapshot = null;
-        this.lastOwnershipSnapshotRevision = -1;
-        this.lastOwnershipCapturedUtc = DateTime.MinValue;
+        this.lastOwnershipVersion = -1;
+        this.lastAchievementSignature = 0;
         this.cachedReport = SpecialWeaponReport.Empty;
     }
 }

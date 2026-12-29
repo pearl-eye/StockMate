@@ -104,7 +104,7 @@ public sealed class Plugin : IAsyncDalamudPlugin
                 log,
                 store);
             rollback.Register("Inventory", () => this.Inventory.Dispose());
-            var ownershipReader = new CharacterItemOwnershipReader(dataManager, gameInventory, this.Inventory);
+            var ownershipReader = new CharacterItemOwnershipReader(gameInventory, this.Inventory);
             var achievementReader = new CharacterAchievementReader(this.Inventory, dataManager, log);
             this.AchievementArmoire = new AchievementArmoireService(
                 dataManager,

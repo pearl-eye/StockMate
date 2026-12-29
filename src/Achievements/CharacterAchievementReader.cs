@@ -230,6 +230,37 @@ public sealed class CharacterAchievementReader
         }
     }
 
+    /// <summary>计算当前成就状态（加载态、完成位图与奖励领取位图）的零分配签名，用于判断页面报告是否需要重新评估。</summary>
+    public unsafe int ComputeStateSignature()
+    {
+        var hash = new HashCode();
+        var loggedIn = this.inventory.IsLoggedIn;
+        hash.Add(loggedIn);
+        if (!loggedIn)
+        {
+            return hash.ToHashCode();
+        }
+
+        var achievement = CsAchievement.Instance();
+        var isLive = achievement != null && achievement->IsLoaded();
+        hash.Add(isLive);
+        if (isLive)
+        {
+            hash.AddBytes(achievement->CompletedAchievements);
+            hash.AddBytes(new ReadOnlySpan<byte>((byte*)achievement + RewardBitmapOffset, RewardBitmapByteLength));
+        }
+        else
+        {
+            var snapshot = this.inventory.CurrentSnapshot;
+            hash.Add(snapshot?.CharacterKey, StringComparer.Ordinal);
+            hash.Add(snapshot?.AchievementsScannedAtUtc ?? default);
+            hash.Add(snapshot?.CompletedAchievementIds.Count ?? 0);
+            hash.Add(snapshot?.AchievementRewardBitmapBase64, StringComparer.Ordinal);
+        }
+
+        return hash.ToHashCode();
+    }
+
     /// <summary>查询指定成就是否已完成（实时优先，实时未加载时自动回退本地持久化快照）。</summary>
     public unsafe bool IsComplete(uint achievementId)
     {

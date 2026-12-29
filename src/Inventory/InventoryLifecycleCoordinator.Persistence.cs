@@ -232,6 +232,18 @@ public sealed partial class InventoryLifecycleCoordinator
         return false;
     }
 
+    internal static void RunFinalCapture(Action capture, Func<Action, Task> runOnFramework, TimeSpan timeout)
+    {
+        // 采集和超时只能有一方取走回调。采集一旦开始，必须等它结束才能保存最终快照。
+        Action? pending = capture;
+        var task = runOnFramework(() => Interlocked.Exchange(ref pending, null)?.Invoke());
+        var completed = Task.WhenAny(task, Task.Delay(timeout)).GetAwaiter().GetResult();
+        if (completed == task || Interlocked.Exchange(ref pending, null) is null)
+        {
+            task.GetAwaiter().GetResult();
+        }
+    }
+
     /// <summary>
     /// 在安全条件下（当前角色一致、容器已在内存中加载）抢收尚未过防抖期的挂起容器变更，不主动打开游戏窗口。
     /// </summary>

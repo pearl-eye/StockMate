@@ -306,7 +306,7 @@ public static class StackFragmentationAnalyzer
                 }
             }
 
-            var (locKey, locName, locOrder) = ResolveLocation(container, liveRetainerMap);
+            var (locKey, locName, locOrder) = ResolveLocation(container, liveRetainerMap, liveContext);
 
             foreach (var stack in container.Items)
             {
@@ -555,21 +555,31 @@ public static class StackFragmentationAnalyzer
 
     private static (string Key, string Name, int Order) ResolveLocation(
         ContainerSnapshot container,
-        IReadOnlyDictionary<string, (int SortOrder, string Name)>? liveRetainerMap)
+        IReadOnlyDictionary<string, (int SortOrder, string Name)>? liveRetainerMap,
+        InventoryLiveContext? liveContext)
     {
         if (container.Scope == InventoryScope.Retainer)
         {
             var retKey = container.RetainerKey ?? string.Empty;
             var name = container.RetainerName;
             var order = container.RetainerOrder ?? 900;
-            if (liveRetainerMap is not null
-                && !string.IsNullOrEmpty(retKey)
-                && liveRetainerMap.TryGetValue(retKey, out var live))
+            if (!string.IsNullOrEmpty(retKey))
             {
-                order = live.SortOrder;
-                if (!string.IsNullOrWhiteSpace(live.Name))
+                if (liveRetainerMap is not null && liveRetainerMap.TryGetValue(retKey, out var live))
                 {
-                    name = live.Name;
+                    order = live.SortOrder;
+                    if (!string.IsNullOrWhiteSpace(live.Name))
+                    {
+                        name = live.Name;
+                    }
+                }
+                else if (liveContext?.LiveRetainers is not null && liveContext.LiveRetainers.TryGetValue(retKey, out var liveState))
+                {
+                    order = liveState.SortOrder;
+                    if (!string.IsNullOrWhiteSpace(liveState.Name))
+                    {
+                        name = liveState.Name;
+                    }
                 }
             }
 

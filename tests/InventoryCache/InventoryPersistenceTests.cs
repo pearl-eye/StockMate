@@ -422,6 +422,76 @@ public sealed class InventoryPersistenceTests : IDisposable
     }
 
     [Fact]
+    public void FinalCapture_TimeoutBeforeStartMakesLateCallbackHarmless()
+    {
+        Action? queued = null;
+        var captured = false;
+        InventoryLifecycleCoordinator.RunFinalCapture(
+            () => captured = true,
+            action =>
+            {
+                queued = action;
+                return Task.Delay(TimeSpan.FromSeconds(5));
+            },
+            TimeSpan.Zero);
+
+        Assert.NotNull(queued);
+        queued();
+        Assert.False(captured);
+    }
+
+    [Fact]
+    public async Task FinalCapture_TimeoutAfterStartWaitsForCaptureToFinish()
+    {
+        using var started = new ManualResetEventSlim();
+        using var finish = new ManualResetEventSlim();
+        var dispatched = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var limit = TimeSpan.FromSeconds(5);
+        var captured = false;
+        var shutdown = Task.Run(() =>
+        {
+            InventoryLifecycleCoordinator.RunFinalCapture(
+                () =>
+                {
+                    started.Set();
+                    Assert.True(finish.Wait(limit));
+                    captured = true;
+                },
+                action =>
+                {
+                    var task = Task.Run(action);
+                    Assert.True(started.Wait(limit));
+                    dispatched.SetResult();
+                    return task;
+                },
+                TimeSpan.Zero);
+            return captured;
+        });
+
+        try
+        {
+            await dispatched.Task.WaitAsync(limit);
+            Assert.NotSame(shutdown, await Task.WhenAny(shutdown, Task.Delay(50)));
+        }
+        finally
+        {
+            finish.Set();
+        }
+
+        Assert.True(await shutdown.WaitAsync(limit));
+    }
+
+    [Fact]
+    public void FinalCapture_PropagatesOriginalCaptureError()
+    {
+        var error = new InvalidOperationException("采集失败");
+        var actual = Assert.Throws<InvalidOperationException>(() =>
+            InventoryLifecycleCoordinator.RunFinalCapture(
+                () => throw error, action => Task.Run(action), TimeSpan.FromSeconds(5)));
+        Assert.Same(error, actual);
+    }
+
+    [Fact]
     public void PendingDebouncedInventoryChangedOnExit_CapturesLoadedScopesAndPreservesUnloadedOrChangedCharacter()
     {
         var t0 = new DateTime(2026, 12, 29, 10, 40, 0, DateTimeKind.Utc);

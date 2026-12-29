@@ -42,24 +42,6 @@ public sealed class StockMateIpcProvider : IDisposable
         GameInventoryType.Inventory4,
     ];
 
-    private static readonly GameInventoryType[] ArmoryTypes =
-    [
-        GameInventoryType.EquippedItems,
-        GameInventoryType.ArmoryMainHand,
-        GameInventoryType.ArmoryOffHand,
-        GameInventoryType.ArmoryHead,
-        GameInventoryType.ArmoryBody,
-        GameInventoryType.ArmoryHands,
-        GameInventoryType.ArmoryWaist,
-        GameInventoryType.ArmoryLegs,
-        GameInventoryType.ArmoryFeets,
-        GameInventoryType.ArmoryEar,
-        GameInventoryType.ArmoryNeck,
-        GameInventoryType.ArmoryWrist,
-        GameInventoryType.ArmoryRings,
-        GameInventoryType.ArmorySoulCrystal,
-    ];
-
     private static readonly GameInventoryType[] SaddleTypes =
     [
         GameInventoryType.SaddleBag1,
@@ -321,9 +303,7 @@ public sealed class StockMateIpcProvider : IDisposable
 
         var wantedSet = new HashSet<uint>(requestedIds.Where(static id => id != 0));
         var liveContext = inventory.GetLiveContext();
-        var liveRetainers = inventory.GetRetainers();
-        var hasFreshRetainerScan = StockMateIpcPlanner.ComputeHasFreshRetainerScan(
-            snapshot, liveRetainers, inventory.SessionStartedAtUtc, liveContext.RetainerListReady);
+        var hasFreshRetainerScan = StockMateIpcPlanner.ComputeHasFreshRetainerScan(snapshot, liveContext);
 
         if (wantedSet.Count == 0)
         {
@@ -333,23 +313,9 @@ public sealed class StockMateIpcProvider : IDisposable
         var liveBag = new Dictionary<uint, (int Nq, int Hq)>();
         var hasLiveBag = this.TryReadLiveScopedCounts(BagTypes, wantedSet, liveBag);
 
+        var now = DateTime.UtcNow;
         var liveArmory = new Dictionary<uint, int>();
-        var hasLiveArmory = InventoryScanService.AreAllArmoryAndEquippedLoaded();
-        if (hasLiveArmory)
-        {
-            foreach (var type in ArmoryTypes)
-            {
-                foreach (var item in this.gameInventory.GetInventoryItems(type))
-                {
-                    if (item.IsEmpty || item.Quantity <= 0 || !wantedSet.Contains(item.BaseItemId))
-                    {
-                        continue;
-                    }
-
-                    liveArmory[item.BaseItemId] = liveArmory.GetValueOrDefault(item.BaseItemId) + item.Quantity;
-                }
-            }
-        }
+        var hasLiveArmory = inventory.TrySyncArmoryAndEquipped(now, forceTimestampUpdate: false, wantedSet, liveArmory);
 
         var liveSaddle = new Dictionary<uint, (int Nq, int Hq)>();
         var unlocked = this.plugin.LocalInventory.SaddleBagUnlocked != false;
@@ -357,22 +323,26 @@ public sealed class StockMateIpcProvider : IDisposable
         var hasLivePremiumSaddle = unlocked && liveContext.PremiumSaddleBagAvailable != false
             && this.TryReadLiveScopedCounts(PremiumSaddleTypes, wantedSet, liveSaddle);
 
-        var liveRetainerEquipped = new HashSet<uint>();
+        var liveRetainerEquipped = new List<uint>();
         var hasLiveRetainerEquipped = false;
         string? liveRetainerEquippedKey = null;
         IpcLiveRetainerOverride? liveActiveRetainer = null;
         if (inventory.ActiveRetainerKey is { } activeKey)
         {
-            if (inventory.ReadConfirmedRetainerEquipment(activeKey) is { } equipped)
+            if (inventory.TryReadConfirmedRetainerEquipment(activeKey, out var equipped))
             {
                 foreach (var item in equipped)
                 {
-                    if (!item.IsEmpty && item.Quantity > 0 && wantedSet.Contains(item.BaseItemId))
+                    if (!item.IsEmpty && item.Quantity > 0 && item.BaseItemId != 0)
                     {
                         liveRetainerEquipped.Add(item.BaseItemId);
                     }
                 }
 
+                // 关闭雇员窗口后查询会回退到缓存，因此要同步整套装备，包括已全部卸下的情况。
+                inventory.UpdateActiveRetainerEquipped(
+                    activeKey, inventory.ActiveRetainerName ?? activeKey,
+                    new RetainerEquippedCapture(true, liveRetainerEquipped), now);
                 hasLiveRetainerEquipped = true;
                 liveRetainerEquippedKey = activeKey;
             }
@@ -406,11 +376,14 @@ public sealed class StockMateIpcProvider : IDisposable
 
                 if (retainerReady && inventory.ActiveRetainerKey == activeKey)
                 {
-                    var activeInfo = liveRetainers.FirstOrDefault(r => r.RetainerKey == activeKey);
+                    LiveRetainerState? activeInfo = liveContext.LiveRetainers is not null
+                        && liveContext.LiveRetainers.TryGetValue(activeKey, out var state)
+                            ? state
+                            : null;
                     liveActiveRetainer = new IpcLiveRetainerOverride(
                         activeKey,
                         !string.IsNullOrWhiteSpace(activeInfo?.Name)
-                            ? activeInfo.Name
+                            ? activeInfo.Value.Name
                             : inventory.ActiveRetainerName ?? activeKey,
                         activeInfo?.SortOrder ?? 0,
                         activeCounts);
@@ -418,16 +391,8 @@ public sealed class StockMateIpcProvider : IDisposable
             }
         }
 
-        var ownership = this.ownershipReader.Capture(
-            DateTime.UtcNow,
-            wantedSet,
-            includeArmoireInLocations: false,
-            includeDresserInLocations: false);
-
-        var liveRetainerMap = liveRetainers.ToDictionary(
-            static r => r.RetainerKey,
-            static r => (r.SortOrder, r.Name),
-            StringComparer.Ordinal);
+        // IPC 仅需核对物品是否收录于收藏柜或投影台，跳过重复的兵装库、背包与雇员容器全量遍历。
+        var wardrobe = this.ownershipReader.CaptureWardrobePresence(now);
 
         var response = StockMateIpcPlanner.BuildQueryItemsResponse(
             characterReady: true,
@@ -448,12 +413,12 @@ public sealed class StockMateIpcProvider : IDisposable
                     hasLiveSaddle,
                     hasLivePremiumSaddle,
                     liveRetainerEquipped.Contains(id),
-                    ownership.IsInArmoire(id) || ownership.IsInGlamourDresser(id),
+                    wardrobe.IsInArmoireOrGlamourDresser(id),
                     hasLiveArmory,
                     hasLiveRetainerEquipped,
                     liveRetainerEquippedKey);
             },
-            liveRetainerMap,
+            liveRetainerMap: null,
             liveActiveRetainer,
             liveContext,
             unlocked);

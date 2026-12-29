@@ -60,6 +60,8 @@ public sealed partial class InventoryLifecycleCoordinator
     private DateTime retainerEventUtc = DateTime.MinValue;
     private DateTime lastRetainerAttemptUtc = DateTime.MinValue;
     private bool armoryRefreshRequested;
+    private bool saddleBagFreshThisSession;
+    private bool premiumSaddleBagFreshThisSession;
 
     public InventoryLifecycleCoordinator(
         InventoryCacheStore store,
@@ -152,6 +154,8 @@ public sealed partial class InventoryLifecycleCoordinator
 
         this.currentSnapshot = snapshot;
         this.changedSaddleBags = InventoryRefreshScopes.None;
+        this.saddleBagFreshThisSession = false;
+        this.premiumSaddleBagFreshThisSession = false;
 
         if (InventoryValidityEvaluator.BackfillLegacyCollectables(snapshot, this.resolveMetadata))
         {
@@ -185,6 +189,8 @@ public sealed partial class InventoryLifecycleCoordinator
         this.retainerEventUtc = DateTime.MinValue;
         this.lastRetainerAttemptUtc = DateTime.MinValue;
         this.armoryRefreshRequested = false;
+        this.saddleBagFreshThisSession = false;
+        this.premiumSaddleBagFreshThisSession = false;
     }
 
     public void UpdateCharacterName(string characterName, DateTime nowUtc)
@@ -302,6 +308,40 @@ public sealed partial class InventoryLifecycleCoordinator
         return IsDue(this.playerBagState, nowUtc, ActiveRetrySeconds);
     }
 
+    /// <summary>
+    /// 快速判断当前帧是否存在需要检查的本地容器（背包/普通鞍囊/高级鞍囊），
+    /// 避免在所有本地容器均已完成本会话同步且无待刷新状态时逐帧查询 PendingOperations 与鞍囊窗口。
+    /// </summary>
+    internal bool HasLocalRefreshWork(
+        DateTime nowUtc,
+        bool? premiumAvailable,
+        out bool checkPlayerBag,
+        out bool checkSaddleBag,
+        out bool checkPremiumSaddleBag)
+    {
+        if (this.currentSnapshot is null)
+        {
+            checkPlayerBag = false;
+            checkSaddleBag = false;
+            checkPremiumSaddleBag = false;
+            return false;
+        }
+
+        checkPlayerBag = this.playerBagState.Needed && IsDue(this.playerBagState, nowUtc, ActiveRetrySeconds);
+
+        // 鞍囊已在本会话完成完整读取且未置脏时，无需每帧探测鞍囊窗口。
+        checkSaddleBag = this.saddleBagState.Needed
+            ? IsDue(this.saddleBagState, nowUtc, ActiveRetrySeconds)
+            : !this.saddleBagFreshThisSession;
+
+        checkPremiumSaddleBag = this.CanRefreshPremiumSaddleBag(premiumAvailable)
+            && (this.premiumSaddleBagState.Needed
+                ? IsDue(this.premiumSaddleBagState, nowUtc, ActiveRetrySeconds)
+                : !this.premiumSaddleBagFreshThisSession);
+
+        return checkPlayerBag || checkSaddleBag || checkPremiumSaddleBag;
+    }
+
     public bool ShouldAttemptSaddleBagRefresh(DateTime nowUtc, bool isSaddleBagOpen)
     {
         if (this.currentSnapshot is null)
@@ -311,7 +351,7 @@ public sealed partial class InventoryLifecycleCoordinator
 
         if (!this.saddleBagState.Needed)
         {
-            if (isSaddleBagOpen && !this.IsScopeFreshThisSession(InventoryScope.SaddleBag))
+            if (isSaddleBagOpen && !this.saddleBagFreshThisSession && !this.IsScopeFreshThisSession(InventoryScope.SaddleBag))
             {
                 this.saddleBagState.Needed = true;
                 this.saddleBagState.EventUtc = nowUtc.AddSeconds(-1d);
@@ -328,24 +368,32 @@ public sealed partial class InventoryLifecycleCoordinator
         return IsDue(this.saddleBagState, nowUtc, retryInterval);
     }
 
-    public bool ShouldAttemptPremiumSaddleBagRefresh(DateTime nowUtc, bool? premiumAvailable, bool isSaddleBagOpen)
+    private bool CanRefreshPremiumSaddleBag(bool? premiumAvailable)
     {
-        if (this.currentSnapshot is null || premiumAvailable is null)
-        {
-            return false;
-        }
-
         if (premiumAvailable is false)
         {
-            // 已确认停用高级鞍囊，停止轮询但保留历史缓存记录。
             this.premiumSaddleBagState.Needed = false;
             this.premiumSaddleBagState.ForceTimestamp = false;
+        }
+        else if (premiumAvailable is true && (this.changedSaddleBags & InventoryRefreshScopes.PremiumSaddleBag) != 0)
+        {
+            // 权限短暂不可用期间停止轮询，恢复后仍需采集尚未提交的变更。
+            this.premiumSaddleBagState.Needed = true;
+        }
+
+        return premiumAvailable is true;
+    }
+
+    public bool ShouldAttemptPremiumSaddleBagRefresh(DateTime nowUtc, bool? premiumAvailable, bool isSaddleBagOpen)
+    {
+        if (this.currentSnapshot is null || !this.CanRefreshPremiumSaddleBag(premiumAvailable))
+        {
             return false;
         }
 
         if (!this.premiumSaddleBagState.Needed)
         {
-            if (isSaddleBagOpen && !this.IsScopeFreshThisSession(InventoryScope.PremiumSaddleBag))
+            if (isSaddleBagOpen && !this.premiumSaddleBagFreshThisSession && !this.IsScopeFreshThisSession(InventoryScope.PremiumSaddleBag))
             {
                 this.premiumSaddleBagState.Needed = true;
                 this.premiumSaddleBagState.EventUtc = nowUtc.AddSeconds(-1d);
@@ -534,47 +582,6 @@ public sealed partial class InventoryLifecycleCoordinator
     }
 
     /// <summary>
-    /// 更新雇员装备栏快照：实时已加载时允许合法清空；回退模式下读到空集合时保留非空历史记录。
-    /// </summary>
-    public bool UpdateRetainerEquippedIfNeeded(
-        string retainerKey,
-        string retainerName,
-        RetainerEquippedCapture capture,
-        DateTime nowUtc)
-    {
-        if (this.currentSnapshot is null || string.IsNullOrWhiteSpace(retainerKey))
-        {
-            return false;
-        }
-
-        var hasExisting = this.currentSnapshot.RetainerEquippedByKey.TryGetValue(retainerKey, out var existing);
-        if (!capture.IsLoaded && capture.ItemIds.Count == 0 && hasExisting && existing!.ItemIds.Count > 0)
-        {
-            return false;
-        }
-
-        var effectiveNow = this.EnsureSessionTimestamp(nowUtc);
-        var normalizedIds = capture.ItemIds.Where(static id => id != 0).Distinct().OrderBy(static id => id).ToList();
-        var needsUpdate = !hasExisting
-            || existing!.ScannedAtUtc < this.SessionStartedAtUtc
-            || !string.Equals(existing.RetainerName, retainerName, StringComparison.Ordinal)
-            || !existing.ItemIds.SequenceEqual(normalizedIds);
-
-        if (!needsUpdate)
-        {
-            return false;
-        }
-
-        this.currentSnapshot.RetainerEquippedByKey[retainerKey] = new RetainerEquippedSnapshot
-        {
-            RetainerName = retainerName,
-            ScannedAtUtc = effectiveNow,
-            ItemIds = normalizedIds,
-        };
-        return true;
-    }
-
-    /// <summary>
     /// 在已确认当前角色的实时雇员列表后，清理已解雇雇员的仓库页与装备栏残留记录。
     /// </summary>
     public bool PruneRemovedRetainers(IReadOnlySet<string> liveRetainerKeys, DateTime nowUtc)
@@ -656,12 +663,14 @@ public sealed partial class InventoryLifecycleCoordinator
                 break;
             case InventoryScope.SaddleBag:
                 this.changedSaddleBags &= ~InventoryRefreshScopes.SaddleBag;
+                this.saddleBagFreshThisSession = true;
                 this.saddleBagState.Needed = false;
                 this.saddleBagState.ForceTimestamp = false;
                 this.saddleBagState.LastAttemptUtc = nowUtc;
                 break;
             case InventoryScope.PremiumSaddleBag:
                 this.changedSaddleBags &= ~InventoryRefreshScopes.PremiumSaddleBag;
+                this.premiumSaddleBagFreshThisSession = true;
                 this.premiumSaddleBagState.Needed = false;
                 this.premiumSaddleBagState.ForceTimestamp = false;
                 this.premiumSaddleBagState.LastAttemptUtc = nowUtc;

@@ -2,10 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Dalamud.Game.Inventory;
-using Dalamud.Game.Inventory.InventoryEventArgTypes;
 using FFXIVClientStructs.FFXIV.Client.Game;
 using FFXIVClientStructs.FFXIV.Client.UI.Misc;
-using StockMate.Achievements;
 using CsPlayerState = FFXIVClientStructs.FFXIV.Client.Game.UI.PlayerState;
 using CsUIState = FFXIVClientStructs.FFXIV.Client.Game.UI.UIState;
 using ExcelCabinet = Lumina.Excel.Sheets.Cabinet;
@@ -14,6 +12,9 @@ namespace StockMate.Inventory;
 
 public sealed partial class InventoryScanService
 {
+    private bool activeRetainerNamePending;
+    private bool retainerEquipmentPending;
+
     /// <summary>
     /// 供自动扫描状态机在目标雇员界面稳定后，定点采集该雇员的 7 页仓库快照。
     /// </summary>
@@ -83,10 +84,15 @@ public sealed partial class InventoryScanService
         var now = DateTime.UtcNow;
         var retainerKey = InventoryKeys.AnonymizeId(currentRetainerId);
         var (retainerName, retainerOrder, liveItemCount, confirmedInLiveList, liveRetainerKeys) =
-            ResolveRetainerDetails(currentRetainerId, retainerKey);
+            this.ResolveRetainerDetails(currentRetainerId, retainerKey, forceRefresh: true);
+
+        if (this.activeRetainerId != currentRetainerId)
+        {
+            this.retainerEquippedChangeVersion++;
+        }
 
         this.activeRetainerId = currentRetainerId;
-        this.ActiveRetainerName = retainerName;
+        this.SetActiveRetainerName(retainerKey, retainerName);
 
         var effectiveExpected = expectedItemCount > 0 ? expectedItemCount : (liveItemCount ?? 0);
 
@@ -162,19 +168,36 @@ public sealed partial class InventoryScanService
         }
 
         this.lastScannedRetainerId = this.activeRetainerId;
+        this.retainerEquipmentPending = equippedCapture is not { IsLoaded: true };
+        this.InvalidateLiveContext();
         return true;
     }
 
     internal GameInventoryItem[]? ReadConfirmedRetainerEquipment(string expectedKey)
     {
+        return this.TryReadConfirmedRetainerEquipment(expectedKey, out var items)
+            ? items.ToArray()
+            : null;
+    }
+
+    internal bool TryReadConfirmedRetainerEquipment(string expectedKey, out ReadOnlySpan<GameInventoryItem> items)
+    {
         const GameInventoryType type = GameInventoryType.RetainerEquippedItems;
         if (!IsContainerLoaded(type))
         {
-            return null;
+            items = default;
+            return false;
         }
 
-        var items = this.gameInventory.GetInventoryItems(type).ToArray();
-        return items.Length > 0 && this.ActiveRetainerKey == expectedKey ? items : null;
+        var span = this.gameInventory.GetInventoryItems(type);
+        if (span.Length > 0 && this.ActiveRetainerKey == expectedKey)
+        {
+            items = span;
+            return true;
+        }
+
+        items = default;
+        return false;
     }
 
     private RetainerEquippedCapture? TryReadActiveRetainerEquipped(bool requireLoadedFlag)
@@ -233,6 +256,11 @@ public sealed partial class InventoryScanService
         }
 
         var captured = this.TryRefreshPlayerScopeAtomic(scope, types, DateTime.UtcNow, out var failedPage);
+        if (captured)
+        {
+            this.InvalidateLiveContext();
+        }
+
         reason = captured ? string.Empty : failedPage > 0
             ? $"{InventoryKeys.GetScopeTitle(scope)}第 {failedPage} 页尚未完整加载。"
             : $"无法更新{InventoryKeys.GetScopeTitle(scope)}缓存。";
@@ -281,6 +309,12 @@ public sealed partial class InventoryScanService
         var currentRetainerId = GetActiveRetainerId();
         if (currentRetainerId == 0)
         {
+            if (this.activeRetainerId != 0)
+            {
+                this.retainerEquippedChangeVersion++;
+                this.cachedRetainers = null;
+            }
+
             this.activeRetainerId = 0;
             this.lastScannedRetainerId = 0;
             this.activeRetainerDetectedAtUtc = default;
@@ -294,19 +328,35 @@ public sealed partial class InventoryScanService
             return;
         }
 
-        if (this.activeRetainerId != currentRetainerId)
+        var retainerChanged = this.activeRetainerId != currentRetainerId;
+        if (retainerChanged)
         {
             this.activeRetainerDetectedAtUtc = now;
+            this.activeRetainerId = currentRetainerId;
+            this.retainerEquippedChangeVersion++;
+            this.cachedRetainers = null;
         }
 
-        this.activeRetainerId = currentRetainerId;
+        var alreadyScannedActive = this.lastScannedRetainerId == currentRetainerId;
+        var needsScan = retainerChanged || !alreadyScannedActive || this.lifecycle.RetainerRefreshRequested;
+        if (!needsScan && this.retainerEquipmentPending
+            && this.TryReadActiveRetainerEquipped(requireLoadedFlag: true) is { } equipped
+            && this.ActiveRetainerKey is { } key)
+        {
+            this.UpdateActiveRetainerEquipped(key, this.ActiveRetainerName ?? key, equipped, now);
+            this.retainerEquipmentPending = false;
+        }
+
+        if (!needsScan && !this.activeRetainerNamePending)
+        {
+            return;
+        }
+
         var retainerKey = InventoryKeys.AnonymizeId(currentRetainerId);
         var (retainerName, retainerOrder, liveItemCount, confirmedInLiveList, liveRetainerKeys) =
-            ResolveRetainerDetails(currentRetainerId, retainerKey);
-        this.ActiveRetainerName = retainerName;
+            this.ResolveRetainerDetails(currentRetainerId, retainerKey, forceRefresh: false);
+        this.SetActiveRetainerName(retainerKey, retainerName);
 
-        var alreadyScannedActive = this.lastScannedRetainerId == currentRetainerId;
-        var needsScan = !alreadyScannedActive || this.lifecycle.RetainerRefreshRequested;
         if (!needsScan)
         {
             return;
@@ -394,15 +444,18 @@ public sealed partial class InventoryScanService
     /// 当已装备栏与全部 13 个兵装库容器均已加载时，将其物品 ID 同步到当前角色快照。
     /// 任一容器尚未加载时跳过写入，保护已有兵装库缓存不被残缺读取覆写。
     /// </summary>
-    public unsafe bool TrySyncArmoryAndEquipped(DateTime nowUtc, bool forceTimestampUpdate = false)
+    public bool TrySyncArmoryAndEquipped(DateTime nowUtc, bool forceTimestampUpdate = false) =>
+        this.TrySyncArmoryAndEquipped(nowUtc, forceTimestampUpdate, null, null);
+
+    internal bool TrySyncArmoryAndEquipped(
+        DateTime nowUtc, bool forceTimestampUpdate, HashSet<uint>? requested, Dictionary<uint, int>? counts)
     {
-        var snapshot = this.CurrentSnapshot;
-        if (!this.IsLoggedIn || snapshot is null || !AreAllArmoryAndEquippedLoaded())
+        if (!this.IsLoggedIn || this.CurrentSnapshot is null || !AreAllArmoryAndEquippedLoaded())
         {
             return false;
         }
 
-        var uniqueIds = new HashSet<uint>();
+        this.armoryScratchSet.Clear();
         for (var i = 0; i < ArmoryAndEquippedTypes.Length; i++)
         {
             var items = this.gameInventory.GetInventoryItems(ArmoryAndEquippedTypes[i]);
@@ -413,33 +466,22 @@ public sealed partial class InventoryScanService
                     continue;
                 }
 
-                if (item.BaseItemId != 0)
+                var baseId = item.BaseItemId;
+                if (counts is not null && requested?.Contains(baseId) == true)
                 {
-                    uniqueIds.Add(item.BaseItemId);
+                    counts[baseId] = counts.GetValueOrDefault(baseId) + item.Quantity;
                 }
+
+                if (baseId != 0) this.armoryScratchSet.Add(baseId);
             }
         }
 
-        var sortedIds = uniqueIds.ToList();
-        sortedIds.Sort();
-
-        var needsUpdate = snapshot.ArmoryScannedAtUtc == default
-            || snapshot.ArmoryScannedAtUtc < this.SessionStartedAtUtc
-            || forceTimestampUpdate
-            || !snapshot.ArmoryAndEquippedItemIds.SequenceEqual(sortedIds);
-
-        this.lifecycle.ArmoryRefreshRequested = false;
-        if (needsUpdate)
-        {
-            var effectiveNow = nowUtc >= this.SessionStartedAtUtc ? nowUtc : this.SessionStartedAtUtc;
-            snapshot.ArmoryAndEquippedItemIds = sortedIds;
-            snapshot.ArmoryScannedAtUtc = effectiveNow;
-            snapshot.UpdatedAtUtc = effectiveNow;
-            this.lifecycle.MarkDirty(effectiveNow);
-        }
-
+        this.CommitArmoryAndEquipped(this.armoryScratchSet, nowUtc, forceTimestampUpdate);
         return true;
     }
+
+    internal void CommitArmoryAndEquipped(HashSet<uint> itemIds, DateTime nowUtc, bool forceTimestampUpdate = false) =>
+        this.lifecycle.CommitArmoryAndEquipped(itemIds, nowUtc, forceTimestampUpdate);
 
     /// <summary>
     /// 若当前内存中收藏柜（爱藏品柜）或投影台已加载，将其内容同步并持久化到当前角色快照中。
@@ -452,7 +494,7 @@ public sealed partial class InventoryScanService
         }
     }
 
-    internal unsafe (bool CabinetLive, bool CabinetSynced, HashSet<uint>? DresserItems) ReadAndSyncWardrobe(
+    internal unsafe WardrobeSyncResult ReadAndSyncWardrobe(
         DateTime nowUtc, bool forceTimestampUpdate = false)
     {
         if (!this.IsLoggedIn)
@@ -460,83 +502,76 @@ public sealed partial class InventoryScanService
             return default;
         }
 
-        var sessionStart = this.SessionStartedAtUtc;
-        var effectiveNow = nowUtc >= sessionStart ? nowUtc : sessionStart;
-
-        bool ShouldUpdate(List<uint> cached, List<uint> live, DateTime scannedAt) =>
-            scannedAt == default
-            || scannedAt < sessionStart
-            || forceTimestampUpdate
-            || !cached.SequenceEqual(live);
-
         var snapshot = this.CurrentSnapshot;
         var uiState = CsUIState.Instance();
         var cabinetLive = uiState is not null && uiState->Cabinet.IsCabinetLoaded();
-        var cabinetSynced = false;
-        if (cabinetLive && snapshot is not null)
+        ReadOnlySpan<byte> cabinetRawBytes = default;
+        if (cabinetLive)
         {
-            var cabinetRowIds = this.EnsureCabinetRowIds();
-            if (cabinetRowIds.Length > 0)
+            ref var unlockedVec = ref uiState->Cabinet.UnlockedItems;
+            if (unlockedVec.First is not null && unlockedVec.Count > 0)
             {
-                var unlocked = new List<uint>();
-                for (var i = 0; i < cabinetRowIds.Length; i++)
-                {
-                    var rowId = cabinetRowIds[i];
-                    if (uiState->Cabinet.IsItemInCabinet(rowId))
-                    {
-                        unlocked.Add(rowId);
-                    }
-                }
-
-                cabinetSynced = true;
-                if (ShouldUpdate(snapshot.ArmoireCabinetRowIds, unlocked, snapshot.ArmoireScannedAtUtc))
-                {
-                    snapshot.ArmoireCabinetRowIds = unlocked;
-                    snapshot.ArmoireScannedAtUtc = effectiveNow;
-                    snapshot.UpdatedAtUtc = effectiveNow;
-                    this.lifecycle.MarkDirty(effectiveNow);
-                }
+                cabinetRawBytes = unlockedVec.AsSpan();
             }
         }
 
         var mirage = MirageManager.Instance();
-        if (mirage is null || !mirage->PrismBoxLoaded)
+        var prismBoxLoaded = mirage is not null && mirage->PrismBoxLoaded;
+        ReadOnlySpan<uint> prismBoxRawIds = prismBoxLoaded ? mirage->PrismBoxItemIds : default;
+
+        var result = this.wardrobeCoordinator.Sync(
+            snapshot,
+            this.SessionStartedAtUtc,
+            nowUtc,
+            forceTimestampUpdate,
+            cabinetLive,
+            cabinetRawBytes,
+            (Service: this, UiStatePtr: (nint)uiState),
+            static state => state.Service.ReadLiveCabinetUnlockedRowIds((CsUIState*)state.UiStatePtr),
+            prismBoxLoaded,
+            prismBoxRawIds,
+            out var modified);
+
+        if (modified && snapshot is not null)
         {
-            return (cabinetLive, cabinetSynced, null);
+            this.lifecycle.MarkDirty(snapshot.UpdatedAtUtc);
         }
 
-        var uniqueItems = new HashSet<uint>();
-        var prismBoxItemIds = mirage->PrismBoxItemIds;
-        for (var i = 0; i < prismBoxItemIds.Length; i++)
-        {
-            var baseId = AchievementArmoireEvaluator.NormalizePrismBoxItemId(prismBoxItemIds[i]);
-            if (baseId != 0)
-            {
-                uniqueItems.Add(baseId);
-            }
-        }
-
-        if (snapshot is not null)
-        {
-            var sortedItems = uniqueItems.ToList();
-            sortedItems.Sort();
-            if (ShouldUpdate(snapshot.GlamourDresserItemIds, sortedItems, snapshot.GlamourDresserScannedAtUtc))
-            {
-                snapshot.GlamourDresserItemIds = sortedItems;
-                snapshot.GlamourDresserScannedAtUtc = effectiveNow;
-                snapshot.UpdatedAtUtc = effectiveNow;
-                this.lifecycle.MarkDirty(effectiveNow);
-            }
-        }
-
-        return (cabinetLive, cabinetSynced, uniqueItems);
+        return result;
     }
 
-    private uint[] EnsureCabinetRowIds()
+    private unsafe List<uint>? ReadLiveCabinetUnlockedRowIds(CsUIState* uiState)
     {
-        if (this.allCabinetRowIds is not null)
+        var cabinetMap = this.GetCabinetItems();
+        if (uiState is null || cabinetMap is null)
         {
-            return this.allCabinetRowIds;
+            return null;
+        }
+
+        var unlocked = new List<uint>(Math.Max(16, this.CurrentSnapshot?.ArmoireCabinetRowIds.Count ?? 0));
+        foreach (var rowId in cabinetMap.Keys)
+        {
+            if (uiState->Cabinet.IsItemInCabinet(rowId))
+            {
+                unlocked.Add(rowId);
+            }
+        }
+
+        unlocked.Sort();
+        return unlocked;
+    }
+
+    private static unsafe bool IsPrismBoxLoaded()
+    {
+        var mirage = MirageManager.Instance();
+        return mirage is not null && mirage->PrismBoxLoaded;
+    }
+
+    internal IReadOnlyDictionary<uint, uint>? GetCabinetItems()
+    {
+        if (this.cabinetItems is not null)
+        {
+            return this.cabinetItems;
         }
 
         try
@@ -544,26 +579,30 @@ public sealed partial class InventoryScanService
             var sheet = this.dataManager.GetExcelSheet<ExcelCabinet>();
             if (sheet is null)
             {
-                return [];
+                return null;
             }
 
-            var list = new List<uint>();
+            var items = new Dictionary<uint, uint>();
             foreach (var row in sheet)
             {
                 if (row.RowId != 0 && row.Item.RowId != 0)
                 {
-                    list.Add(row.RowId);
+                    items[row.RowId] = row.Item.RowId;
                 }
             }
 
-            list.Sort();
-            this.allCabinetRowIds = list.ToArray();
-            return this.allCabinetRowIds;
+            if (items.Count == 0)
+            {
+                return null;
+            }
+
+            this.cabinetItems = items;
+            return this.cabinetItems;
         }
         catch (Exception ex)
         {
             this.log.Debug(ex, "[StockMate] 读取 Cabinet 表行号失败。");
-            return [];
+            return null;
         }
     }
 
@@ -697,10 +736,17 @@ public sealed partial class InventoryScanService
         return itemOrderModule is not null ? itemOrderModule->ActiveRetainerId : 0UL;
     }
 
-    private static unsafe (string Name, int? SortOrder, int? ExpectedItemCount, bool ConfirmedInLiveList, HashSet<string>? LiveKeys)
-        ResolveRetainerDetails(ulong retainerId, string retainerKey)
+    private void SetActiveRetainerName(string key, string name)
     {
-        var retainers = EnumerateRetainers();
+        // 仓库可能先于雇员列表就绪。占位名不能阻止下一轮查询真实名称。
+        this.ActiveRetainerName = name;
+        this.activeRetainerNamePending = string.Equals(name, UnnamedRetainer(key), StringComparison.Ordinal);
+    }
+
+    private (string Name, int? SortOrder, int? ExpectedItemCount, bool ConfirmedInLiveList, HashSet<string>? LiveKeys)
+        ResolveRetainerDetails(ulong retainerId, string retainerKey, bool forceRefresh)
+    {
+        this.GetLiveContextWithTargets(out var retainers, forceRefresh);
         if (retainers.Count == 0)
         {
             return (UnnamedRetainer(retainerKey), null, null, false, null);
@@ -738,59 +784,4 @@ public sealed partial class InventoryScanService
         var two = this.gameGui.GetAddonByName("InventoryBuddy2", 1);
         return !two.IsNull && two.IsVisible;
     }
-
-    private static InventoryRefreshScopes ClassifyChangedScopes(IReadOnlyCollection<InventoryEventArgs> events)
-    {
-        if (events.Count == 0)
-        {
-            return InventoryRefreshScopes.AllContainers;
-        }
-
-        var scopes = InventoryRefreshScopes.None;
-        foreach (var ev in events)
-        {
-            switch (ev)
-            {
-                case InventoryItemAddedArgs added:
-                    scopes |= MapInventoryTypeToScope(added.Inventory);
-                    break;
-                case InventoryItemChangedArgs changed:
-                    scopes |= MapInventoryTypeToScope(changed.Inventory);
-                    break;
-                case InventoryItemRemovedArgs removed:
-                    scopes |= MapInventoryTypeToScope(removed.Inventory);
-                    break;
-                case InventoryComplexEventArgs complex:
-                    scopes |= MapInventoryTypeToScope(complex.SourceInventory);
-                    scopes |= MapInventoryTypeToScope(complex.TargetInventory);
-                    break;
-                default:
-                    scopes |= InventoryRefreshScopes.AllContainers;
-                    break;
-            }
-        }
-
-        return scopes;
-    }
-
-    private static InventoryRefreshScopes MapInventoryTypeToScope(GameInventoryType type) => type switch
-    {
-        GameInventoryType.Inventory1 or GameInventoryType.Inventory2 or GameInventoryType.Inventory3 or GameInventoryType.Inventory4 =>
-            InventoryRefreshScopes.PlayerBag,
-        GameInventoryType.SaddleBag1 or GameInventoryType.SaddleBag2 =>
-            InventoryRefreshScopes.SaddleBag,
-        GameInventoryType.PremiumSaddleBag1 or GameInventoryType.PremiumSaddleBag2 =>
-            InventoryRefreshScopes.PremiumSaddleBag,
-        GameInventoryType.RetainerPage1 or GameInventoryType.RetainerPage2 or GameInventoryType.RetainerPage3
-            or GameInventoryType.RetainerPage4 or GameInventoryType.RetainerPage5 or GameInventoryType.RetainerPage6
-            or GameInventoryType.RetainerPage7 or GameInventoryType.RetainerEquippedItems =>
-            InventoryRefreshScopes.Retainer,
-        GameInventoryType.EquippedItems or GameInventoryType.ArmoryMainHand or GameInventoryType.ArmoryOffHand
-            or GameInventoryType.ArmoryHead or GameInventoryType.ArmoryBody or GameInventoryType.ArmoryHands
-            or GameInventoryType.ArmoryWaist or GameInventoryType.ArmoryLegs or GameInventoryType.ArmoryFeets
-            or GameInventoryType.ArmoryEar or GameInventoryType.ArmoryNeck or GameInventoryType.ArmoryWrist
-            or GameInventoryType.ArmoryRings or GameInventoryType.ArmorySoulCrystal =>
-            InventoryRefreshScopes.Armory,
-        _ => InventoryRefreshScopes.None,
-    };
 }

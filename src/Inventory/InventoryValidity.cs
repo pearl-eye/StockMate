@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
 
 namespace StockMate.Inventory;
 
@@ -63,6 +64,9 @@ public sealed class InventoryLiveContext
     /// 高级陆行鸟鞍囊开通状态：true 为已开通，false 为已停用，null 为尚未加载。
     /// </summary>
     public bool? PremiumSaddleBagAvailable { get; init; }
+
+    /// <summary>由上下文缓存预计算的稳定签名；手动构造时为空，按需计算。</summary>
+    internal int? PrecomputedSignature { get; init; }
 
     public static InventoryLiveContext FromRetainerMap(
         IReadOnlyDictionary<string, (int SortOrder, string Name)>? retainerMap,
@@ -203,17 +207,46 @@ public static class InventoryValidityEvaluator
     public static bool CanExecuteDisposalOrWithdraw(InventoryContainerAvailability availability) =>
         availability is InventoryContainerAvailability.Available or InventoryContainerAvailability.Unconfirmed;
 
+    [InlineArray(8)]
+    private struct PageSlotBuffer
+    {
+        private ContainerSnapshot? slot0;
+    }
+
     public static LogicalContainerStatus EvaluateLogicalContainer(
         CharacterInventorySnapshot? snapshot,
         InventoryScope scope,
         string? retainerKey,
         InventoryLiveContext? context)
     {
-        var pages = new List<ContainerSnapshot>();
+        var expectedPages = GetExpectedPageCount(scope);
+        if (expectedPages > 8)
+        {
+            var overflowPages = new List<ContainerSnapshot>();
+            if (snapshot is not null)
+            {
+                foreach (var container in snapshot.Containers)
+                {
+                    if (container.Scope == scope
+                        && (scope != InventoryScope.Retainer
+                            || string.Equals(container.RetainerKey, retainerKey, StringComparison.Ordinal)))
+                    {
+                        overflowPages.Add(container);
+                    }
+                }
+            }
+
+            return EvaluateLogicalContainerPages(scope, retainerKey, overflowPages, context);
+        }
+
+        PageSlotBuffer validPages = default;
+        ContainerSnapshot? firstPage = null;
         if (snapshot is not null)
         {
-            foreach (var container in snapshot.Containers)
+            var containers = snapshot.Containers;
+            for (var i = 0; i < containers.Count; i++)
             {
+                var container = containers[i];
                 if (container.Scope != scope)
                 {
                     continue;
@@ -225,11 +258,22 @@ public static class InventoryValidityEvaluator
                     continue;
                 }
 
-                pages.Add(container);
+                firstPage ??= container;
+                var pageIndex = container.Page - 1;
+                if ((uint)pageIndex >= (uint)expectedPages)
+                {
+                    continue;
+                }
+
+                var existing = validPages[pageIndex];
+                if (existing is null || container.LastScannedAtUtc > existing.LastScannedAtUtc)
+                {
+                    validPages[pageIndex] = container;
+                }
             }
         }
 
-        return EvaluateLogicalContainerPages(scope, retainerKey, pages, context);
+        return BuildLogicalContainerStatus(scope, retainerKey, expectedPages, validPages, firstPage, context);
     }
 
     public static LogicalContainerStatus EvaluateLogicalContainerPages(
@@ -239,34 +283,77 @@ public static class InventoryValidityEvaluator
         InventoryLiveContext? context)
     {
         var expectedPages = GetExpectedPageCount(scope);
-        var availability = EvaluateAvailability(scope, retainerKey, context);
-
-        var displayName = ResolveLogicalDisplayName(scope, retainerKey, pages, context, out var sortOrder);
-        var validPages = new Dictionary<int, ContainerSnapshot>();
-        foreach (var page in pages)
+        if (expectedPages <= 8)
         {
+            PageSlotBuffer validPages = default;
+            ContainerSnapshot? firstPage = pages.Count > 0 ? pages[0] : null;
+            for (var i = 0; i < pages.Count; i++)
+            {
+                var page = pages[i];
+                var pageIndex = page.Page - 1;
+                if ((uint)pageIndex >= (uint)expectedPages)
+                {
+                    continue;
+                }
+
+                var existing = validPages[pageIndex];
+                if (existing is null || page.LastScannedAtUtc > existing.LastScannedAtUtc)
+                {
+                    validPages[pageIndex] = page;
+                }
+            }
+
+            return BuildLogicalContainerStatus(scope, retainerKey, expectedPages, validPages, firstPage, context);
+        }
+
+        var availability = EvaluateAvailability(scope, retainerKey, context);
+        var displayName = ResolveLogicalDisplayName(scope, retainerKey, pages.Count > 0 ? pages[0] : null, context, out var sortOrder);
+        var validDict = new Dictionary<int, ContainerSnapshot>();
+        for (var i = 0; i < pages.Count; i++)
+        {
+            var page = pages[i];
             if (page.Page < 1 || page.Page > expectedPages)
             {
                 continue;
             }
 
-            if (!validPages.TryGetValue(page.Page, out var existing)
+            if (!validDict.TryGetValue(page.Page, out var existing)
                 || page.LastScannedAtUtc > existing.LastScannedAtUtc)
             {
-                validPages[page.Page] = page;
+                validDict[page.Page] = page;
             }
         }
 
-        var presentCount = validPages.Count;
+        return FinalizeLogicalContainerStatus(scope, retainerKey, displayName, sortOrder, availability, expectedPages, validDict.Values, context);
+    }
+
+    private static LogicalContainerStatus BuildLogicalContainerStatus(
+        InventoryScope scope,
+        string? retainerKey,
+        int expectedPages,
+        PageSlotBuffer validPages,
+        ContainerSnapshot? firstPage,
+        InventoryLiveContext? context)
+    {
+        var availability = EvaluateAvailability(scope, retainerKey, context);
+        var displayName = ResolveLogicalDisplayName(scope, retainerKey, firstPage, context, out var sortOrder);
         var sessionStart = context?.SessionStartedAtUtc;
+        var presentCount = 0;
         var freshCount = 0;
         var hasCollectableMetadata = true;
         DateTime? oldest = null;
         DateTime? latest = null;
         var itemCount = 0;
 
-        foreach (var page in validPages.Values)
+        for (var i = 0; i < expectedPages; i++)
         {
+            var page = validPages[i];
+            if (page is null)
+            {
+                continue;
+            }
+
+            presentCount++;
             itemCount += page.Items.Count;
             if (!page.HasCollectableMetadata && page.Items.Count > 0)
             {
@@ -292,6 +379,99 @@ public static class InventoryValidityEvaluator
             }
         }
 
+        return ComposeLogicalContainerStatus(
+            scope,
+            retainerKey,
+            displayName,
+            sortOrder,
+            availability,
+            expectedPages,
+            presentCount,
+            freshCount,
+            hasCollectableMetadata,
+            oldest,
+            latest,
+            itemCount,
+            sessionStart);
+    }
+
+    private static LogicalContainerStatus FinalizeLogicalContainerStatus(
+        InventoryScope scope,
+        string? retainerKey,
+        string displayName,
+        int sortOrder,
+        InventoryContainerAvailability availability,
+        int expectedPages,
+        IEnumerable<ContainerSnapshot> validPages,
+        InventoryLiveContext? context)
+    {
+        var sessionStart = context?.SessionStartedAtUtc;
+        var presentCount = 0;
+        var freshCount = 0;
+        var hasCollectableMetadata = true;
+        DateTime? oldest = null;
+        DateTime? latest = null;
+        var itemCount = 0;
+
+        foreach (var page in validPages)
+        {
+            presentCount++;
+            itemCount += page.Items.Count;
+            if (!page.HasCollectableMetadata && page.Items.Count > 0)
+            {
+                hasCollectableMetadata = false;
+            }
+
+            if (page.LastScannedAtUtc != default)
+            {
+                if (!oldest.HasValue || page.LastScannedAtUtc < oldest.Value)
+                {
+                    oldest = page.LastScannedAtUtc;
+                }
+
+                if (!latest.HasValue || page.LastScannedAtUtc > latest.Value)
+                {
+                    latest = page.LastScannedAtUtc;
+                }
+            }
+
+            if (IsPageFresh(page, sessionStart))
+            {
+                freshCount++;
+            }
+        }
+
+        return ComposeLogicalContainerStatus(
+            scope,
+            retainerKey,
+            displayName,
+            sortOrder,
+            availability,
+            expectedPages,
+            presentCount,
+            freshCount,
+            hasCollectableMetadata,
+            oldest,
+            latest,
+            itemCount,
+            sessionStart);
+    }
+
+    private static LogicalContainerStatus ComposeLogicalContainerStatus(
+        InventoryScope scope,
+        string? retainerKey,
+        string displayName,
+        int sortOrder,
+        InventoryContainerAvailability availability,
+        int expectedPages,
+        int presentCount,
+        int freshCount,
+        bool hasCollectableMetadata,
+        DateTime? oldest,
+        DateTime? latest,
+        int itemCount,
+        DateTime? sessionStart)
+    {
         var staleCount = presentCount - freshCount;
         InventoryDataFreshness freshness;
         if (availability == InventoryContainerAvailability.Removed
@@ -494,7 +674,7 @@ public static class InventoryValidityEvaluator
     private static string ResolveLogicalDisplayName(
         InventoryScope scope,
         string? retainerKey,
-        IReadOnlyList<ContainerSnapshot> pages,
+        ContainerSnapshot? first,
         InventoryLiveContext? context,
         out int sortOrder)
     {
@@ -508,7 +688,6 @@ public static class InventoryValidityEvaluator
                 return string.IsNullOrWhiteSpace(live.Name) ? retainerKey : live.Name;
             }
 
-            var first = pages.FirstOrDefault();
             sortOrder = first?.RetainerOrder ?? int.MaxValue;
             return !string.IsNullOrWhiteSpace(first?.RetainerName)
                 ? first!.RetainerName!
