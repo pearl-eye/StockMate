@@ -197,7 +197,8 @@ public sealed class Plugin : IAsyncDalamudPlugin
                 chatGui,
                 log,
                 this.Inventory,
-                () => this.IsAnyOtherAutomationRunning(this.RetainerOrganization));
+                () => this.IsAnyOtherAutomationRunning(this.RetainerOrganization),
+                this.BellInteract);
             rollback.Register("RetainerOrganization", () => this.RetainerOrganization.Dispose());
             this.RetainerSwap = new RetainerSwapService(
                 framework,

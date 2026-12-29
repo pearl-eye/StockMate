@@ -22,6 +22,23 @@ internal sealed record ActiveSlotMove<TItem, TKind>(
 
 internal static class SlotTransferExecutor
 {
+    // 仅操作调用者已经选定的两格。发送前复核，避免按物品 ID 再查找时误取同款自留堆。
+    internal static bool TryLaunchChecked(uint itemId, bool hq, LiveSlotSpec source,
+        LiveSlotSpec destination, out int returnCode)
+    {
+        returnCode = -1;
+        return source.Quantity > 0 && !RetainerAddonHelper.HasPendingInventoryOperations()
+            && Matches(source) && Matches(destination)
+            && RetainerAddonHelper.TryMoveLiveSlot((InventoryType)source.ContainerKey, source.Slot,
+                (InventoryType)destination.ContainerKey, destination.Slot, out returnCode);
+
+        bool Matches(LiveSlotSpec spec) =>
+            RetainerAddonHelper.TryReadLiveSlotDetailed((InventoryType)spec.ContainerKey, spec.Slot,
+                out var id, out var quality, out var quantity, out var collectable, out var loaded)
+            && loaded && !collectable && quantity == spec.Quantity
+            && (quantity == 0 ? id == 0 : id == itemId && quality == hq);
+    }
+
     internal static bool TryLaunch<TItem, TKind>(
         TItem item, TKind kind, uint itemId, bool moveIsHq, uint stackSize, string label,
         InventoryScope srcScope, string srcLabel, InventoryScope dstScope, string dstLabel,

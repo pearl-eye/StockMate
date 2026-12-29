@@ -111,6 +111,21 @@ internal static unsafe partial class RetainerAddonHelper
         _ => -1,
     };
 
+    // 仅当跨仓整理临时退出了原有鞍囊、重新打开后页签发生变化时使用。
+    internal static bool TryRestoreSaddleBagTab(IGameGui gui, InventoryWindow original, InventoryWindow current)
+    {
+        var state = GetInventoryWindow(gui, true);
+        if (original.Layout != InventoryBuddyAddon || current.Layout != original.Layout
+            || original.TabIndex is not (0 or 1) || (original.TabIndex == 1 && !StockMate.Inventory.InventoryScanService.IsPremiumSaddleBagAvailable())
+            || !state.CanHide || state.Window != current)
+        {
+            return false;
+        }
+
+        ((AddonInventoryBuddy*)current.Address)->SetTab((byte)original.TabIndex);
+        return true;
+    }
+
     // 仅用于游戏收起鞍囊时连带关闭、随后由本次操作恢复的原背包。
     internal static bool TryRestorePlayerBagTab(IGameGui gui, InventoryWindow original, InventoryWindow current)
     {

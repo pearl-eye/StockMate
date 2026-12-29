@@ -1,416 +1,467 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using FFXIVClientStructs.FFXIV.Client.Game;
 using StockMate.Inventory;
-using static StockMate.Automation.AutomationTimings;
+using StockMate.Rules;
+using static StockMate.Automation.OrganizationTransfer;
+using static StockMate.Inventory.OrganizationStorageKeys;
 
 namespace StockMate.Automation;
 
 public sealed partial class RetainerOrganizationService
 {
-    private void StartCurrentVisit(DateTime now)
+    private sealed class Runtime(RetainerOrganizationService owner, OrganizationAccess initialAccess,
+        IReadOnlyList<OrganizationMoveEntry> selected) : IOrganizationRuntime
     {
-        this.mutatedInCurrentVisit = false;
-        var visit = this.currentRoundVisits[this.currentVisitIndex];
-        this.retainerTaskIndex = 0;
+        private readonly InventoryScanService inventory = owner.inventory;
+        private readonly RetainerNavigationDriver navigation = owner.navigation;
+        private readonly OrganizationWindows windows = owner.windows;
+        private readonly RestockWindow original = owner.navigation.CurrentRestockWindow();
+        private readonly LocalInventorySession session = new(owner.playerState.ContentId,
+            owner.clientState.TerritoryType, owner.inventory.SessionStartedAtUtc);
+        private readonly Dictionary<string, string> names = owner.inventory.GetOrganizationStorageTargets()
+            .ToDictionary(t => t.StorageKey, t => t.Name);
+        private readonly HashSet<string> uniqueTargets = selected.Where(e => e.IsUnique)
+            .SelectMany(e => e.RuleCandidateRetainerKeys).ToHashSet(StringComparer.Ordinal);
+        private readonly Dictionary<string, HashSet<uint>> equipment = [];
+        private readonly HashSet<string> mutatedRetainers = [];
+        private OrganizationAccess access = initialAccess;
+        private AutoScanRetainerTarget? active;
+        private bool opening;
+        private bool closing;
+        private bool restoringRetainer;
+        private DateTime readySince;
+        private string? lastRead;
+        private bool dirty;
 
-        var label = visit.Kind switch
-        {
-            VisitKind.SourceRetrieve => "取出待转存的物品",
-            VisitKind.SortOnly => "自动整理仓库",
-            _ => "存入物品",
-        };
-        var target = visit.Retainer;
-        this.navigation.BeginOpen(target.RetainerId, target.Name, target.SortOrder, target.IsAvailable,
-            openWarehouse: true, $"正在选择雇员（{label}）", now);
-        this.EnterState(ExecState.NavigatingToRetainer, now);
-    }
+        public bool Pending => RetainerAddonHelper.HasPendingInventoryOperations();
+        public string Name(string key) => key == Bag ? "玩家背包" : this.names.GetValueOrDefault(key, "目标仓库");
 
-    private void TickNavigatingToRetainer(DateTime now)
-    {
-        var outcome = this.navigation.TickOpen(now, out var step, out var error);
-        this.CurrentStepDescription = step;
-        if (outcome == NavOpenOutcome.Ready)
+        public bool Check(out string reason)
         {
-            this.EnterState(ExecState.RetainerExecuteMove, now);
-        }
-        else if (outcome is NavOpenOutcome.Failed or NavOpenOutcome.Unavailable)
-        {
-            this.Finish(OrganizationExecStatus.Aborted, error, printChat: true);
-        }
-    }
-
-    private unsafe void TickRetainerExecuteMove(DateTime now)
-    {
-        var visit = this.currentRoundVisits[this.currentVisitIndex];
-        var retainer = visit.Retainer;
-
-        if (!this.navigation.IsWarehouseReady(retainer.RetainerId))
-        {
-            if ((now - this.stateEnteredAtUtc).TotalSeconds >= StepTimeoutSeconds)
+            if (!this.windows.Check(out reason))
             {
-                this.Finish(OrganizationExecStatus.Aborted, $"雇员“{retainer.Name}”的仓库加载超时，分仓整理已停止。", printChat: true);
+                return false;
             }
 
-            return;
-        }
-
-        if (RetainerAddonHelper.HasPendingInventoryOperations())
-        {
-            if ((now - this.stateEnteredAtUtc).TotalSeconds >= StepTimeoutSeconds)
+            if (this.active is { } target && !this.closing)
             {
-                this.Finish(OrganizationExecStatus.Aborted, "等待物品移动超时，分仓整理已停止。", printChat: true);
-            }
-
-            return;
-        }
-
-        if (now < this.nextMoveReadyAtUtc)
-        {
-            return;
-        }
-
-        if (visit.Kind == VisitKind.SortOnly)
-        {
-            this.EndRetainerVisit(now, retainer, allowSort: true);
-            return;
-        }
-
-        while (this.retainerTaskIndex < this.tasks.Count)
-        {
-            var task = this.tasks[this.retainerTaskIndex];
-            if (task.TimedOutInCurrentStep)
-            {
-                task.TimedOutInCurrentStep = false;
-                if (visit.Kind == VisitKind.SourceRetrieve)
+                var current = this.navigation.CurrentRestockWindow();
+                if ((!this.opening && !this.navigation.IsRestockWarehouseReady(target.RetainerId))
+                    || (current != default && current.RetainerId != target.RetainerId)
+                    || (this.opening && this.navigation.RestockWarehouseRequested && this.navigation.IsListReady()))
                 {
-                    task.RemainingSourceRetainers.Remove(retainer.RetainerKey);
-                }
-                else
-                {
-                    task.PendingDepositQuantity = 0;
-                }
-
-                this.retainerTaskIndex++;
-                continue;
-            }
-
-            if (task.AllTargetsFull)
-            {
-                this.retainerTaskIndex++;
-                continue;
-            }
-
-            if (visit.Kind == VisitKind.SourceRetrieve)
-            {
-                if (task.RemainingSourceRetainers.Contains(retainer.RetainerKey))
-                {
-                    var launched = this.TryLaunchTransfer(
-                        task,
-                        InventoryScope.Retainer,
-                        retainer.Name,
-                        InventoryScope.PlayerBag,
-                        "背包",
-                        MoveKind.RetrieveToBag,
-                        maxTransferQuantity: int.MaxValue,
-                        emptySlotReserve: BagEmptySlotReserve,
-                        excludedDstSlots: task.ProtectedPlayerBagSlots,
-                        excludedSrcSlots: null,
-                        now,
-                        out var needSpace);
-                    if (launched)
-                    {
-                        return;
-                    }
-
-                    if (needSpace)
-                    {
-                        this.hitBagSpaceReserve = true;
-                        this.AppendLog($"背包需预留 {BagEmptySlotReserve} 格。暂停从「{retainer.Name}」取出物品，正在将背包物品存入其他仓库。");
-                        this.EndRetainerVisit(now, retainer, allowSort: false);
-                        return;
-                    }
-
-                    task.RemainingSourceRetainers.Remove(retainer.RetainerKey);
-                }
-            }
-            else if (visit.Kind == VisitKind.TargetDeposit)
-            {
-                if (string.Equals(task.ActiveTargetKey, retainer.RetainerKey, StringComparison.Ordinal)
-                    && task.PendingDepositQuantity > 0)
-                {
-                    var launched = this.TryLaunchTransfer(
-                        task,
-                        InventoryScope.PlayerBag,
-                        "背包",
-                        InventoryScope.Retainer,
-                        retainer.Name,
-                        MoveKind.DepositToTarget,
-                        maxTransferQuantity: task.PendingDepositQuantity,
-                        emptySlotReserve: 0,
-                        excludedDstSlots: null,
-                        excludedSrcSlots: task.ProtectedPlayerBagSlots,
-                        now,
-                        out var needSpace);
-                    if (launched)
-                    {
-                        return;
-                    }
-
-                    if (needSpace)
-                    {
-                        // 目标雇员满仓时，顺延到同规则的下一名可用雇员。
-                        if (task.ActiveTargetIndex + 1 < task.CandidateTargetKeys.Count)
-                        {
-                            task.ActiveTargetIndex++;
-                            var nextKey = task.ActiveTargetKey!;
-                            var nextName = this.liveRetainerMap.TryGetValue(nextKey, out var nextRet) ? nextRet.Name : nextKey;
-                            this.AppendLog($"雇员“{retainer.Name}”的仓库已满，将按规则【{task.MatchedRuleName}】把 {task.DisplayLabel} 存入“{nextName}”的仓库。");
-                        }
-                        else
-                        {
-                            task.AllTargetsFull = true;
-                            this.RecordSkipped(
-                                task.DisplayLabel,
-                                $"规则【{task.MatchedRuleName}】指定的雇员仓库都已满，剩余 {task.PendingDepositQuantity} 个物品留在背包中");
-                        }
-                    }
-                    else
-                    {
-                        task.PendingDepositQuantity = 0;
-                    }
+                    reason = "雇员窗口已关闭或切换，已停止整理。";
+                    return false;
                 }
             }
 
-            this.retainerTaskIndex++;
-        }
-
-        this.EndRetainerVisit(now, retainer, allowSort: !this.hitBagSpaceReserve && !this.HasFutureWorkForRetainer(retainer.RetainerKey));
-    }
-
-    private bool HasFutureWorkForRetainer(string retainerKey)
-    {
-        return this.tasks.Any(task => !task.AllTargetsFull
-            && (task.RemainingSourceRetainers.Contains(retainerKey)
-                || ((task.PendingDepositQuantity > 0 || task.RemainingSourceRetainers.Count > 0)
-                    && task.CandidateTargetKeys.IndexOf(retainerKey) >= task.ActiveTargetIndex)));
-    }
-
-    private void EndRetainerVisit(DateTime now, AutoScanRetainerTarget retainer, bool allowSort)
-    {
-        var key = retainer.RetainerKey;
-        if (this.autoSortRetainers && this.mutatedInCurrentVisit)
-        {
-            this.retainersAwaitingSort.Add(key);
-        }
-
-        if (allowSort && this.retainersAwaitingSort.Remove(key) && !this.sortedRetainerKeys.Contains(key)
-            && RetainerAddonHelper.CountEmptySlotsInScope(InventoryScope.Retainer, out _) < RetainerSwapPlanner.RetainerTotalSlots)
-        {
-            this.EnterState(ExecState.RetainerSorting, now);
-            return;
-        }
-
-        this.EnterState(ExecState.RetainerSettleAndRefresh, now);
-    }
-
-    private unsafe void TickRetainerSorting(DateTime now)
-    {
-        var retainer = this.currentRoundVisits[this.currentVisitIndex].Retainer;
-        this.CurrentStepDescription = $"正在自动整理雇员仓库：{retainer.Name}";
-        if (this.sortSentAtUtc == default)
-        {
-            var elapsed = (now - this.stateEnteredAtUtc).TotalSeconds;
-            if (elapsed < RetainerMutationSettleSeconds)
-            {
-                return;
-            }
-
-            if (elapsed < RetainerSortWaitTimeoutSeconds
-                && this.navigation.IsWarehouseReady(retainer.RetainerId)
-                && !RetainerAddonHelper.HasPendingInventoryOperations()
-                && !RetainerAddonHelper.IsActiveRetainerSorting())
-            {
-                if (RetainerAddonHelper.TryExecuteNativeRetainerSort(this.gameGui, this.dataManager, out this.sortCommandSummary))
-                {
-                    this.sortSentAtUtc = now;
-                    this.navigation.LastActionAtUtc = now;
-                    this.sortedRetainerKeys.Add(retainer.RetainerKey);
-                    var started = $"正在自动整理雇员 {retainer.Name} 的仓库。";
-                    this.AppendLog(started);
-                    RetainerAddonHelper.TryGetActiveRetainerSorterProgress(out var startIdx, out var startPct);
-                    this.log.Debug($"[StockMate] {started} {this.sortCommandSummary}，sortIdx={startIdx}，pct={startPct}。");
-                    return;
-                }
-            }
-            else if (elapsed < RetainerSortWaitTimeoutSeconds)
-            {
-                return;
-            }
-
-            var message = $"无法开始自动整理，已跳过 {retainer.Name} 的仓库。";
-            this.AppendLog(message);
-            this.log.Debug($"[StockMate] {message} {this.sortCommandSummary}");
-            this.EnterState(ExecState.RetainerSettleAndRefresh, now);
-            return;
-        }
-
-        var sinceSent = (now - this.sortSentAtUtc).TotalSeconds;
-        if (sinceSent >= RetainerSortWaitTimeoutSeconds
-            || (sinceSent >= RetainerSortSettleSeconds && !RetainerAddonHelper.IsActiveRetainerSorting()
-                && !RetainerAddonHelper.HasPendingInventoryOperations()))
-        {
-            RetainerAddonHelper.TryGetActiveRetainerSorterProgress(out var sortIdx, out var sortPct);
-            this.log.Debug($"[StockMate] 分仓整理等待结束：{retainer.Name}，{this.sortCommandSummary}，elapsedMs={sinceSent * 1000:F0}，sortIdx={sortIdx}，pct={sortPct}。");
-            this.EnterState(ExecState.RetainerSettleAndRefresh, now);
-        }
-    }
-
-    private void TickRetainerWaitMoveVerified(DateTime now)
-    {
-        if (this.activeMove is null)
-        {
-            this.EnterState(ExecState.RetainerExecuteMove, now);
-            return;
-        }
-
-        if (this.TryVerifyActiveMove(now, out var timedOut))
-        {
-            this.nextMoveReadyAtUtc = now.AddSeconds(MoveCooldownSeconds);
-            this.EnterState(ExecState.RetainerExecuteMove, now);
-            return;
-        }
-
-        if (timedOut)
-        {
-            if (RetainerAddonHelper.HasPendingInventoryOperations())
-            {
-                this.Finish(OrganizationExecStatus.Aborted, "等待移动结果超时，分仓整理已停止。请核对库存。", printChat: true);
-                return;
-            }
-
-            this.activeMove.Item.TimedOutInCurrentStep = true;
-            this.RecordSkipped(this.activeMove.Item.DisplayLabel, $"移动超时（{this.activeMove.Description}），已跳过");
-            this.activeMove = null;
-            this.nextMoveReadyAtUtc = now.AddSeconds(MoveCooldownSeconds);
-            this.EnterState(ExecState.RetainerExecuteMove, now);
-        }
-    }
-
-    private void TickRetainerSettleAndRefresh(DateTime now)
-    {
-        var visit = this.currentRoundVisits[this.currentVisitIndex];
-        this.CurrentStepDescription = $"正在更新雇员库存：{visit.Retainer.Name}";
-
-        if (!AutomationGuards.CanCloseAfterMutation(
-                this.inventory, visit.Retainer.RetainerId, visit.Retainer.Name,
-                now - this.stateEnteredAtUtc, this.taskLog, this.log, !RetainerAddonHelper.HasPendingInventoryOperations()))
-        {
-            return;
-        }
-
-        this.CompletedVisits++;
-        this.navigation.BeginClose(visit.Retainer.Name, now);
-        this.EnterState(ExecState.ClosingRetainer, now);
-    }
-
-    private void TickClosingRetainer(DateTime now)
-    {
-        var visit = this.currentRoundVisits[this.currentVisitIndex];
-        var closed = this.navigation.TickClose(now, out var step);
-        this.CurrentStepDescription = step;
-        if (!closed)
-        {
-            return;
-        }
-
-        if (visit.Kind != VisitKind.SortOnly && !this.isDepositPhase && this.hitBagSpaceReserve)
-        {
-            this.BeginNextRound(now);
-            return;
-        }
-
-        this.currentVisitIndex++;
-        if (this.currentVisitIndex < this.currentRoundVisits.Count)
-        {
-            this.StartCurrentVisit(now);
-            return;
-        }
-
-        if (visit.Kind != VisitKind.SortOnly && this.isDepositPhase && this.hitBagSpaceReserve && this.HasPendingSourceRetainers() && this.depositedMovesThisRound > 0)
-        {
-            this.hitBagSpaceReserve = false;
-            this.AppendLog($"已存入 {this.depositedMovesThisRound} 次，正在取出其余待转存的物品……");
-        }
-
-        this.BeginNextRound(now);
-    }
-
-    private unsafe bool TryLaunchTransfer(
-        OrgItemTask task,
-        InventoryScope srcScope,
-        string srcLabel,
-        InventoryScope dstScope,
-        string dstLabel,
-        MoveKind kind,
-        int maxTransferQuantity,
-        int emptySlotReserve,
-        IReadOnlySet<(int ContainerKey, int Slot)>? excludedDstSlots,
-        IReadOnlySet<(int ContainerKey, int Slot)>? excludedSrcSlots,
-        DateTime now,
-        out bool needMoreSpace)
-    {
-        if (!SlotTransferExecutor.TryLaunch(
-                task, kind, task.ItemId, task.IsHq, task.StackSize, task.DisplayLabel,
-                srcScope, srcLabel, dstScope, dstLabel, false, maxTransferQuantity,
-                emptySlotReserve, excludedDstSlots, excludedSrcSlots, out var move, out needMoreSpace)
-            || move is null)
-        {
-            return false;
-        }
-
-        this.activeMove = move;
-        this.CurrentStepDescription = $"正在移动：{move.Description}";
-        this.navigation.LastActionAtUtc = now;
-        this.EnterState(ExecState.RetainerWaitMoveVerified, now);
-        return true;
-    }
-
-    private bool TryVerifyActiveMove(DateTime now, out bool timedOut)
-    {
-        timedOut = false;
-        var move = this.activeMove;
-        if (move is null)
-        {
             return true;
         }
 
-        if (!SlotTransferExecutor.TryVerifyActiveMove(
-                move, move.Item.ItemId, now - this.stateEnteredAtUtc, waitForPending: true,
-                out timedOut, out var srcEmptied, out var actualMoved))
+        public bool CanWithdrawTo(string target, bool fromSaddle, out string reason)
         {
-            return false;
+            reason = string.Empty;
+            if (IsAnySaddleBagKey(target))
+            {
+                return this.windows.Check(out reason);
+            }
+
+            if (!this.inventory.GetRetainerTargetsForAutoScan().Any(t => t.RetainerKey == target && t.IsAvailable))
+            {
+                reason = "目标雇员当前不可用，请核对雇员列表。";
+                return false;
+            }
+
+            return !fromSaddle || this.windows.CanReachBell(out reason);
         }
 
-        this.CompletedMoves++;
-        this.mutatedInCurrentVisit = true;
-        if (srcEmptied && move.BeforeDstQty > 0)
+        public bool Extend(string key, out string reason)
         {
-            this.StackedSaves++;
+            var node = this.inventory.GetOrganizationStorageTargets().FirstOrDefault(t => t.StorageKey == key);
+            if (node?.CanExecute != true)
+            {
+                reason = node?.UnavailableReason ?? "候选仓库不可用";
+                return false;
+            }
+
+            var next = this.access.With(key);
+            if (next != this.access && !this.windows.CanExtend(next.Bell, next.Saddle, next.Premium, out reason))
+            {
+                return false;
+            }
+
+            this.access = next;
+            reason = string.Empty;
+            return true;
         }
 
-        if (move.Kind == MoveKind.RetrieveToBag)
+        public bool CanCarryUnique(uint itemId, out string reason)
         {
-            move.Item.PendingDepositQuantity += actualMoved;
-        }
-        else if (move.Kind == MoveKind.DepositToTarget)
-        {
-            move.Item.PendingDepositQuantity = Math.Max(0, move.Item.PendingDepositQuantity - actualMoved);
-            this.depositedMovesThisRound++;
+            if (!InventoryScanService.AreAllArmoryAndEquippedLoaded())
+            {
+                reason = "尚未确认已装备物品和兵装库";
+                return false;
+            }
+
+            var held = RetainerAddonHelper.ReadPlayerHeldUniqueItemLocations(this.inventory.GetItemMetadata);
+            reason = held.TryGetValue(itemId, out var where) && where is "玩家背包" or "已装备" or "兵装库"
+                ? $"{where}已有同款珍稀物品" : string.Empty;
+            return reason.Length == 0;
         }
 
-        this.AppendLog($"已移动：{move.Description}（实际移动 {actualMoved} 个）");
-        this.activeMove = null;
-        return true;
+        public bool CanReceiveUnique(string key, uint itemId, out string reason)
+        {
+            reason = IsAnySaddleBagKey(key) ? string.Empty
+                : !this.equipment.TryGetValue(key, out var equipped) ? "无法确认目标雇员的装备"
+                : equipped.Contains(itemId) ? "目标雇员已装备同款珍稀物品" : string.Empty;
+            return reason.Length == 0;
+        }
+
+        public bool Ensure(string key, DateTime now, out string step, out string error)
+        {
+            step = "正在返回雇员列表";
+            error = string.Empty;
+            if (this.closing || (this.active != null && this.active.RetainerKey != key))
+            {
+                this.ReturnToList(now, out error);
+                return false;
+            }
+
+            var saddle = IsAnySaddleBagKey(key);
+            if (!this.windows.Ensure(saddle, now, out step, out error))
+            {
+                return false;
+            }
+
+            if (saddle)
+            {
+                return true;
+            }
+
+            if (this.active == null)
+            {
+                var target = this.inventory.GetRetainerTargetsForAutoScan().FirstOrDefault(t => t.RetainerKey == key);
+                if (target?.IsAvailable != true)
+                {
+                    error = $"{this.Name(key)}当前不可用。";
+                    return false;
+                }
+
+                var current = this.navigation.CurrentRestockWindow();
+                if (current != default && current != this.original)
+                {
+                    error = "检测到其他雇员操作，请返回列表后重试。";
+                    return false;
+                }
+
+                this.active = current != default && current.RetainerId != target.RetainerId
+                    ? this.inventory.GetRetainerTargetsForAutoScan().FirstOrDefault(t => t.RetainerId == current.RetainerId)
+                    : target;
+                if (this.active == null)
+                {
+                    error = "无法确认当前雇员，请返回列表后重试。";
+                    return false;
+                }
+
+                if (this.active != target)
+                {
+                    this.ReturnToList(now, out error);
+                    return false;
+                }
+
+                this.navigation.BeginRestock(target, current);
+                this.opening = true;
+            }
+
+            if (this.opening)
+            {
+                var outcome = this.navigation.TickRestockOpen(now, out step, out error);
+                if (outcome != NavOpenOutcome.Ready)
+                {
+                    return false;
+                }
+
+                this.opening = false;
+                this.readySince = now;
+            }
+
+            step = $"正在确认{this.active.Name}的仓库";
+            if ((now - this.readySince).TotalSeconds < AutomationTimings.RetainerMutationSettleSeconds
+                || !this.navigation.IsRestockWarehouseReady(this.active.RetainerId))
+            {
+                return false;
+            }
+
+            if (this.uniqueTargets.Contains(key))
+            {
+                var items = this.inventory.ReadConfirmedRetainerEquipment(key);
+                if (items == null && this.Read(key, out _) && this.Capture(key))
+                {
+                    items = this.inventory.ReadConfirmedRetainerEquipment(key);
+                }
+
+                if (items == null)
+                {
+                    this.equipment.Remove(key);
+                }
+                else
+                {
+                    this.equipment[key] = items.Where(s => !s.IsEmpty).Select(s => s.BaseItemId).ToHashSet();
+                }
+            }
+
+            return true;
+        }
+
+        private bool ReturnToList(DateTime now, out string error)
+        {
+            error = string.Empty;
+            if (this.active == null)
+            {
+                return true;
+            }
+
+            if (!this.closing)
+            {
+                if (this.opening && this.navigation.IsListReady() && this.inventory.ActiveRetainerId == 0)
+                {
+                    this.active = null;
+                    this.opening = false;
+                    return true;
+                }
+
+                if (!this.navigation.BeginScanClose(this.active.RetainerId, this.active.Name, now))
+                {
+                    if (!this.opening)
+                    {
+                        error = "雇员界面发生变化，无法安全返回列表。";
+                    }
+
+                    return false;
+                }
+
+                this.closing = true;
+            }
+
+            if (!this.navigation.TickRestockClose(now, out var conflict))
+            {
+                if (conflict)
+                {
+                    error = "检测到其他雇员操作，已停止整理。";
+                }
+
+                return false;
+            }
+
+            this.active = null;
+            this.opening = this.closing = false;
+            return true;
+        }
+
+        public bool Restore(DateTime now, out string step, out string error)
+        {
+            step = "正在恢复原有窗口";
+            error = string.Empty;
+            if (!this.restoringRetainer)
+            {
+                if (this.original != default && !this.closing && (!this.opening || !this.navigation.RestockWarehouseRequested)
+                    && this.navigation.CurrentRestockWindow() == this.original)
+                {
+                    return true;
+                }
+
+                if (!this.ReturnToList(now, out error) || !this.windows.Restore(now, out step, out error))
+                {
+                    return false;
+                }
+
+                if (this.original == default)
+                {
+                    return true;
+                }
+
+                var target = this.inventory.GetRetainerTargetsForAutoScan()
+                    .FirstOrDefault(t => t.RetainerId == this.original.RetainerId);
+                if (target?.IsAvailable != true || !this.navigation.IsListReady())
+                {
+                    error = "无法恢复原雇员窗口，请手动确认。";
+                    return false;
+                }
+
+                if (this.inventory.ActiveRetainerId != 0)
+                {
+                    return false;
+                }
+
+                this.navigation.BeginOpen(target.RetainerId, target.Name, target.SortOrder, true,
+                    this.original.IsWarehouse, "正在恢复雇员界面", now);
+                this.restoringRetainer = true;
+            }
+
+            if (this.navigation.CurrentRestockWindow() is { RetainerId: > 0 } other
+                && other.RetainerId != this.original.RetainerId)
+            {
+                error = "雇员界面已由玩家接管。";
+                return false;
+            }
+
+            return this.navigation.TickOpen(now, out step, out error) == NavOpenOutcome.Ready;
+        }
+
+        public unsafe bool Read(string key, out OrganizationSlot[] slots)
+        {
+            slots = [];
+            var scope = key == Bag ? InventoryScope.PlayerBag : ResolveScope(key);
+            if (scope == InventoryScope.Retainer && (this.active?.RetainerKey != key
+                || !this.navigation.IsRestockWarehouseReady(this.active.RetainerId)
+                || RetainerAddonHelper.IsActiveRetainerSorting()))
+            {
+                return false;
+            }
+
+            if (IsAnySaddleBagKey(key)
+                && RetainerAddonHelper.TryGetSaddleBagSorterProgress(IsPremiumSaddleBagKey(key), out var sortIndex, out _)
+                && sortIndex != -1)
+            {
+                return false;
+            }
+
+            var manager = InventoryManager.Instance();
+            if (manager == null || this.Pending)
+            {
+                return false;
+            }
+
+            var types = RetainerAddonHelper.GetScopeInventoryTypes(scope);
+            var expected = scope == InventoryScope.PlayerBag ? 4 * InventoryValidityEvaluator.LocalPageSize : GetMaxSlots(scope);
+            var live = new OrganizationSlot[expected];
+            var index = 0;
+            for (var page = 0; page < types.Length; page++)
+            {
+                var type = types[page];
+                var container = manager->GetInventoryContainer(type);
+                if (container == null || container->Type != type || !container->IsLoaded || container->Items == null
+                    || container->Size != expected / types.Length)
+                {
+                    return false;
+                }
+
+                for (var i = 0; i < container->Size; i++)
+                {
+                    var item = manager->GetInventorySlot(type, i);
+                    if (item == null)
+                    {
+                        return false;
+                    }
+
+                    var empty = item->IsEmpty();
+                    var id = empty ? 0u : item->GetBaseItemId();
+                    var quantity = empty ? 0 : item->Quantity;
+                    if (!empty && (id == 0 || quantity <= 0))
+                    {
+                        return false;
+                    }
+
+                    live[index++] = new(new((int)type, page + 1, i, quantity), id,
+                        !empty && item->IsHighQuality(), !empty && item->IsCollectable());
+                }
+            }
+
+            // 首次打开时，若雇员列表仍显示有物品，等待七页内容到齐。搬运后列表计数可能滞后。
+            if (scope == InventoryScope.Retainer && this.active!.ExpectedItemCount > 0
+                && !this.mutatedRetainers.Contains(key) && live.All(s => s.ItemId == 0))
+            {
+                return false;
+            }
+
+            slots = live;
+            if (key != Bag)
+            {
+                this.lastRead = key;
+            }
+
+            return true;
+        }
+
+        public bool Capture(string key)
+        {
+            if (!this.inventory.IsCurrentCharacterReady || this.Pending)
+            {
+                return false;
+            }
+
+            if (key == Bag)
+            {
+                return this.inventory.TryCapturePlayerBag(out _);
+            }
+
+            if (IsAnySaddleBagKey(key))
+            {
+                return this.inventory.TryCaptureSaddleBag(IsPremiumSaddleBagKey(key), out _);
+            }
+
+            return this.active?.RetainerKey == key && this.navigation.IsRestockWarehouseReady(this.active.RetainerId)
+                && this.inventory.TryRefreshActiveRetainerAfterMutation(this.active.RetainerId);
+        }
+
+        public bool Move(OrganizationMoveEntry item, LiveSlotSpec source, LiveSlotSpec destination, out int code)
+        {
+            code = -1;
+            if (!owner.dataManager.GetExcelSheet<Lumina.Excel.Sheets.Item>().TryGetRow(item.ItemId, out var row)
+                || row.AlwaysCollectable || row.IsUnique != item.IsUnique || Math.Max(1u, row.StackSize) != item.StackSize
+                || RetainerOrganizationRule.IsNonMovableUiCategory(item.ItemId, row.ItemUICategory.RowId))
+            {
+                return false;
+            }
+
+            if (!SlotTransferExecutor.TryLaunchChecked(item.ItemId, item.IsHq, source, destination, out code))
+            {
+                return false;
+            }
+
+            this.dirty = true;
+            if (this.active != null)
+            {
+                this.mutatedRetainers.Add(this.active.RetainerKey);
+            }
+
+            return true;
+        }
+
+        public bool Sort(string key) => IsAnySaddleBagKey(key)
+            ? RetainerAddonHelper.TryExecuteNativeSaddleBagSort(owner.gameGui, owner.dataManager, IsPremiumSaddleBagKey(key), out _)
+            : RetainerAddonHelper.TryExecuteNativeRetainerSort(owner.gameGui, owner.dataManager, out _);
+
+        public bool SortFinished(string key)
+        {
+            var available = IsAnySaddleBagKey(key)
+                ? RetainerAddonHelper.TryGetSaddleBagSorterProgress(IsPremiumSaddleBagKey(key), out var index, out var percent)
+                : RetainerAddonHelper.TryGetActiveRetainerSorterProgress(out index, out percent);
+            return available && index == -1 && percent == 100;
+        }
+
+        internal void Reconcile()
+        {
+            if (!this.dirty || !this.inventory.IsCurrentCharacterReady || this.Pending
+                || this.session != new LocalInventorySession(owner.playerState.ContentId,
+                    owner.clientState.TerritoryType, this.inventory.SessionStartedAtUtc))
+            {
+                return;
+            }
+
+            this.Capture(Bag);
+            if (this.lastRead != null && !IsAnySaddleBagKey(this.lastRead) && this.Read(this.lastRead, out _))
+            {
+                this.Capture(this.lastRead);
+            }
+
+            if (this.access.Saddle && RetainerAddonHelper.IsAnySaddleBagOpen(owner.gameGui)
+                && RetainerAddonHelper.AreSaddleBagContainersLoaded(this.access.Premium))
+            {
+                this.inventory.TryCaptureSaddleBags(this.access.Premium, allowCache: false);
+            }
+        }
     }
 }

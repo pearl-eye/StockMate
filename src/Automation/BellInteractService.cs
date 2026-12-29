@@ -30,6 +30,9 @@ public sealed class BellInteractService : IDisposable
     private bool allowDuringAutomation;
     private bool overrideEnableActive;
     private bool disposed;
+    private nint requiredBell;
+    private nint previewBell;
+    private long nextPreview;
 
     public BellInteractService(
         IFramework framework,
@@ -60,6 +63,9 @@ public sealed class BellInteractService : IDisposable
     public bool IsSearching => this.session.IsSearching;
     public bool IsPending => this.session.IsPending;
     public string StatusMessage => this.session.Message;
+    internal bool AutoOpenEnabled => this.isEnabled();
+    internal bool OrganizationInteractionSent { get; private set; }
+    internal bool IsCoolingDown => this.session.IsCoolingDown(Environment.TickCount64);
     public bool IsBellEngaged => this.condition[ConditionFlag.OccupiedSummoningBell]
         || this.Visible("RetainerList") || this.Visible("InventoryRetainer") || this.Visible("InventoryRetainerLarge");
 
@@ -74,6 +80,8 @@ public sealed class BellInteractService : IDisposable
 
         this.allowDuringAutomation = allowWhenAutomationRunning;
         this.overrideEnableActive = overrideEnabled;
+        this.requiredBell = 0;
+        this.OrganizationInteractionSent = false;
         this.session.Start(Environment.TickCount64, this.playerState.ContentId, this.clientState.TerritoryType);
         this.nextPoll = 0;
         if (this.IsSearching)
@@ -85,6 +93,57 @@ public sealed class BellInteractService : IDisposable
         this.overrideEnableActive = false;
         reason = this.StatusMessage;
         return false;
+    }
+
+    // 分仓跨窗口时只回到预检通过的传唤铃。地址仅用于比对，每次操作仍取当帧对象。
+    internal bool TryOpenForOrganization(nint address, bool resume, out string reason)
+    {
+        if (!this.TryStartAutoOpen(out reason, allowWhenAutomationRunning: true, overrideEnabled: resume))
+        {
+            return false;
+        }
+
+        this.requiredBell = address;
+        return true;
+    }
+
+    internal unsafe nint FindReachableBell(nint required, bool preview)
+    {
+        var now = Environment.TickCount64;
+        if (preview && now < this.nextPreview)
+        {
+            return this.previewBell;
+        }
+
+        var targets = TargetSystem.Instance();
+        var selected = this.IsBellEngaged && targets != null ? (nint)targets->GetTargetObject() : 0;
+        nint found = 0;
+        var distance = float.PositiveInfinity;
+        if (this.ReadCandidates(required, out var candidates, out var bells, selected))
+        {
+            foreach (var candidate in candidates)
+            {
+                if (candidate.InRange && candidate.Targetable && candidate.Distance < distance)
+                {
+                    found = bells[candidate.Index].Address;
+                    distance = candidate.Distance;
+                }
+
+                if (selected != 0 && candidate.InRange && bells[candidate.Index].Address == selected)
+                {
+                    found = selected;
+                    break;
+                }
+            }
+        }
+
+        if (preview)
+        {
+            this.nextPreview = now + 250;
+            this.previewBell = found;
+        }
+
+        return found;
     }
 
     public void Stop(string reason = "")
@@ -169,31 +228,16 @@ public sealed class BellInteractService : IDisposable
             return;
         }
 
-        var self = this.objects.LocalPlayer;
-        var events = EventFramework.Instance();
-        if (events == null || self == null || self.Address == 0)
+        if (!this.ReadCandidates(this.requiredBell, out var candidates, out var bells))
         {
             this.Stop("场景尚未加载完成，请稍后重试。");
             return;
         }
 
-        this.localBellName ??= this.dataManager.GetExcelSheet<EObjName>()
-            .GetRowOrDefault(2000401)?.Singular.ToString().Trim() ?? string.Empty;
-        var candidates = new List<BellCandidate>();
-        var bells = new List<IGameObject>();
-        var origin = self.Position;
-        foreach (var obj in this.objects)
+        if (this.requiredBell != 0 && !candidates.Exists(static bell => bell.InRange))
         {
-            if (obj.ObjectKind is not (ObjectKind.EventObj or ObjectKind.HousingEventObject)
-                || obj.Address == 0 || !BellSession.IsBellName(obj.Name.TextValue, this.localBellName))
-            {
-                continue;
-            }
-
-            var targetable = obj.IsTargetable;
-            var inRange = targetable && events->CheckInteractRange((NativeObject*)self.Address, (NativeObject*)obj.Address, 1, false);
-            candidates.Add(new(bells.Count, Vector3.Distance(origin, obj.Position), targetable, inRange));
-            bells.Add(obj);
+            this.Stop("已离开传唤铃的交互范围，请靠近后重试。");
+            return;
         }
 
         var index = this.session.Step(now, owner, zone, false, string.Empty, candidates);
@@ -213,5 +257,40 @@ public sealed class BellInteractService : IDisposable
         }
 
         targets->InteractWithObject((NativeObject*)bell.Address, true);
+        this.OrganizationInteractionSent = this.requiredBell != 0;
+    }
+
+    private unsafe bool ReadCandidates(
+        nint required, out List<BellCandidate> candidates, out List<IGameObject> bells, nint engagedBell = 0)
+    {
+        candidates = [];
+        bells = [];
+        var self = this.objects.LocalPlayer;
+        var events = EventFramework.Instance();
+        if (events == null || self == null || self.Address == 0)
+        {
+            return false;
+        }
+
+        this.localBellName ??= this.dataManager.GetExcelSheet<EObjName>()
+            .GetRowOrDefault(2000401)?.Singular.ToString().Trim() ?? string.Empty;
+        var origin = self.Position;
+        foreach (var obj in this.objects)
+        {
+            if ((required != 0 && obj.Address != required)
+                || obj.ObjectKind is not (ObjectKind.EventObj or ObjectKind.HousingEventObject)
+                || obj.Address == 0 || !BellSession.IsBellName(obj.Name.TextValue, this.localBellName))
+            {
+                continue;
+            }
+
+            var targetable = obj.IsTargetable;
+            var inRange = (targetable || obj.Address == engagedBell)
+                && events->CheckInteractRange((NativeObject*)self.Address, (NativeObject*)obj.Address, 1, false);
+            candidates.Add(new(bells.Count, Vector3.Distance(origin, obj.Position), targetable, inRange));
+            bells.Add(obj);
+        }
+
+        return true;
     }
 }

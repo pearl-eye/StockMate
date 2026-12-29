@@ -97,6 +97,7 @@ public enum OrganizationMoveEffect
     StackIntoExisting = 0,
     UseEmptySlot = 1,
     TargetPoolFull = 2,
+    Blocked = 3,
 }
 
 /// <summary>
@@ -146,11 +147,14 @@ public sealed record OrganizationItemFact(
 }
 
 /// <summary>
-/// 单条待搬运/待归位物品记录（按来源容器 + 物品 ID + NQ/HQ 聚合）。
+/// 单条待搬运物品记录。跨目标分配的行共享来源、物品 ID 与品质组成的勾选键。
 /// </summary>
 public sealed class OrganizationMoveEntry
 {
     public required string EntryKey { get; init; }
+    public string SelectionKey { get => field ?? this.EntryKey; init; }
+    /// <summary>同一轮可按窗口合并执行，下一轮依赖本轮迁出释放的空间。</summary>
+    public int ExecutionOrder { get; init; }
     public required uint ItemId { get; init; }
     public required string DisplayName { get; init; }
     public required uint IconId { get; init; }
@@ -158,7 +162,9 @@ public sealed class OrganizationMoveEntry
 
     public required int TotalQuantity { get; init; }
     public required int SourceSlotCount { get; init; }
+    public IReadOnlyList<(int Page, int Slot, int Quantity)> SourceSlots { get; init; } = [];
     public required uint StackSize { get; init; }
+    public bool IsUnique { get; init; }
 
     public required InventoryScope SourceScope { get; init; }
     public string? SourceRetainerKey { get; init; }
@@ -177,7 +183,12 @@ public sealed class OrganizationMoveEntry
 
     public required int EstimatedNewTargetSlots { get; init; }
 
-    public bool CanExecute => this.Effect != OrganizationMoveEffect.TargetPoolFull && !string.IsNullOrEmpty(this.TargetRetainerKey);
+    public string BlockedReason { get; init; } = string.Empty;
+
+    public bool CanExecute =>
+        this.Effect is OrganizationMoveEffect.StackIntoExisting or OrganizationMoveEffect.UseEmptySlot
+        && this.BlockedReason.Length == 0
+        && !string.IsNullOrEmpty(this.TargetRetainerKey);
 }
 
 /// <summary>
