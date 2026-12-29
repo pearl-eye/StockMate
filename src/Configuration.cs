@@ -98,6 +98,9 @@ public sealed class Configuration : IPluginConfiguration
     public List<SourceRule> Rules { get; set; } = [];
 
     [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
+    public List<WhitelistGroupDefinition> WhitelistGroups { get; set; } = [];
+
+    [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
     public List<ManualItemOverrideEntry> ManualOverrides { get; set; } = [];
 
     [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
@@ -145,14 +148,16 @@ public sealed class Configuration : IPluginConfiguration
 
         this.ApplyPolicy(this.CreatePolicy());
         this.Version = RulePolicy.CurrentVersion;
-        this.ManualOverrides = ManualOverrideStore.NormalizeEntries(this.ManualOverrides);
+        var (normOverrides, normGroups) = ManualOverrideStore.NormalizeAll(this.ManualOverrides, this.WhitelistGroups);
+        this.ManualOverrides = normOverrides;
+        this.WhitelistGroups = normGroups;
         this.OrganizationRulesByCharacter = RetainerOrganizationStore.NormalizeDictionary(this.OrganizationRulesByCharacter);
     }
 
     public RulePolicy CreatePolicy() => new(this.Rules, this.RulePolicyVersion,
         this.LowDifficultyMaxScore, this.PriorityKeepMinScore, this.NpcGilPurchaseMaxUnitPrice, this.ExpensiveNpcGilWeight);
 
-    public ManualOverrideStore CreateManualOverrides() => new(this.ManualOverrides);
+    public ManualOverrideStore CreateManualOverrides() => new(this.ManualOverrides, this.WhitelistGroups);
 
     public RetainerOrganizationStore CreateOrganizationStore() => new(this.OrganizationRulesByCharacter);
 
@@ -172,6 +177,7 @@ public sealed class Configuration : IPluginConfiguration
     {
         ArgumentNullException.ThrowIfNull(store);
         this.ManualOverrides = store.ExportList();
+        this.WhitelistGroups = store.ExportGroups();
     }
 
     public void ApplyOrganizationRules(RetainerOrganizationStore store)

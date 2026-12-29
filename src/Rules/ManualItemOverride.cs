@@ -29,6 +29,11 @@ public sealed class ManualItemOverrideEntry
     public bool IsProtected { get; set; }
 
     /// <summary>
+    /// 所属白名单分组 ID 列表（多对多；非空即表示受永久保护，旧配置自动迁入 default 默认白名单）。
+    /// </summary>
+    public List<string> GroupIds { get; set; } = [];
+
+    /// <summary>
     /// 人工覆盖结论：覆盖自动规则给出的“可精简 / 建议保留”，悬停仍同时展示原自动结论对照。
     /// </summary>
     public ManualVerdictOverride VerdictOverride { get; set; } = ManualVerdictOverride.None;
@@ -42,6 +47,7 @@ public sealed class ManualItemOverrideEntry
 
     public bool IsEmpty =>
         !this.IsProtected
+        && this.GroupIds.Count == 0
         && this.VerdictOverride == ManualVerdictOverride.None
         && string.IsNullOrWhiteSpace(this.Note);
 
@@ -49,6 +55,7 @@ public sealed class ManualItemOverrideEntry
     {
         ItemId = this.ItemId,
         IsProtected = this.IsProtected,
+        GroupIds = [.. this.GroupIds],
         VerdictOverride = this.VerdictOverride,
         Note = this.Note,
         UpdatedAtUtc = this.UpdatedAtUtc,
@@ -58,13 +65,15 @@ public sealed class ManualItemOverrideEntry
 /// <summary>
 /// 运行时个人白名单与人工覆盖管理器（纯 C#，便于自测与跨视图实时共享）。
 /// </summary>
-public sealed class ManualOverrideStore
+public sealed partial class ManualOverrideStore
 {
     private readonly Dictionary<uint, ManualItemOverrideEntry> entries = [];
 
-    public ManualOverrideStore(IEnumerable<ManualItemOverrideEntry>? initialEntries = null)
+    public ManualOverrideStore(
+        IEnumerable<ManualItemOverrideEntry>? initialEntries = null,
+        IEnumerable<WhitelistGroupDefinition>? initialGroups = null)
     {
-        this.LoadFrom(initialEntries);
+        this.LoadFrom(initialEntries, initialGroups);
     }
 
     public long Revision { get; private set; } = 1;
@@ -113,13 +122,28 @@ public sealed class ManualOverrideStore
         var nextOverride = isProtected && entry.VerdictOverride == ManualVerdictOverride.ForceLowDifficulty
             ? ManualVerdictOverride.None
             : entry.VerdictOverride;
+        var needsGroupUpdate = isProtected
+            ? entry.GroupIds.Count == 0
+            : entry.GroupIds.Count > 0;
 
-        if (entry.IsProtected == isProtected && entry.VerdictOverride == nextOverride)
+        if (entry.IsProtected == isProtected && entry.VerdictOverride == nextOverride && !needsGroupUpdate)
         {
             return false;
         }
 
         entry.IsProtected = isProtected;
+        if (isProtected)
+        {
+            if (entry.GroupIds.Count == 0)
+            {
+                entry.GroupIds.Add(BuiltInWhitelistGroups.DefaultGroupId);
+            }
+        }
+        else
+        {
+            entry.GroupIds.Clear();
+        }
+
         entry.VerdictOverride = nextOverride;
         entry.UpdatedAtUtc = DateTime.UtcNow;
         this.CleanupIfEmpty(itemId, entry);
@@ -237,97 +261,11 @@ public sealed class ManualOverrideStore
         IEnumerable<uint> itemIds,
         string? appendTagNote)
     {
-        var cleanedTag = (appendTagNote ?? string.Empty).Trim();
-        if (cleanedTag.Length > 64)
-        {
-            cleanedTag = cleanedTag[..64];
-        }
-
-        var newlyProtected = 0;
-        var alreadyProtected = 0;
-        var notesUpdated = 0;
-        var anyMutated = false;
-        var now = DateTime.UtcNow;
-        var seen = new HashSet<uint>();
-
-        foreach (var itemId in itemIds)
-        {
-            if (itemId == 0 || !seen.Add(itemId))
-            {
-                continue;
-            }
-
-            if (!this.entries.TryGetValue(itemId, out var entry))
-            {
-                this.entries[itemId] = new ManualItemOverrideEntry
-                {
-                    ItemId = itemId,
-                    IsProtected = true,
-                    Note = cleanedTag,
-                    UpdatedAtUtc = now,
-                };
-                newlyProtected++;
-                if (cleanedTag.Length > 0)
-                {
-                    notesUpdated++;
-                }
-
-                anyMutated = true;
-                continue;
-            }
-
-            var entryChanged = false;
-            var nextOverride = entry.VerdictOverride == ManualVerdictOverride.ForceLowDifficulty
-                ? ManualVerdictOverride.None
-                : entry.VerdictOverride;
-            if (!entry.IsProtected)
-            {
-                entry.IsProtected = true;
-                newlyProtected++;
-                entryChanged = true;
-            }
-            else
-            {
-                alreadyProtected++;
-            }
-
-            if (entry.VerdictOverride != nextOverride)
-            {
-                entry.VerdictOverride = nextOverride;
-                entryChanged = true;
-            }
-
-            if (cleanedTag.Length > 0 && !entry.Note.Contains(cleanedTag, StringComparison.Ordinal))
-            {
-                var combined = string.IsNullOrWhiteSpace(entry.Note)
-                    ? cleanedTag
-                    : $"{entry.Note}；{cleanedTag}";
-                if (combined.Length > 120)
-                {
-                    combined = combined[..120];
-                }
-
-                if (!string.Equals(entry.Note, combined, StringComparison.Ordinal))
-                {
-                    entry.Note = combined;
-                    notesUpdated++;
-                    entryChanged = true;
-                }
-            }
-
-            if (entryChanged)
-            {
-                entry.UpdatedAtUtc = now;
-                anyMutated = true;
-            }
-        }
-
-        if (anyMutated)
-        {
-            this.Revision++;
-        }
-
-        return (newlyProtected, alreadyProtected, notesUpdated);
+        var distinctIds = itemIds.Where(static id => id > 0).Distinct().ToList();
+        var preProtected = distinctIds.Where(this.IsProtected).ToHashSet();
+        var (_, _, notesUpdated) = this.AddRangeToGroup(distinctIds, BuiltInWhitelistGroups.DefaultGroupId, appendTagNote);
+        var newlyProtected = distinctIds.Count(id => !preProtected.Contains(id));
+        return (newlyProtected, preProtected.Count, notesUpdated);
     }
 
     public int RemoveProtectionRange(IEnumerable<uint> itemIds)
@@ -336,12 +274,13 @@ public sealed class ManualOverrideStore
         var now = DateTime.UtcNow;
         foreach (var itemId in itemIds)
         {
-            if (itemId == 0 || !this.entries.TryGetValue(itemId, out var entry) || !entry.IsProtected)
+            if (itemId == 0 || !this.entries.TryGetValue(itemId, out var entry) || (!entry.IsProtected && entry.GroupIds.Count == 0))
             {
                 continue;
             }
 
             entry.IsProtected = false;
+            entry.GroupIds.Clear();
             entry.UpdatedAtUtc = now;
             this.CleanupIfEmpty(itemId, entry);
             changedCount++;
@@ -410,10 +349,15 @@ public sealed class ManualOverrideStore
             .ToList();
     }
 
-    public void LoadFrom(IEnumerable<ManualItemOverrideEntry>? source)
+    public void LoadFrom(
+        IEnumerable<ManualItemOverrideEntry>? source,
+        IEnumerable<WhitelistGroupDefinition>? sourceGroups = null)
     {
         this.entries.Clear();
-        foreach (var entry in NormalizeEntries(source))
+        this.groups.Clear();
+        var (normEntries, normGroups) = NormalizeAll(source, sourceGroups);
+        this.groups.AddRange(normGroups);
+        foreach (var entry in normEntries)
         {
             this.entries[entry.ItemId] = entry;
         }
@@ -421,7 +365,9 @@ public sealed class ManualOverrideStore
         this.Revision++;
     }
 
-    public static List<ManualItemOverrideEntry> NormalizeEntries(IEnumerable<ManualItemOverrideEntry>? source)
+    public static List<ManualItemOverrideEntry> NormalizeEntries(
+        IEnumerable<ManualItemOverrideEntry>? source,
+        IReadOnlySet<string>? validGroupIds = null)
     {
         var map = new Dictionary<uint, ManualItemOverrideEntry>();
         if (source is not null)
@@ -433,10 +379,30 @@ public sealed class ManualOverrideStore
                     continue;
                 }
 
+                var groupIds = new List<string>();
+                foreach (var rawGroupId in raw.GroupIds ?? [])
+                {
+                    var gid = (rawGroupId ?? string.Empty).Trim();
+                    if (gid.Length == 0
+                        || (validGroupIds is not null && !validGroupIds.Contains(gid))
+                        || groupIds.Contains(gid, StringComparer.Ordinal))
+                    {
+                        continue;
+                    }
+
+                    groupIds.Add(gid);
+                }
+
+                var isProtected = raw.IsProtected || groupIds.Count > 0;
+                if (isProtected && groupIds.Count == 0)
+                {
+                    groupIds.Add(BuiltInWhitelistGroups.DefaultGroupId);
+                }
+
                 var overrideVal = Enum.IsDefined(raw.VerdictOverride)
                     ? raw.VerdictOverride
                     : ManualVerdictOverride.None;
-                if (raw.IsProtected && overrideVal == ManualVerdictOverride.ForceLowDifficulty)
+                if (isProtected && overrideVal == ManualVerdictOverride.ForceLowDifficulty)
                 {
                     overrideVal = ManualVerdictOverride.None;
                 }
@@ -450,7 +416,8 @@ public sealed class ManualOverrideStore
                 var normalized = new ManualItemOverrideEntry
                 {
                     ItemId = raw.ItemId,
-                    IsProtected = raw.IsProtected,
+                    IsProtected = isProtected,
+                    GroupIds = isProtected ? groupIds : [],
                     VerdictOverride = overrideVal,
                     Note = note,
                     UpdatedAtUtc = raw.UpdatedAtUtc == default ? DateTime.UtcNow : raw.UpdatedAtUtc,

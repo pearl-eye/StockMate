@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using StockMate.Rules;
@@ -20,6 +22,7 @@ internal sealed class ManualOverrideNoteModal
     private uint iconId;
     private string itemName = string.Empty;
     private bool editProtected;
+    private HashSet<string> editGroupIds = new(StringComparer.Ordinal);
     private ManualVerdictOverride editVerdict = ManualVerdictOverride.None;
     private string editNote = string.Empty;
 
@@ -35,6 +38,14 @@ internal sealed class ManualOverrideNoteModal
         this.iconId = targetIconId;
         this.itemName = displayName;
         this.editProtected = current?.IsProtected ?? false;
+        this.editGroupIds = current is { IsProtected: true }
+            ? new HashSet<string>(current.GroupIds, StringComparer.Ordinal)
+            : new HashSet<string>(StringComparer.Ordinal);
+        if (this.editProtected && this.editGroupIds.Count == 0)
+        {
+            this.editGroupIds.Add(BuiltInWhitelistGroups.DefaultGroupId);
+        }
+
         this.editVerdict = current?.VerdictOverride ?? ManualVerdictOverride.None;
         this.editNote = current?.Note ?? string.Empty;
         this.requestOpen = true;
@@ -65,10 +76,56 @@ internal sealed class ManualOverrideNoteModal
 
         if (ImGui.Checkbox("加入白名单（永久保护，无法勾选、售卖或丢弃）##modalProt"u8, ref this.editProtected))
         {
-            if (this.editProtected && this.editVerdict == ManualVerdictOverride.ForceLowDifficulty)
+            if (this.editProtected)
             {
-                this.editVerdict = ManualVerdictOverride.None;
+                if (this.editGroupIds.Count == 0)
+                {
+                    this.editGroupIds.Add(BuiltInWhitelistGroups.DefaultGroupId);
+                }
+
+                if (this.editVerdict == ManualVerdictOverride.ForceLowDifficulty)
+                {
+                    this.editVerdict = ManualVerdictOverride.None;
+                }
             }
+            else
+            {
+                this.editGroupIds.Clear();
+            }
+        }
+
+        if (this.editProtected)
+        {
+            ImGui.Indent(UiTheme.Scaled(16f));
+            UiFormat.DrawColoredText(UiFormat.ColorMuted, "所属白名单组（可多选，全部取消即解除保护）：");
+            var groups = this.plugin.ManualOverrides.Groups;
+            for (var i = 0; i < groups.Count; i++)
+            {
+                var grp = groups[i];
+                var inGrp = this.editGroupIds.Contains(grp.GroupId);
+                if (i > 0 && i % 2 != 0)
+                {
+                    ImGui.SameLine(0f, UiTheme.Scaled(14f));
+                }
+
+                if (ImGui.Checkbox($"{grp.Name}##modalGrp_{grp.GroupId}", ref inGrp))
+                {
+                    if (inGrp)
+                    {
+                        this.editGroupIds.Add(grp.GroupId);
+                    }
+                    else
+                    {
+                        this.editGroupIds.Remove(grp.GroupId);
+                        if (this.editGroupIds.Count == 0)
+                        {
+                            this.editProtected = false;
+                        }
+                    }
+                }
+            }
+
+            ImGui.Unindent(UiTheme.Scaled(16f));
         }
 
         ImGui.Spacing();
@@ -153,7 +210,7 @@ internal sealed class ManualOverrideNoteModal
         }
         else
         {
-            changed |= store.SetProtected(this.itemId, this.editProtected);
+            changed |= store.SetItemGroups(this.itemId, this.editProtected ? this.editGroupIds : []);
             changed |= store.SetVerdictOverride(this.itemId, this.editVerdict);
             changed |= store.SetNote(this.itemId, this.editNote);
         }
