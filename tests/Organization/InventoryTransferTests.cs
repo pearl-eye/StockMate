@@ -58,6 +58,21 @@ public sealed partial class OrganizationExecutionTests
     }
 
     [Fact]
+    public void ChangedSecondRowInTheSameWarehouseStopsBeforeMovingTheFirst()
+    {
+        var game = new Game();
+        game.Put(A, 0, Fish, 8);
+        game.Put(A, 50, Food, 9);
+        var plan = game.Preview(Normal, game.Select(A, 0), game.Select(A, 50));
+        game.Put(A, 50, Food, 10);
+        var result = game.RunTransfer(plan);
+        Assert.Equal(OrganizationExecStatus.Aborted, result.Status);
+        Assert.Contains("重新预览", result.Step);
+        Assert.Empty(game.Moves);
+        Assert.Equal(10, game.Query(A, Food));
+    }
+
+    [Fact]
     public void SeveralRetainersShareOneStackBudgetWithoutTouchingPersonalStock()
     {
         var game = new Game();

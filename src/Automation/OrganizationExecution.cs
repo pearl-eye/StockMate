@@ -37,6 +37,7 @@ internal sealed class OrganizationExecution
     private readonly bool autoSort;
     private readonly Dictionary<string, OrganizationSlot[]> known = new(StringComparer.Ordinal);
     private readonly HashSet<string> changed = new(StringComparer.Ordinal);
+    private readonly HashSet<string> checkedTransferSources = new(StringComparer.Ordinal);
     private readonly DateTime started;
     private readonly List<string> transitNotes = [];
     private OrganizationTransfer? route;
@@ -121,7 +122,7 @@ internal sealed class OrganizationExecution
         {
             if (this.stop)
             {
-                this.End(OrganizationExecStatus.Stopped, "已停止整理", now);
+                this.End(OrganizationExecStatus.Stopped, this.TransferPlan == null ? "已停止整理" : "已停止转存", now);
             }
             else if ((now - this.started).TotalMinutes >= 45)
             {
@@ -274,7 +275,7 @@ internal sealed class OrganizationExecution
         }
         else
         {
-            this.End(OrganizationExecStatus.Completed, "整理完成", now);
+            this.End(OrganizationExecStatus.Completed, this.TransferPlan == null ? "整理完成" : "转存完成", now);
         }
     }
 
@@ -328,6 +329,15 @@ internal sealed class OrganizationExecution
         {
             this.known[to] = dst;
         }
+        // 首次打开每个转存来源时，核对该仓库内所有将执行的格子。其他勾选行已变化时也不发出首条移动。
+        if (!deposit && this.TransferPlan != null && this.checkedTransferSources.Add(from)
+            && this.routes.Any(r => r.Source == from && !r.MatchesSlots(src, false)))
+        {
+            this.game.Capture(from);
+            this.End(OrganizationExecStatus.Aborted, $"{task.Item.SourceName}的物品已变化，请重新预览", now);
+            return;
+        }
+
         if (!task.MatchesSlots(src, deposit) || (withdraw && !task.MatchesSlots(dst, true)))
         {
             this.game.Capture(from);
