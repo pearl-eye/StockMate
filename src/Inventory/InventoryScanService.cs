@@ -20,7 +20,7 @@ public sealed partial class InventoryScanService : IDisposable
 {
     private const double RetainerCheckIntervalSeconds = 0.5d;
     private const double RetainerFallbackGraceSeconds = 2.0d;
-    private const double WardrobeCheckIntervalSeconds = 1.0d;
+    private const double SaddleWindowCheckIntervalSeconds = 0.25d;
 
     private static readonly GameInventoryType[] PlayerBagTypes =
     [
@@ -80,14 +80,28 @@ public sealed partial class InventoryScanService : IDisposable
     private readonly IPluginLog log;
     private readonly InventoryCacheStore store;
     private readonly InventoryLifecycleCoordinator lifecycle;
+    private readonly InventoryLiveContextCache liveContextCache = new();
+    private readonly WardrobeSyncCoordinator wardrobeCoordinator = new();
+    private readonly NativeLiveContextProbe liveProbe = new();
     private readonly Dictionary<uint, ItemMetadata> itemMetadataCache = [];
+    private readonly HashSet<uint> armoryScratchSet = [];
+    private readonly List<uint> armoryScratchList = [];
 
     private ExcelSheet<Item>? itemSheet;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<uint, string> worldNames = new();
     private uint[]? allCabinetRowIds;
+    private ulong activeContentId;
     private ulong activeRetainerId;
     private ulong lastScannedRetainerId;
     private DateTime activeRetainerDetectedAtUtc;
+    private long armoryChangeVersion = 1;
+    private long retainerEquippedChangeVersion = 1;
+    private long liveContextFrameSequence = 1;
+    private long cachedRetainersFrameSequence = -1;
+    private long cachedRetainersSnapshotRevision = -1;
+    private int cachedRetainersContextHash;
+    private string? cachedRetainersActiveKey;
+    private IReadOnlyList<RetainerScanInfo>? cachedRetainers;
     private long cachedAuditRevision = -1;
     private int cachedAuditContextHash;
     private StackFragmentationReport cachedAuditReport = StackFragmentationReport.Empty;
@@ -95,7 +109,9 @@ public sealed partial class InventoryScanService : IDisposable
     private int cachedOwnedQtyContextHash;
     private Dictionary<uint, int> cachedOwnedQtyByItem = [];
     private DateTime lastRetainerCheckUtc = DateTime.MinValue;
-    private DateTime lastWardrobeCheckUtc = DateTime.MinValue;
+    private DateTime lastSaddleWindowCheckUtc = DateTime.MinValue;
+    private DateTime lastArmoryCheckUtc = DateTime.MinValue;
+    private bool cachedSaddleWindowOpen;
 
     public InventoryScanService(
         IGameInventory gameInventory,
@@ -127,12 +143,14 @@ public sealed partial class InventoryScanService : IDisposable
         // 热重载或更新插件时角色已在线，立即绑定已有缓存快照，避免首帧出现空状态。
         if (this.clientState.IsLoggedIn && this.playerState.IsLoaded && this.playerState.ContentId != 0)
         {
-            var charKey = InventoryKeys.AnonymizeId(this.playerState.ContentId);
-            this.SwitchCharacter(charKey, this.playerState.CharacterName, now);
+            var initialContentId = this.playerState.ContentId;
+            var charKey = InventoryKeys.AnonymizeId(initialContentId);
+            this.SwitchCharacter(initialContentId, charKey, this.playerState.CharacterName, now);
         }
 
         this.framework.Update += this.OnFrameworkUpdate;
         this.gameInventory.InventoryChanged += this.OnInventoryChanged;
+        this.clientState.TerritoryChanged += this.OnTerritoryChanged;
     }
 
     public DateTime SessionStartedAtUtc => this.lifecycle.SessionStartedAtUtc;
@@ -150,8 +168,16 @@ public sealed partial class InventoryScanService : IDisposable
 
     public bool IsLoggedIn => this.clientState.IsLoggedIn && this.playerState.IsLoaded;
 
+    internal long ArmoryChangeVersion => this.armoryChangeVersion;
+
+    internal long RetainerEquippedChangeVersion => this.retainerEquippedChangeVersion;
+
     internal bool IsCurrentCharacterReady =>
-        this.IsLoggedIn && this.lifecycle.IsCurrentCharacter(this.playerState.ContentId);
+        this.IsLoggedIn
+        && this.playerState.ContentId is var id
+        && id != 0
+        && ((id == this.activeContentId && this.CurrentSnapshot is not null)
+            || this.lifecycle.IsCurrentCharacter(id));
 
     public uint CurrentHomeWorldId
     {
@@ -230,55 +256,24 @@ public sealed partial class InventoryScanService : IDisposable
 
     /// <summary>
     /// 返回当前登录态的实时上下文，供库存展示、备料、分仓、堆叠体检与 IPC 统一判断容器可用性与新鲜度。
+    /// 同帧未失效时直接复用不可变实例；跨帧先比对原生雇员与权限原始指纹，无变化时跳过重复枚举与字典分配。
     /// </summary>
-    public unsafe InventoryLiveContext GetLiveContext()
-    {
-        var retainerReady = IsRetainerManagerReady();
-        Dictionary<string, LiveRetainerState>? liveRetainers = null;
-        if (retainerReady)
-        {
-            var targets = EnumerateRetainers();
-            liveRetainers = new Dictionary<string, LiveRetainerState>(targets.Count, StringComparer.Ordinal);
-            for (var i = 0; i < targets.Count; i++)
-            {
-                var t = targets[i];
-                liveRetainers[t.RetainerKey] = new LiveRetainerState(
-                    t.RetainerKey,
-                    t.Name,
-                    t.SortOrder,
-                    t.IsAvailable,
-                    t.ExpectedItemCount);
-            }
-        }
+    public InventoryLiveContext GetLiveContext() => this.GetLiveContext(forceRefresh: false);
 
-        return new InventoryLiveContext
-        {
-            SessionStartedAtUtc = this.SessionStartedAtUtc,
-            RetainerListReady = retainerReady,
-            LiveRetainers = liveRetainers,
-            PremiumSaddleBagAvailable = TryGetPremiumSaddleBagAvailability(),
-        };
+    public InventoryLiveContext GetLiveContext(bool forceRefresh) =>
+        this.liveContextCache.GetOrRefresh(this.SessionStartedAtUtc, this.liveProbe, out _, forceRefresh);
+
+    internal InventoryLiveContext GetLiveContextWithTargets(out IReadOnlyList<AutoScanRetainerTarget> targets, bool forceRefresh = false) =>
+        this.liveContextCache.GetOrRefresh(this.SessionStartedAtUtc, this.liveProbe, out targets, forceRefresh);
+
+    internal void InvalidateLiveContext()
+    {
+        this.liveContextCache.Invalidate();
+        this.cachedRetainers = null;
     }
 
-    public static int ComputeLiveContextSignature(InventoryLiveContext context)
-    {
-        var hash = new HashCode();
-        hash.Add(context.SessionStartedAtUtc);
-        hash.Add(context.RetainerListReady);
-        hash.Add(context.PremiumSaddleBagAvailable);
-        if (context.LiveRetainers is not null)
-        {
-            hash.Add(context.LiveRetainers.Count);
-            foreach (var r in context.LiveRetainers.Values.OrderBy(static x => x.SortOrder))
-            {
-                hash.Add(r.RetainerKey, StringComparer.Ordinal);
-                hash.Add(r.Name, StringComparer.Ordinal);
-                hash.Add(r.IsAvailable);
-            }
-        }
-
-        return hash.ToHashCode();
-    }
+    public static int ComputeLiveContextSignature(InventoryLiveContext context) =>
+        InventoryLiveContextCache.ComputeSignature(context);
 
     public ItemMetadata GetItemMetadata(uint itemId)
     {
@@ -333,14 +328,10 @@ public sealed partial class InventoryScanService : IDisposable
             return this.cachedAuditReport;
         }
 
-        var liveRetainerMap = liveContext.LiveRetainers?.ToDictionary(
-            static pair => pair.Key,
-            static pair => (pair.Value.SortOrder, pair.Value.Name),
-            StringComparer.Ordinal);
         this.cachedAuditReport = StackFragmentationAnalyzer.Analyze(
             this.CurrentSnapshot,
             this.GetItemMetadata,
-            liveRetainerMap,
+            liveRetainerMap: null,
             liveContext);
         this.cachedAuditRevision = this.SnapshotRevision;
         this.cachedAuditContextHash = contextHash;
@@ -399,22 +390,36 @@ public sealed partial class InventoryScanService : IDisposable
 
     /// <summary>
     /// 按游戏内雇员列表顺序返回雇员及其缓存状态。只读取，不发送任何操作。
+    /// 复用实时上下文缓存的排序雇员列表，避免在同一次调用或同一帧内重复枚举 RetainerManager。
     /// </summary>
-    public unsafe IReadOnlyList<RetainerScanInfo> GetRetainers()
+    public IReadOnlyList<RetainerScanInfo> GetRetainers()
     {
-        var result = new List<RetainerScanInfo>();
-        var liveContext = this.GetLiveContext();
+        var liveContext = this.GetLiveContextWithTargets(out var targets);
+        var contextHash = ComputeLiveContextSignature(liveContext);
         var activeKey = this.ActiveRetainerKey;
-        foreach (var retainer in EnumerateRetainers())
+        var revision = this.SnapshotRevision;
+        if (this.cachedRetainers is not null
+            && this.cachedRetainersFrameSequence == this.liveContextFrameSequence
+            && this.cachedRetainersSnapshotRevision == revision
+            && this.cachedRetainersContextHash == contextHash
+            && string.Equals(this.cachedRetainersActiveKey, activeKey, StringComparison.Ordinal))
         {
+            return this.cachedRetainers;
+        }
+
+        var result = new RetainerScanInfo[targets.Count];
+        var snapshot = this.CurrentSnapshot;
+        for (var i = 0; i < targets.Count; i++)
+        {
+            var retainer = targets[i];
             var key = retainer.RetainerKey;
             var status = InventoryValidityEvaluator.EvaluateLogicalContainer(
-                this.CurrentSnapshot,
+                snapshot,
                 InventoryScope.Retainer,
                 key,
                 liveContext);
 
-            result.Add(new RetainerScanInfo(
+            result[i] = new RetainerScanInfo(
                 retainer.SortOrder,
                 key,
                 retainer.Name,
@@ -423,10 +428,16 @@ public sealed partial class InventoryScanService : IDisposable
                 status.IsScannedThisSession,
                 status.LatestScannedAtUtc,
                 status.CachedItemCount,
-                ReadRetainerComment(retainer.RetainerId)));
+                ReadRetainerComment(retainer.RetainerId));
         }
 
-        return result;
+        var readOnly = Array.AsReadOnly(result);
+        this.cachedRetainers = readOnly;
+        this.cachedRetainersFrameSequence = this.liveContextFrameSequence;
+        this.cachedRetainersSnapshotRevision = revision;
+        this.cachedRetainersContextHash = contextHash;
+        this.cachedRetainersActiveKey = activeKey;
+        return readOnly;
     }
 
     /// <summary>
@@ -457,11 +468,7 @@ public sealed partial class InventoryScanService : IDisposable
         }
 
         var unlocked = Automation.LocalInventoryRuntime.IsSaddleBagUnlocked();
-        var context = new InventoryLiveContext
-        {
-            SessionStartedAtUtc = this.SessionStartedAtUtc,
-            PremiumSaddleBagAvailable = TryGetPremiumSaddleBagAvailability(),
-        };
+        var context = this.GetLiveContext();
         AddSaddleBag(InventoryScope.SaddleBag, this.lifecycle.IsSaddleBagRefreshPending);
         AddSaddleBag(InventoryScope.PremiumSaddleBag, this.lifecycle.IsPremiumSaddleBagRefreshPending);
         return result;
@@ -489,7 +496,11 @@ public sealed partial class InventoryScanService : IDisposable
     /// <summary>
     /// 按游戏内列表顺序返回全部雇员目标（包含可用状态），供雇员自动化流程与备料控制器在内存中使用（原始 RetainerId 不写入磁盘，也不输出到日志）。
     /// </summary>
-    internal unsafe IReadOnlyList<AutoScanRetainerTarget> GetRetainerTargetsForAutoScan() => EnumerateRetainers();
+    internal IReadOnlyList<AutoScanRetainerTarget> GetRetainerTargetsForAutoScan()
+    {
+        this.GetLiveContextWithTargets(out var targets, forceRefresh: true);
+        return targets;
+    }
 
     private static string UnnamedRetainer(string key) => $"雇员 {key[..Math.Min(4, key.Length)]}";
 
@@ -564,8 +575,13 @@ public sealed partial class InventoryScanService : IDisposable
     {
         var now = DateTime.UtcNow;
         this.lifecycle.RequestImmediateRefresh(now, forceTimestampUpdate: true);
+        this.liveContextCache.Invalidate();
+        this.cachedRetainers = null;
+        this.armoryChangeVersion++;
+        this.retainerEquippedChangeVersion++;
+        this.wardrobeCoordinator.RequestImmediateCheck();
         this.lastRetainerCheckUtc = DateTime.MinValue;
-        this.lastWardrobeCheckUtc = DateTime.MinValue;
+        this.lastSaddleWindowCheckUtc = DateTime.MinValue;
 
         if (!this.framework.IsInFrameworkUpdateThread || !this.IsLoggedIn || this.CurrentSnapshot is null)
         {
@@ -638,8 +654,24 @@ public sealed partial class InventoryScanService : IDisposable
     {
         this.framework.Update -= this.OnFrameworkUpdate;
         this.gameInventory.InventoryChanged -= this.OnInventoryChanged;
+        this.clientState.TerritoryChanged -= this.OnTerritoryChanged;
+
+        this.liveContextCache.Reset();
+        this.wardrobeCoordinator.ResetForCharacter(null);
+        this.cachedRetainers = null;
+        this.cachedAuditReport = StackFragmentationReport.Empty;
+        this.cachedOwnedQtyByItem = [];
+        this.armoryScratchSet.Clear();
+        this.armoryScratchList.Clear();
 
         this.FlushSaveNow();
+    }
+
+    private void OnTerritoryChanged(uint _)
+    {
+        this.liveContextCache.Invalidate();
+        this.cachedRetainers = null;
+        this.wardrobeCoordinator.OnTerritoryChanged();
     }
 
     private void OnInventoryChanged(IReadOnlyCollection<InventoryEventArgs> events)
@@ -655,22 +687,43 @@ public sealed partial class InventoryScanService : IDisposable
             return;
         }
 
+        var now = DateTime.UtcNow;
         if (this.activeRetainerId != 0 && (scopes & InventoryRefreshScopes.Retainer) == 0)
         {
             // 在打开雇员窗口期间发生背包变更，若事件未显式列出雇员页也补充刷新一次雇员状态。
             scopes |= InventoryRefreshScopes.Retainer;
         }
 
-        this.lifecycle.NotifyScopesChanged(scopes, DateTime.UtcNow);
+        if ((scopes & InventoryRefreshScopes.Armory) != 0)
+        {
+            this.armoryChangeVersion++;
+        }
+
+        if ((scopes & InventoryRefreshScopes.Retainer) != 0)
+        {
+            this.retainerEquippedChangeVersion++;
+            this.liveContextCache.Invalidate();
+            this.cachedRetainers = null;
+        }
+
+        if ((scopes & (InventoryRefreshScopes.PlayerBag | InventoryRefreshScopes.Armory)) != 0)
+        {
+            // 存入或取出收藏柜/投影台装备时必然涉及背包或兵装库变动，及时触发增量核对。
+            this.wardrobeCoordinator.NotifyInventoryChanged(now);
+        }
+
+        this.lifecycle.NotifyScopesChanged(scopes, now);
     }
 
     private void OnFrameworkUpdate(IFramework _)
     {
         var now = DateTime.UtcNow;
+        this.liveContextFrameSequence++;
+        this.liveContextCache.BeginFrame();
 
         if (!this.clientState.IsLoggedIn || !this.playerState.IsLoaded)
         {
-            if (this.ActiveCharacterKey is not null)
+            if (this.ActiveCharacterKey is not null || this.activeContentId != 0)
             {
                 this.LeaveCharacter(now);
             }
@@ -686,31 +739,47 @@ public sealed partial class InventoryScanService : IDisposable
             return;
         }
 
-        var characterKey = InventoryKeys.AnonymizeId(contentId);
-        if (!string.Equals(characterKey, this.ActiveCharacterKey, StringComparison.Ordinal))
+        if (contentId != this.activeContentId || this.ActiveCharacterKey is null)
         {
-            this.SwitchCharacter(characterKey, this.playerState.CharacterName, now);
+            var characterKey = InventoryKeys.AnonymizeId(contentId);
+            if (!string.Equals(characterKey, this.ActiveCharacterKey, StringComparison.Ordinal))
+            {
+                this.SwitchCharacter(contentId, characterKey, this.playerState.CharacterName, now);
+            }
+            else
+            {
+                this.activeContentId = contentId;
+            }
+        }
+        else if (this.CurrentSnapshot is { CharacterName.Length: 0 })
+        {
+            this.lifecycle.UpdateCharacterName(this.playerState.CharacterName, now);
         }
 
-        this.lifecycle.UpdateCharacterName(this.playerState.CharacterName, now);
-
-        if (!this.SuspendPassiveLocalScan && !HasPendingInventoryOperations())
+        if (!this.SuspendPassiveLocalScan)
         {
-            if (this.lifecycle.ShouldAttemptPlayerBagRefresh(now))
-            {
-                this.TryRefreshPlayerScopeAtomic(InventoryScope.PlayerBag, PlayerBagTypes, now);
-            }
-
-            var isSaddleOpen = this.IsSaddleBagWindowOpen();
-            if (this.lifecycle.ShouldAttemptSaddleBagRefresh(now, isSaddleOpen))
-            {
-                this.TryRefreshPlayerScopeAtomic(InventoryScope.SaddleBag, SaddleBagTypes, now);
-            }
-
             var premiumAvailable = TryGetPremiumSaddleBagAvailability();
-            if (this.lifecycle.ShouldAttemptPremiumSaddleBagRefresh(now, premiumAvailable, isSaddleOpen))
+            if (this.lifecycle.HasLocalRefreshWork(now, premiumAvailable, out var checkBag, out var checkSaddle, out var checkPremium)
+                && !HasPendingInventoryOperations())
             {
-                this.TryRefreshPlayerScopeAtomic(InventoryScope.PremiumSaddleBag, PremiumSaddleBagTypes, now);
+                if (checkBag && this.lifecycle.ShouldAttemptPlayerBagRefresh(now))
+                {
+                    this.TryRefreshPlayerScopeAtomic(InventoryScope.PlayerBag, PlayerBagTypes, now);
+                }
+
+                if (checkSaddle || checkPremium)
+                {
+                    var isSaddleOpen = this.SampleSaddleBagWindowOpen(now);
+                    if (checkSaddle && this.lifecycle.ShouldAttemptSaddleBagRefresh(now, isSaddleOpen))
+                    {
+                        this.TryRefreshPlayerScopeAtomic(InventoryScope.SaddleBag, SaddleBagTypes, now);
+                    }
+
+                    if (checkPremium && this.lifecycle.ShouldAttemptPremiumSaddleBagRefresh(now, premiumAvailable, isSaddleOpen))
+                    {
+                        this.TryRefreshPlayerScopeAtomic(InventoryScope.PremiumSaddleBag, PremiumSaddleBagTypes, now);
+                    }
+                }
             }
         }
 
@@ -721,37 +790,126 @@ public sealed partial class InventoryScanService : IDisposable
             this.CheckRetainer(now);
         }
 
-        if ((now - this.lastWardrobeCheckUtc).TotalSeconds >= WardrobeCheckIntervalSeconds)
+        if (this.wardrobeCoordinator.ShouldPoll(now, this.CurrentSnapshot, this.SessionStartedAtUtc, IsPrismBoxLoaded()))
         {
-            this.lastWardrobeCheckUtc = now;
             this.TrySyncArmoireAndGlamourDresser(now);
             if (this.lifecycle.ArmoryRefreshRequested || this.CurrentSnapshot?.ArmoryScannedAtUtc < this.SessionStartedAtUtc)
             {
+                this.lastArmoryCheckUtc = now;
                 this.TrySyncArmoryAndEquipped(now, forceTimestampUpdate: false);
             }
+        }
+        else if (this.lifecycle.ArmoryRefreshRequested
+            && (now - this.lastArmoryCheckUtc).TotalSeconds >= InventoryLifecycleCoordinator.InventoryDebounceSeconds)
+        {
+            // 装备栏/兵装库变更后按防抖间隔同步兵装库缓存，避免容器未加载时逐帧轮询。
+            this.lastArmoryCheckUtc = now;
+            this.TrySyncArmoryAndEquipped(now, forceTimestampUpdate: false);
         }
 
         this.lifecycle.FlushSaveIfDue(now);
     }
 
-    private void SwitchCharacter(string characterKey, string characterName, DateTime now)
+    private void SwitchCharacter(ulong contentId, string characterKey, string characterName, DateTime now)
     {
         this.lifecycle.SwitchCharacter(characterKey, characterName, now);
+        this.activeContentId = contentId;
         this.activeRetainerId = 0;
         this.lastScannedRetainerId = 0;
         this.activeRetainerDetectedAtUtc = default;
         this.ActiveRetainerName = null;
+        this.armoryChangeVersion++;
+        this.retainerEquippedChangeVersion++;
+        this.liveContextCache.Reset();
+        this.wardrobeCoordinator.ResetForCharacter(characterKey);
+        this.cachedRetainers = null;
         this.lastRetainerCheckUtc = DateTime.MinValue;
-        this.lastWardrobeCheckUtc = DateTime.MinValue;
+        this.lastSaddleWindowCheckUtc = DateTime.MinValue;
+        this.lastArmoryCheckUtc = DateTime.MinValue;
+        this.cachedSaddleWindowOpen = false;
     }
 
     private void LeaveCharacter(DateTime now)
     {
         this.lifecycle.LeaveCharacter(now);
+        this.activeContentId = 0;
         this.activeRetainerId = 0;
         this.lastScannedRetainerId = 0;
         this.activeRetainerDetectedAtUtc = default;
         this.ActiveRetainerName = null;
+        this.armoryChangeVersion++;
+        this.retainerEquippedChangeVersion++;
+        this.liveContextCache.Reset();
+        this.wardrobeCoordinator.ResetForCharacter(null);
+        this.cachedRetainers = null;
+        this.lastSaddleWindowCheckUtc = DateTime.MinValue;
+        this.lastArmoryCheckUtc = DateTime.MinValue;
+        this.cachedSaddleWindowOpen = false;
+    }
+
+    private bool SampleSaddleBagWindowOpen(DateTime now)
+    {
+        if (this.lastSaddleWindowCheckUtc == DateTime.MinValue
+            || (now - this.lastSaddleWindowCheckUtc).TotalSeconds >= SaddleWindowCheckIntervalSeconds)
+        {
+            this.lastSaddleWindowCheckUtc = now;
+            this.cachedSaddleWindowOpen = this.IsSaddleBagWindowOpen();
+        }
+
+        return this.cachedSaddleWindowOpen;
+    }
+
+    private sealed class NativeLiveContextProbe : IInventoryLiveProbe
+    {
+        public bool IsRetainerManagerReady() => InventoryScanService.IsRetainerManagerReady();
+
+        public bool? TryGetPremiumSaddleBagAvailability() => InventoryScanService.TryGetPremiumSaddleBagAvailability();
+
+        public unsafe int ReadRetainerFingerprints(Span<LiveRetainerFingerprint> buffer)
+        {
+            var retainerManager = RetainerManager.Instance();
+            if (retainerManager is null || !retainerManager->IsReady)
+            {
+                return 0;
+            }
+
+            var count = retainerManager->GetRetainerCount();
+            var written = 0;
+            for (uint i = 0; i < count && written < buffer.Length; i++)
+            {
+                var retainer = retainerManager->GetRetainerBySortedIndex(i);
+                if (retainer is null || retainer->RetainerId == 0)
+                {
+                    continue;
+                }
+
+                buffer[written++] = LiveRetainerFingerprint.Create(
+                    retainer->RetainerId,
+                    (int)i,
+                    retainer->Available,
+                    retainer->ItemCount,
+                    retainer->Name);
+            }
+
+            return written;
+        }
+
+        public unsafe string ReadRetainerName(int sortedSlotIndex, ulong retainerId)
+        {
+            var retainerManager = RetainerManager.Instance();
+            if (retainerManager is null || !retainerManager->IsReady || sortedSlotIndex < 0)
+            {
+                return string.Empty;
+            }
+
+            var retainer = retainerManager->GetRetainerBySortedIndex((uint)sortedSlotIndex);
+            if (retainer is not null && retainer->RetainerId == retainerId)
+            {
+                return retainer->NameString;
+            }
+
+            return string.Empty;
+        }
     }
 
     private string ResolveItemName(uint itemId) => this.GetItemMetadata(itemId).Name;
