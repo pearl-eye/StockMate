@@ -121,7 +121,7 @@ public sealed partial class ItemKnowledgeService : IAsyncDisposable
     }
 
     public IReadOnlyList<CraftingRecipeInfo> GetCraftingRecipes(uint itemId) =>
-        this.index.Value?.RecipesByResultItem.TryGetValue(itemId, out var list) == true ? list : [];
+        this.index.Value?.RecipesByResultItem.TryGetValue(itemId, out var list) == true ? list : Array.Empty<CraftingRecipeInfo>();
 
     internal uint? GetRestockRecipeId(uint itemId) => this.index.Value?.Products.GetRestockRecipeId(itemId);
 
@@ -239,7 +239,7 @@ public sealed partial class ItemKnowledgeService : IAsyncDisposable
 
         built.RecursiveEvaluator = new RecursiveRecipeEvaluator(
             id => this.GetProfileFromState(built, id),
-            id => built.RecipesByResultItem.TryGetValue(id, out var list) ? list : [],
+            id => built.RecipesByResultItem.TryGetValue(id, out var list) ? list : Array.Empty<CraftingRecipeInfo>(),
             this.GetItemDisplayName);
 
         var elapsedMs = Environment.TickCount64 - startedAt;

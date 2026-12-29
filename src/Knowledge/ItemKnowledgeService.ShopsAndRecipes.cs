@@ -483,8 +483,8 @@ public sealed partial class ItemKnowledgeService
         var tomestoneSlotMap = this.BuildTomestoneSlotMap();
         var filterByReachable = graph.ReachableSpecialShops.Count > 0;
 
-        var validCosts = new List<(uint ResolvedItemId, uint Count, bool IsKnownGil)>();
         var currencyNames = new Dictionary<uint, string>();
+        var costLabels = new List<string>();
         foreach (var shop in specialShopSheet)
         {
             token.ThrowIfCancellationRequested();
@@ -512,7 +512,10 @@ public sealed partial class ItemKnowledgeService
 
             foreach (var listing in shop.Item)
             {
-                validCosts.Clear();
+                token.ThrowIfCancellationRequested();
+                costLabels.Clear();
+                var isPureGilListing = true;
+                var total = 0L;
                 foreach (var cost in listing.ItemCosts)
                 {
                     if (cost.CurrencyCost == 0 || cost.ItemCost.RowId == 0)
@@ -529,27 +532,26 @@ public sealed partial class ItemKnowledgeService
                     }
 
                     var isGil = isLiteralItemId && !isFateShop && resolvedCostId == GilItemId;
-                    validCosts.Add((resolvedCostId, cost.CurrencyCost, isGil));
+                    isPureGilListing &= isGil;
+                    total += cost.CurrencyCost;
+                    var count = cost.CurrencyCost.ToString("N0", CultureInfo.InvariantCulture);
+                    costLabels.Add(isGil
+                        ? $"{count} 金币"
+                        : resolvedCostId <= 10
+                            ? $"{count} 枚特殊货币"
+                            : $"{count}×{GetCurrencyName(resolvedCostId)}");
                 }
 
-                if (validCosts.Count == 0)
+                if (costLabels.Count == 0)
                 {
                     continue;
                 }
 
-                var isPureGilListing = validCosts.All(static c => c.IsKnownGil);
                 var hasGate = shopHasGate
                     || listing.Quest.RowId != 0
                     || listing.AchievementUnlock.RowId != 0;
 
-                var costText = string.Join(
-                    " + ",
-                    validCosts.Select(c => c.IsKnownGil
-                        ? $"{c.Count.ToString("N0", CultureInfo.InvariantCulture)} 金币"
-                        : c.ResolvedItemId <= 10
-                            ? $"{c.Count.ToString("N0", CultureInfo.InvariantCulture)} 枚特殊货币"
-                            : $"{c.Count.ToString("N0", CultureInfo.InvariantCulture)}×{GetCurrencyName(c.ResolvedItemId)}"));
-
+                var costText = costLabels.Count == 1 ? costLabels[0] : string.Join(" + ", costLabels);
                 var label = $"{shopName}（{costText}）";
                 foreach (var recv in listing.ReceiveItems)
                 {
@@ -562,7 +564,6 @@ public sealed partial class ItemKnowledgeService
                     var collector = GetCollector(collectors, itemId);
                     if (isPureGilListing)
                     {
-                        var total = validCosts.Sum(static cost => (long)cost.Count);
                         var count = Math.Max(1L, (long)recv.ReceiveCount);
                         var unitPrice = (uint)Math.Min(uint.MaxValue, (total + count - 1) / count);
                         collector.AddGilShop(label, hasGate, unitPrice);
