@@ -19,6 +19,8 @@ internal interface IStockMateUiHost : IAsyncDisposable
 
     bool IsNativeBackendReady { get; }
 
+    bool IsNativeInitializing { get; }
+
     bool IsNativeFallbackActive { get; }
 
     string? NativeFallbackReason { get; }
@@ -42,4 +44,22 @@ internal interface IStockMateUiHost : IAsyncDisposable
     void SwitchNativeStyle(NativeWindowStylePreset style);
 
     void DrawImGuiFrame();
+}
+
+/// <summary>
+/// ImGui 界面宿主端口：绘制 StockMate 主窗口，并在未启用原生模式、原生回退或制作笔记设为自由拖动时绘制传唤铃快捷栏与制作笔记浮窗。
+/// </summary>
+internal interface IImGuiUiSurface : IDisposable
+{
+    void ToggleMainWindow();
+
+    void OpenMainWindow(NavPage? page = null);
+
+    void OpenItemUsageModal(uint itemId);
+
+    void LocateItemInPlayerBag(uint itemId);
+
+    void OpenOrganizationBagReturn();
+
+    void Draw(bool suppressBellQuickBar, bool suppressRecipeNoteOverlay);
 }

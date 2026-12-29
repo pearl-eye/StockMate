@@ -19,11 +19,29 @@ internal sealed class BellQuickBarController(Configuration config, IGameGui game
     private LayoutRect[] obstacles = [];
     private long nextSample;
     private long? saveAfter;
+    private bool disposed;
     private (LayoutRect Host, Vector2 Column, Vector2 Row, Vector2 Screen, float Gap, BellQuickBarSettings? Settings, LayoutRect[]? Obstacles) last;
     private BellQuickBarPlacement placement;
 
+    internal bool HasPendingSave => this.saveAfter.HasValue;
+
+    internal void ClearPendingSave() => this.saveAfter = null;
+
+    internal void Dispose()
+    {
+        this.disposed = true;
+        this.saveAfter = null;
+        this.visible.Clear();
+        this.obstacles = [];
+    }
+
     internal void UpdateFrame()
     {
+        if (this.disposed)
+        {
+            return;
+        }
+
         var now = Environment.TickCount64;
         if (now >= this.saveAfter && !ImGui.IsMouseDown(ImGuiMouseButton.Left))
         {
@@ -68,6 +86,11 @@ internal sealed class BellQuickBarController(Configuration config, IGameGui game
 
     internal void RememberMove(Vector2 point, Vector2 size, Vector2 screen)
     {
+        if (this.disposed)
+        {
+            return;
+        }
+
         var next = config.BellQuickBar.Moved(point, size, screen);
         if (next == config.BellQuickBar)
             return;

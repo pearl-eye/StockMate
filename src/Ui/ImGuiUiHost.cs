@@ -7,30 +7,13 @@ using StockMate.Windows;
 
 namespace StockMate.Ui;
 
-/// <summary>
-/// ImGui 界面宿主：绘制 StockMate 主窗口，并在未启用原生模式、原生回退或制作笔记设为自由拖动时绘制传唤铃快捷栏与制作笔记浮窗。
-/// </summary>
-internal interface IImGuiUiSurface : IDisposable
-{
-    void ToggleMainWindow();
-
-    void OpenMainWindow(NavPage? page = null);
-
-    void OpenItemUsageModal(uint itemId);
-
-    void LocateItemInPlayerBag(uint itemId);
-
-    void OpenOrganizationBagReturn();
-
-    void Draw(bool suppressBellQuickBar, bool suppressRecipeNoteOverlay);
-}
-
 internal sealed class ImGuiUiHost : IImGuiUiSurface
 {
     private readonly WindowSystem windowSystem = new("StockMate");
     private readonly MainWindow mainWindow;
     private readonly BellQuickBarWindow bellQuickBar;
     private readonly RecipeNoteOverlay recipeNoteOverlay;
+    private bool disposed;
 
     public ImGuiUiHost(
         Plugin plugin,
@@ -68,6 +51,11 @@ internal sealed class ImGuiUiHost : IImGuiUiSurface
 
     public void Draw(bool suppressBellQuickBar, bool suppressRecipeNoteOverlay)
     {
+        if (this.disposed)
+        {
+            return;
+        }
+
         this.windowSystem.Draw();
         if (!suppressBellQuickBar)
         {
@@ -82,6 +70,13 @@ internal sealed class ImGuiUiHost : IImGuiUiSurface
 
     public void Dispose()
     {
+        if (this.disposed)
+        {
+            return;
+        }
+
+        this.disposed = true;
+        this.mainWindow.Dispose();
         this.windowSystem.RemoveAllWindows();
     }
 }

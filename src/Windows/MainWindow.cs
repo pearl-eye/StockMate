@@ -11,7 +11,7 @@ namespace StockMate.Windows;
 /// <summary>
 /// StockMate 主窗口：左侧导航栏+ 右侧内容区。
 /// </summary>
-public sealed class MainWindow : Window
+public sealed class MainWindow : Window, IDisposable
 {
     private const string WindowId = "StockMate###StockMateMainWindow";
     private const string IconResourceName = "StockMate.icon.png";
@@ -41,6 +41,7 @@ public sealed class MainWindow : Window
     private readonly SpecialWeaponsView specialWeaponsView;
 
     private NavPage activePage = NavPage.Intro;
+    private bool disposed;
 
     internal MainWindow(Plugin plugin, Func<InventoryScope, InventoryPageModel> getInventoryModel)
         : base(WindowId)
@@ -74,6 +75,22 @@ public sealed class MainWindow : Window
         this.marketModal.Close();
         this.plugin.Market.CancelBackgroundQueue();
         base.OnClose();
+    }
+
+    public void Dispose()
+    {
+        if (this.disposed)
+        {
+            return;
+        }
+
+        this.disposed = true;
+        this.IsOpen = false;
+        this.retainerView.OnDeactivated();
+        this.playerBagView.OnDeactivated();
+        this.saddleBagView.OnDeactivated();
+        this.premiumSaddleBagView.OnDeactivated();
+        this.marketModal.Close();
     }
 
     public override void PreDraw()

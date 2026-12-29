@@ -353,6 +353,10 @@ internal sealed partial class SettingsView
         {
             UiFormat.DrawStatusPill("游戏原生界面", UiFormat.ColorSuccess);
         }
+        else if (host.IsNativeInitializing)
+        {
+            UiFormat.DrawStatusPill("正在启用原生界面…", UiFormat.ColorAccent);
+        }
         else if (host.IsNativeFallbackActive)
         {
             UiFormat.DrawStatusPill("当前使用经典界面", UiFormat.ColorWarning);
@@ -389,6 +393,10 @@ internal sealed partial class SettingsView
             if (host.IsNativeFallbackActive && !string.IsNullOrWhiteSpace(host.NativeFallbackReason))
             {
                 UiFormat.DrawColoredTextWrapped(UiFormat.ColorWarning, "游戏原生界面暂时无法使用。");
+                if (ImGui.SmallButton("重试启用游戏原生界面###StockMateRetryNativeUi"u8))
+                {
+                    host.SwitchAttachedEngine(UiRenderEngine.NativeAddonToolkit);
+                }
             }
             else if (config.RecipeNoteDockMode == RecipeNoteDockMode.Free)
             {
