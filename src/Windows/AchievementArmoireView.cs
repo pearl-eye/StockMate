@@ -10,10 +10,9 @@ using StockMate.Presentation;
 namespace StockMate.Windows;
 
 /// <summary>
-/// 一级页面【成就收藏柜】：
-/// 仅展示当前角色已达成的道具奖励成就（覆盖全部 192 个成就界面道具奖励：94 个可入收藏柜 + 98 个坐骑/宠物/鸟甲/幻卡等），
-/// 区分待领取、待存入收藏柜、已领取未使用、疑似丢弃（附失物管理人回购指引）、待确认收藏柜与已入柜/已解锁，
-/// 并支持每行一键定位游戏内对应成就。
+/// 【成就收藏柜】页面：展示当前角色已达成的道具奖励成就，
+/// 区分待领取、待存入收藏柜、已领取待使用、可回购或下落待查、待核对收藏柜及已处理状态，
+/// 并支持定位游戏内对应成就。
 /// </summary>
 internal sealed partial class AchievementArmoireView
 {
@@ -104,15 +103,13 @@ internal sealed partial class AchievementArmoireView
 
         if (!report.AchievementDataLoaded)
         {
-            UiFormat.DrawColoredText(
-                UiFormat.ColorMuted,
-                $"成就奖励共 {InventoryUiHelpers.FormatCount(report.TotalCount)} 件（可存入收藏柜 {InventoryUiHelpers.FormatCount(report.ArmoireCatalogCount)} / 其他 {InventoryUiHelpers.FormatCount(report.NonArmoireCatalogCount)}）  |  等待读取成就");
+            UiFormat.DrawColoredText(UiFormat.ColorMuted, "等待读取成就");
             return;
         }
 
         UiFormat.DrawColoredText(
             UiFormat.ColorMuted,
-            $"已达成 {InventoryUiHelpers.FormatCount(report.CompletedCount)}（收藏柜 {InventoryUiHelpers.FormatCount(report.CompletedArmoireCount)} / 其他 {InventoryUiHelpers.FormatCount(report.CompletedNonArmoireCount)}）  |  待处理 {InventoryUiHelpers.FormatCount(report.ActionableCount)}");
+            $"已达成 {InventoryUiHelpers.FormatCount(report.CompletedCount)} 项（可存入收藏柜 {InventoryUiHelpers.FormatCount(report.CompletedArmoireCount)} / 其他 {InventoryUiHelpers.FormatCount(report.CompletedNonArmoireCount)}）  |  待处理 {InventoryUiHelpers.FormatCount(report.ActionableCount)}");
 
         var rowRightEdge = ImGui.GetWindowPos().X + ImGui.GetWindowContentRegionMax().X;
         var framePadX = ImGui.GetStyle().FramePadding.X * 2f;
@@ -130,12 +127,12 @@ internal sealed partial class AchievementArmoireView
         {
             this.plugin.Inventory.RequestImmediateRefresh();
             service.Invalidate();
-            this.ShowToast("已更新库存、投影台、收藏柜和成就记录。");
+            this.ShowToast("正在刷新成就奖励状态。");
         }
 
         if (ImGui.IsItemHovered())
         {
-            ImGui.SetTooltip("查询范围包括背包、陆行鸟包、高级陆行鸟包、兵装库、已装备的物品、已扫描的雇员库存和装备、收藏柜、投影台及角色成就。");
+            ImGui.SetTooltip("根据当前库存和成就记录更新奖励状态。雇员物品以上次扫描结果为准。");
         }
 
         ImGui.SameLine(0f, gap);
@@ -168,7 +165,7 @@ internal sealed partial class AchievementArmoireView
         {
             UiFormat.DrawColoredTextWrapped(
                 UiFormat.ColorWarning,
-                "点击「读取成就数据」查看奖励。等待时间较长时，请打开游戏内的「角色 → 成就」，然后返回这里查看。");
+                "点击「读取成就数据」查看奖励。若一直没有显示，请打开游戏内的「角色 → 成就」。");
         }
 
         ImGui.Spacing();
@@ -201,7 +198,7 @@ internal sealed partial class AchievementArmoireView
         ImGui.Spacing();
         UiFormat.DrawColoredTextWrapped(
             UiFormat.ColorMuted,
-            $"共有 {report.TotalCount} 件成就奖励，其中 {report.ArmoireCatalogCount} 件可存入收藏柜，另有 {report.NonArmoireCatalogCount} 件坐骑、宠物、鸟甲、幻卡等奖励。");
+            $"共 {report.TotalCount} 件奖励，其中 {report.ArmoireCatalogCount} 件可存入收藏柜。");
     }
 
     private void DrawSyncStatusBar(AchievementArmoireReport report)
@@ -421,13 +418,13 @@ internal sealed partial class AchievementArmoireView
         if (pill.Filter == AchievementArmoireStatusFilter.AllActionable)
         {
             return active
-                ? $"当前显示全部待处理的成就奖励。{extra}"
-                : $"点击查看全部待处理的成就奖励。{extra}";
+                ? "显示全部待处理奖励。"
+                : "点击查看全部待处理奖励。";
         }
 
         return active
-            ? $"当前已按「{pill.ShortName}」筛选，点击恢复显示待处理。{extra}"
-            : $"点击筛选「{pill.ShortName}」项目，再次点击恢复显示待处理。{extra}";
+            ? $"点击返回「待处理」。{extra}"
+            : $"点击查看「{pill.ShortName}」，再次点击返回「待处理」。{extra}";
     }
 
     private static Vector4 ResolvePillToneColor(AchievementStatusPillTone tone) => tone switch
@@ -465,7 +462,6 @@ internal sealed partial class AchievementArmoireView
         var itemGap = UiTheme.Scaled(10f);
         var framePadX = ImGui.GetStyle().FramePadding.X * 2f;
 
-        // 第 1 行：搜索 / 范围 / 分类 / 回购商店
         var firstInRow = true;
 
         var searchWidth = UiTheme.Scaled(168f);
@@ -554,7 +550,6 @@ internal sealed partial class AchievementArmoireView
             ImGui.SetTooltip("选择失物管理人的商店分页，查看该页可回购的奖励。");
         }
 
-        // 第 2 行：排序 / 按商店分组 / 重置筛选 / 复制待处理清单
         ImGui.Spacing();
         firstInRow = true;
 

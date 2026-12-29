@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Numerics;
@@ -8,7 +9,7 @@ using StockMate.Knowledge;
 namespace StockMate.Windows;
 
 /// <summary>
-/// 材料反向制作用途完整清单弹窗：点击库存列表中的“用途 / 版本”列即可打开。
+/// 材料反向制作用途完整清单弹窗，可从库存列表、白名单列表的「用途 / 版本」列或背包右键菜单打开。
 /// </summary>
 internal sealed class UsageDetailModal
 {
@@ -25,6 +26,9 @@ internal sealed class UsageDetailModal
     private bool itemIsHq;
     private string itemName = string.Empty;
     private MaterialUsageSummary usage = MaterialUsageSummary.Empty;
+    private bool pendingLookup;
+    private string? usageSummary;
+    private IReadOnlyList<RecipeUsageEntry> filtered = [];
     private string searchText = string.Empty;
     private bool onlyMasterOrExpert;
 
@@ -33,13 +37,16 @@ internal sealed class UsageDetailModal
         this.plugin = plugin;
     }
 
-    public void Open(uint id, uint iconId, bool isHq, string displayName, MaterialUsageSummary summary)
+    public void Open(uint id, uint iconId, bool isHq, string displayName, MaterialUsageSummary? summary = null)
     {
         this.itemId = id;
         this.itemIconId = iconId;
         this.itemIsHq = isHq;
         this.itemName = displayName;
-        this.usage = summary;
+        this.pendingLookup = summary is null;
+        this.usage = summary ?? MaterialUsageSummary.Empty;
+        this.usageSummary = null;
+        this.filtered = this.usage.Usages;
         this.searchText = string.Empty;
         this.onlyMasterOrExpert = false;
         this.requestOpen = true;
@@ -59,17 +66,27 @@ internal sealed class UsageDetailModal
             return;
         }
 
-        // 顶部材料信息概览
         UiFormat.DrawGameIcon(this.plugin.TextureProvider, this.itemIconId, this.itemIsHq, 28f);
         UiFormat.TryCopyItemNameOnClick(this.itemName);
         ImGui.SameLine(0f, UiTheme.Scaled(10f));
         ImGui.BeginGroup();
         UiFormat.DrawColoredText(UiFormat.ColorGold, $"{this.itemName}（物品 ID：{this.itemId}）");
         UiFormat.TryCopyItemNameOnClick(this.itemName);
-        var hasUsages = this.usage.Usages.Count > 0;
-        if (hasUsages)
+        if (this.pendingLookup && this.plugin.Knowledge.IsReady)
         {
-            this.DrawUsageSummary();
+            this.usage = this.plugin.Knowledge.GetProfile(this.itemId).Usage;
+            this.filtered = this.usage.Usages;
+            this.pendingLookup = false;
+        }
+
+        var hasUsages = this.usage.Usages.Count > 0;
+        if (this.pendingLookup)
+        {
+            UiFormat.DrawKnowledgeStatus(this.plugin.Knowledge);
+        }
+        else if (hasUsages)
+        {
+            UiFormat.DrawColoredText(UiFormat.ColorMuted, this.usageSummary ??= this.FormatUsageSummary());
         }
         else
         {
@@ -96,7 +113,7 @@ internal sealed class UsageDetailModal
         ImGui.EndPopup();
     }
 
-    private void DrawUsageSummary()
+    private string FormatUsageSummary()
     {
         var bandLabel = MaterialUsageSummary.GetExpansionFullLabel(this.usage.MaxExpansionBand);
         var levelRange = this.usage.DirectMinLevel > 0 && this.usage.DirectMinLevel != this.usage.DirectMaxLevel
@@ -104,27 +121,25 @@ internal sealed class UsageDetailModal
             : this.usage.DirectMaxLevel > 0
                 ? $"Lv.{this.usage.DirectMaxLevel}"
                 : "等级未知";
-        var summaryLine = $"可直接制作 {this.usage.DirectRecipeCount} 种成品（{levelRange}，最高等级配方属于 {bandLabel}）";
+        var summaryLine = $"可直接制作 {this.usage.DirectRecipeCount} 种成品（{levelRange}，最高等级配方来自 {bandLabel}）";
         if (this.usage.TransitiveMaxLevel > this.usage.DirectMaxLevel)
         {
             var transBand = MaterialUsageSummary.GetExpansionShortLabel(MaterialUsageSummary.GetExpansionBand(this.usage.TransitiveMaxLevel));
-            summaryLine += $"  |  制成半成品后，可用于最高 Lv.{this.usage.TransitiveMaxLevel} 的配方（{transBand}）";
+            summaryLine += $"  |  制成半成品后，最高可用于 Lv.{this.usage.TransitiveMaxLevel} 配方（{transBand}）";
         }
 
-        UiFormat.DrawColoredText(UiFormat.ColorMuted, summaryLine);
+        return summaryLine;
     }
 
-    private void DrawUsageTable()
+    private IReadOnlyList<RecipeUsageEntry> FilterUsages()
     {
-        // 弹窗内搜索与特殊配方筛选
-        ImGui.SetNextItemWidth(UiTheme.Scaled(260f));
-        ImGui.InputTextWithHint("##usageSearch"u8, "输入成品名称、制作职业或物品 ID…"u8, ref this.searchText, 128);
-
-        ImGui.SameLine(0f, UiTheme.Scaled(12f));
-        ImGui.Checkbox("仅看秘籍或高难配方##onlyMasterExpert"u8, ref this.onlyMasterOrExpert);
-
         var term = this.searchText.Trim();
-        var filtered = this.usage.Usages
+        if (term.Length == 0 && !this.onlyMasterOrExpert)
+        {
+            return this.usage.Usages;
+        }
+
+        return this.usage.Usages
             .Where(u =>
             {
                 if (this.onlyMasterOrExpert && !u.RequiresMasterBook && !u.IsExpert)
@@ -142,9 +157,22 @@ internal sealed class UsageDetailModal
                     || u.ResultItemId.ToString(CultureInfo.InvariantCulture).Contains(term, StringComparison.Ordinal);
             })
             .ToList();
+    }
+
+    private void DrawUsageTable()
+    {
+        ImGui.SetNextItemWidth(UiTheme.Scaled(260f));
+        var changed = ImGui.InputTextWithHint("##usageSearch"u8, "成品名称、制作职业或成品 ID…"u8, ref this.searchText, 128);
 
         ImGui.SameLine(0f, UiTheme.Scaled(12f));
-        UiFormat.DrawColoredText(UiFormat.ColorMuted, $"显示 {filtered.Count} / {this.usage.Usages.Count} 种成品");
+        changed |= ImGui.Checkbox("仅看秘籍或高难配方##onlyMasterExpert"u8, ref this.onlyMasterOrExpert);
+        if (changed)
+        {
+            this.filtered = this.FilterUsages();
+        }
+
+        ImGui.SameLine(0f, UiTheme.Scaled(12f));
+        UiFormat.DrawColoredText(UiFormat.ColorMuted, $"显示 {this.filtered.Count} / {this.usage.Usages.Count} 种成品");
         ImGui.Spacing();
 
         if (ImGui.BeginTable(
@@ -168,11 +196,10 @@ internal sealed class UsageDetailModal
             ImGui.TableSetupColumn("配方特征"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(140f));
             ImGui.TableHeadersRow();
 
-            foreach (var entry in filtered)
+            foreach (var entry in UiFormat.VisibleRows(this.filtered))
             {
                 ImGui.TableNextRow();
 
-                // 1. 成品图标与名称
                 ImGui.TableNextColumn();
                 UiFormat.DrawGameIcon(this.plugin.TextureProvider, entry.ResultIconId, false, 18f);
                 UiFormat.TryCopyItemNameOnClick(entry.ResultItemName);
@@ -185,7 +212,6 @@ internal sealed class UsageDetailModal
                     ImGui.SetTooltip($"{entry.ResultItemName}\n物品 ID：{entry.ResultItemId}\n左键点击复制成品名称");
                 }
 
-                // 2. 等级 / 版本
                 ImGui.TableNextColumn();
                 var band = MaterialUsageSummary.GetExpansionBand(entry.RecipeLevel);
                 var expShort = MaterialUsageSummary.GetExpansionShortLabel(band);
@@ -193,15 +219,12 @@ internal sealed class UsageDetailModal
                     UiFormat.GetExpansionColor(band),
                     $"{entry.FormatLevelTag()} · {expShort}");
 
-                // 3. 职业
                 ImGui.TableNextColumn();
                 ImGui.TextUnformatted(string.IsNullOrEmpty(entry.CraftJobSummary) ? "-" : entry.CraftJobSummary);
 
-                // 4. 每次消耗
                 ImGui.TableNextColumn();
                 ImGui.TextUnformatted($"×{entry.AmountRequired.ToString(CultureInfo.InvariantCulture)}");
 
-                // 5. 特征标签
                 ImGui.TableNextColumn();
                 if (entry.IsExpert)
                 {

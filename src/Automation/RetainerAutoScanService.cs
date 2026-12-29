@@ -17,8 +17,7 @@ public enum AutoScanStatus
 
 /// <summary>
 /// 传唤铃全量自动扫描雇员状态机：
-/// 玩家手动打开传唤铃雇员列表（RetainerList）后手动触发，自动依次打开每个可用雇员、
-/// 读取 7 页仓库写入缓存、关闭当前雇员并返回传唤铃列表，直至全部扫描完成。
+/// 支持从雇员列表直接开始或自动打开传唤铃，依次读取每个可用雇员的 7 页仓库并写入缓存，直至全部扫描完成。
 /// </summary>
 public sealed class RetainerAutoScanService : IDisposable
 {
@@ -477,7 +476,7 @@ public sealed class RetainerAutoScanService : IDisposable
             return;
         }
 
-        // 若进入主菜单 1.6 秒后仍未能读到已加载的 7 页仓库，则兜底点开“管理物品”触发客户端加载仓库界面。
+        // 若进入主菜单 1.6 秒后仍未能读到已加载的 7 页仓库，则点击“道具管理”以触发客户端加载仓库界面。
         if (elapsed < InventoryFallbackOpenSeconds || this.inventory.ActiveRetainerId != target.RetainerId)
         {
             return;

@@ -58,8 +58,14 @@ internal sealed partial class SettingsView
         if (!knowledge.IsReady || inventory.CurrentSnapshot is null)
         {
             this.lastRulesFrame = -2;
-            UiFormat.DrawColoredText(UiFormat.ColorMuted, !knowledge.IsReady
-                ? "正在读取材料和配方，完成后显示库存建议。" : "当前角色暂无库存记录。");
+            if (!knowledge.IsReady)
+            {
+                UiFormat.DrawKnowledgeStatus(knowledge);
+            }
+            else
+            {
+                UiFormat.DrawColoredText(UiFormat.ColorMuted, "当前角色暂无库存记录。");
+            }
             return;
         }
 
@@ -175,18 +181,18 @@ internal sealed partial class SettingsView
         }
 
         UiFormat.DrawColoredTextWrapped(UiFormat.ColorMuted,
-            "默认上限为 1,000 金币，高价购买默认难度为 8。超过上限时按高价购买计算，若还能随时采集，自动取较低的难度。");
+            "单价超过上限时，按高价购买难度计算。默认单价上限为 1,000 金币，高价购买难度为 8。");
         ImGui.Spacing();
     }
 
     private static void DrawSourceCards(RulePolicy policy)
     {
-        UiFormat.DrawSectionHeader("获取来源", "多种来源取最低难度。难度设为 0 可停用该途径，没有有效来源时显示待确认。");
+        UiFormat.DrawSectionHeader("获取来源", "有多种来源时取最低难度。填入 0 可停用该来源。没有可用来源时显示「待确认」。");
         var pending = policy.UnconfiguredRules;
         if (pending.Count > 0)
         {
             UiFormat.DrawColoredTextWrapped(UiFormat.ColorWarning,
-                $"以下来源尚未启用：{string.Join("、", pending.Select(static rule => RulePolicy.GetDisplayName(rule.Type)))}。修改分数可单独启用。");
+                $"尚未启用：{string.Join("、", pending.Select(static rule => RulePolicy.GetDisplayName(rule.Type)))}。修改难度可单独启用。");
             if (ImGui.Button("按默认规则启用"u8))
             {
                 foreach (var rule in pending)
@@ -232,7 +238,7 @@ internal sealed partial class SettingsView
         ImGui.SameLine();
         UiFormat.DrawColoredText(UiFormat.ColorMuted, $"默认 {RulePolicy.GetDefaultWeight(rule.Type)}");
         var weight = rule.Weight;
-        var edited = DrawScoreInput("分数##weight", ref weight);
+        var edited = DrawScoreInput("难度##weight", ref weight);
         var valid = !edited || policy.TrySetWeight(rule.Type, weight);
         if (edited && valid && rule.Tier == RuleTier.Unconfigured)
         {
@@ -276,9 +282,6 @@ internal sealed partial class SettingsView
             this.resetPopupOpen = true;
         }
 
-        ImGui.SameLine();
-        ImGui.TextWrapped("恢复默认分档、购买单价上限和来源难度。");
-
         if (this.requestResetPopup)
         {
             ImGui.OpenPopup(ResetPopupId);
@@ -287,7 +290,7 @@ internal sealed partial class SettingsView
 
         if (ImGui.BeginPopupModal(ResetPopupId, ref this.resetPopupOpen, ImGuiWindowFlags.AlwaysAutoResize))
         {
-            ImGui.TextWrapped("恢复默认规则会重置分档、购买单价上限和全部来源难度。");
+            ImGui.TextWrapped("将重置整理建议的难度范围、购买单价上限和所有来源的难度。");
             ImGui.Spacing();
             UiFormat.PushAmberButtonStyle();
             if (UiControls.HoldButton(

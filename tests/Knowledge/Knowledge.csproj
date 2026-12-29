@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" PrivateAssets="all" />
+    <PackageReference Include="xunit" Version="2.9.3" PrivateAssets="all" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" PrivateAssets="all" />
+    <Compile Include="../../src/Knowledge/BackgroundIndex.cs" />
+    <Compile Include="../../src/Knowledge/AcquisitionEvidence.cs" />
+    <Compile Include="../../src/Knowledge/ItemKnowledgeEvaluation.cs" />
+    <Compile Include="../../src/Knowledge/ItemKnowledgeProfile.cs" />
+    <Compile Include="../../src/Knowledge/MaterialUsageInfo.cs" />
+    <Compile Include="../../src/Knowledge/RecursiveRecipeEvaluator.cs" />
+    <Compile Include="../../src/Rules/AcquisitionSourceType.cs" />
+    <Compile Include="../../src/Rules/RuleTier.cs" />
+    <Compile Include="../../src/Rules/RuleVerdict.cs" />
+    <Compile Include="../../src/Rules/SourceRule.cs" />
+    <Compile Include="../../src/Rules/VerdictResult.cs" />
+    <Compile Include="../../src/Rules/RulePolicy.cs" />
+    <Compile Include="../../src/SpecialWeapons/SpecialWeaponModels.cs" />
+    <Compile Include="../../src/Knowledge/ItemSources.cs" />
+    <Compile Include="../../src/Knowledge/KnowledgeCsv.cs" />
+    <Compile Include="../../src/Knowledge/WhitelistPresetCatalog.cs" />
+    <Compile Include="../../src/Knowledge/CatalogSearchIndex.cs" />
+    <Compile Include="../../src/Knowledge/RecipeProductIndex.cs" />
+  </ItemGroup>
+</Project>

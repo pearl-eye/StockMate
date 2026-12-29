@@ -1,5 +1,6 @@
 using StockMate.Market;
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Dalamud.Game.Command;
@@ -21,7 +22,7 @@ namespace StockMate;
 public sealed class Plugin : IAsyncDalamudPlugin
 {
     private const string CommandName = "/stockmate";
-    private const string CommandHelp = "/stockmate 打开或关闭主窗口，/stockmate status 查看状态，/stockmate ui 查看界面切换指令，/stockmate reset 恢复默认规则。";
+    private const string CommandHelp = "/stockmate 打开或关闭主窗口，/stockmate status 查看状态，/stockmate ui 查看界面切换指令，/stockmate reset 恢复默认材料评估规则。";
     private const string StyleHelp = "/stockmate ui style <风格> 更换游戏原生界面的风格，例如 /stockmate ui style island。可选风格有 standard（标准）、island（无人岛）、occult（新月岛）、bluemage（青魔法典籍）、cosmic（宇宙探索）、lobby（登录大厅）。";
     private const string UiHelp = "/stockmate ui native 切换到游戏原生界面，/stockmate ui imgui 切换到经典界面。" + StyleHelp;
 
@@ -30,6 +31,7 @@ public sealed class Plugin : IAsyncDalamudPlugin
     private readonly IChatGui chatGui;
     private readonly IPluginLog log;
     private readonly ConfigurationStore configStore;
+    private readonly object configSaveLock = new();
     private readonly BagContextMenuService bagContextMenu;
     private readonly IStockMateUiHost uiHost;
     private readonly StockMateIpcProvider ipcProvider;
@@ -66,13 +68,23 @@ public sealed class Plugin : IAsyncDalamudPlugin
             pluginInterface.ConfigDirectory.FullName,
             msg => log.Warning(msg));
         this.Configuration = this.configStore.Load(() => pluginInterface.GetPluginConfig() as Configuration);
+        var loadResult = this.configStore.LastLoadResult;
+        if (loadResult.Status is not (ConfigurationLoadStatus.LoadedPrimary or ConfigurationLoadStatus.FirstInstall))
+        {
+            log.Information($"[StockMate] 配置加载状态：{loadResult.Status}（来源：{loadResult.Source}，自动覆写保护：{this.configStore.IsAutomaticOverwriteBlocked}）");
+        }
+
         this.Market = new MarketPriceService(pluginInterface.ConfigDirectory.FullName, this.Configuration.Market, this.VersionText);
         this.Policy = this.Configuration.CreatePolicy();
-        this.ManualOverrides = this.Configuration.CreateManualOverrides();
         this.OrganizationRules = this.Configuration.CreateOrganizationStore();
+        this.ManualOverrides = this.Configuration.CreateManualOverrides(this.OrganizationRules);
         this.SaveConfiguration(userInitiated: false);
 
-        var store = new InventoryCacheStore(pluginInterface.ConfigDirectory.FullName, log);
+        var store = new InventoryCacheStore(
+            pluginInterface.ConfigDirectory.FullName,
+            msg => log.Warning(msg),
+            (msg, ex) => log.Error(ex, msg),
+            msg => log.Debug(msg));
         var specialWeaponCatalog = SpecialWeaponCatalog.LoadEmbedded();
         this.Knowledge = new ItemKnowledgeService(dataManager, log, pluginInterface.ConfigDirectory.FullName, specialWeaponCatalog);
         this.Inventory = new InventoryScanService(
@@ -196,6 +208,10 @@ public sealed class Plugin : IAsyncDalamudPlugin
             this.RetainerAutoScan,
             this.BellInteract,
             () => this.IsAnyOtherAutomationRunning(this.IpcWithdraw));
+        this.LocalInventory = new LocalInventoryService(
+            new LocalInventoryRuntime(framework, clientState, playerState, condition, gameGui, log, this.Inventory,
+                () => this.IsAnyOtherAutomationRunning(this.LocalInventory)),
+            this.PrintNotice, ex => log.Error(ex, "[StockMate] 刷新背包和鞍囊时出现异常。"));
         this.ipcProvider = new StockMateIpcProvider(
             pluginInterface,
             this,
@@ -269,6 +285,8 @@ public sealed class Plugin : IAsyncDalamudPlugin
 
     public InventoryScanService Inventory { get; }
 
+    internal LocalInventoryService LocalInventory { get; }
+
     public ItemKnowledgeService Knowledge { get; }
 
     public AchievementArmoireService AchievementArmoire { get; }
@@ -280,15 +298,9 @@ public sealed class Plugin : IAsyncDalamudPlugin
     /// </summary>
     public bool IsItemProtected(uint itemId)
     {
-        var manual = this.ManualOverrides.Get(itemId);
-        if (manual?.IsProtected == true)
-        {
-            return true;
-        }
-
-        return this.Configuration.AutoProtectSpecialWeapons
-            && manual?.VerdictOverride != ManualVerdictOverride.ForceLowDifficulty
-            && this.SpecialWeapons.IsSpecialWeapon(itemId);
+        return ManualOverrideEvaluator.IsProtected(
+            this.ManualOverrides.Get(itemId),
+            this.Configuration.AutoProtectSpecialWeapons && this.SpecialWeapons.IsSpecialWeapon(itemId));
     }
 
     public RetainerAutoScanService RetainerAutoScan { get; }
@@ -325,6 +337,7 @@ public sealed class Plugin : IAsyncDalamudPlugin
             || ReferenceEquals(excludeService, this.RecipeRestock)
             || checkingBell;
         return (!checkingBell && this.BellInteract?.IsPending == true)
+            || (!ReferenceEquals(excludeService, this.LocalInventory) && this.LocalInventory?.IsRunning == true)
             || (!ReferenceEquals(excludeService, this.BatchDisposal) && this.BatchDisposal?.IsRunning == true)
             || (!ReferenceEquals(excludeService, this.StackMerge) && this.StackMerge?.IsRunning == true)
             || (!ReferenceEquals(excludeService, this.RecipeRestock)
@@ -346,6 +359,8 @@ public sealed class Plugin : IAsyncDalamudPlugin
     public async Task LoadAsync(CancellationToken cancellationToken)
     {
         await this.uiHost.InitializeAsync(cancellationToken).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+        this.Knowledge.Start();
         this.log.Information($"[StockMate] 加载完成，附着侧边栏引擎：{this.uiHost.ActiveAttachedEngine}。");
     }
 
@@ -354,22 +369,39 @@ public sealed class Plugin : IAsyncDalamudPlugin
         this.chatGui.Print($"[StockMate] {message}");
     }
 
+    internal WhitelistAddResult AddToWhitelist(
+        IEnumerable<uint> itemIds,
+        string groupId = BuiltInWhitelistGroups.DefaultGroupId,
+        string? note = null)
+    {
+        var result = this.ManualOverrides.AddRangeToGroup(itemIds, groupId, note);
+        if (result.Changed)
+        {
+            this.SaveConfiguration();
+        }
+
+        return result;
+    }
+
     public void SaveConfiguration() => this.SaveConfiguration(userInitiated: true);
 
     private void SaveConfiguration(bool userInitiated)
     {
-        this.Configuration.ApplyPolicy(this.Policy);
-        this.Market.NotifyConfigurationChanged(this.Configuration.Market);
-        this.Configuration.ApplyManualOverrides(this.ManualOverrides);
-        this.Configuration.ApplyOrganizationRules(this.OrganizationRules);
-        this.configStore.Save(this.Configuration, userInitiated);
+        lock (this.configSaveLock)
+        {
+            this.Configuration.ApplyPolicy(this.Policy);
+            this.Market.NotifyConfigurationChanged(this.Configuration.Market);
+            this.Configuration.ApplyManualOverrides(this.ManualOverrides);
+            this.Configuration.ApplyOrganizationRules(this.OrganizationRules);
+            this.configStore.Save(this.Configuration, userInitiated);
+        }
     }
 
     public void ResetPolicyToDefaults()
     {
         this.Policy.ResetToDefaults();
         this.SaveConfiguration();
-        this.PrintNotice($"已恢复默认规则。{this.Policy.Describe()}");
+        this.PrintNotice("已恢复默认材料评估规则。");
         this.log.Information($"[StockMate] 规则策略已恢复默认：{this.Policy.Describe()}");
     }
 
@@ -381,11 +413,14 @@ public sealed class Plugin : IAsyncDalamudPlugin
         }
 
         this.isDisposed = true;
+        // 即使其他服务清理失败，退出卸载流程前也必须等待所有索引任务结束。
+        await using var knowledge = this.Knowledge.ConfigureAwait(false);
         this.pluginInterface.UiBuilder.Draw -= this.DrawUi;
         this.pluginInterface.UiBuilder.OpenConfigUi -= this.OpenMainWindow;
         this.pluginInterface.UiBuilder.OpenMainUi -= this.OpenMainWindow;
         this.commandManager.RemoveHandler(CommandName);
         this.ipcProvider.Dispose();
+        await this.LocalInventory.DisposeAsync().ConfigureAwait(false);
         this.IpcWithdraw.Dispose();
         this.bagContextMenu.Dispose();
         this.UiFont.Dispose();
@@ -401,9 +436,8 @@ public sealed class Plugin : IAsyncDalamudPlugin
         this.BatchDisposal.Dispose();
         this.RetainerAutoScan.Dispose();
         this.SaveConfiguration(userInitiated: false);
-        this.Market.Dispose();
+        await this.Market.DisposeAsync().ConfigureAwait(false);
         this.Inventory.Dispose();
-        this.Knowledge.Dispose();
         this.log.Information("[StockMate] 已卸载。");
     }
 
@@ -429,7 +463,7 @@ public sealed class Plugin : IAsyncDalamudPlugin
         switch (parts[0].ToLowerInvariant())
         {
             case "status":
-                this.PrintNotice($"{this.GetInterfaceStatus()} 当前规则：{this.Policy.Describe()} 市场查询{(this.Configuration.Market.Enabled ? "已开启" : "已关闭")}，已缓存 {this.Market.GetStatus().CachedItemCount} 种物品。");
+                this.PrintNotice($"{this.GetInterfaceStatus()} 市价查询{(this.Configuration.Market.Enabled ? "已开启" : "已关闭")}。当前材料评估规则：{this.Policy.Describe()}");
                 this.PrintNotice(UiHelp);
                 break;
 

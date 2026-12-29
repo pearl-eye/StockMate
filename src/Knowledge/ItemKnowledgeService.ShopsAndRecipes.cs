@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Threading;
 using Lumina.Excel;
 using Lumina.Excel.Sheets;
 using StockMate.Rules;
@@ -10,30 +11,27 @@ namespace StockMate.Knowledge;
 
 public sealed partial class ItemKnowledgeService
 {
-    private void BuildRecipeIndex(KnowledgeIndexState target)
+    private void BuildRecipeIndex(KnowledgeIndexState target, CancellationToken token)
     {
-        var recipeSheet = this.dataManager.GetExcelSheet<Recipe>();
-        if (recipeSheet is null)
-        {
-            return;
-        }
+        token.ThrowIfCancellationRequested();
+        target.UsageByItem = MaterialUsageIndexBuilder.Build(this.EnumerateUsages(target, token), token);
+    }
 
-        var sheet = this.GetItemSheet();
-        var rawUsages = new List<RawRecipeUsageRecord>(32768);
+    private IEnumerable<RawRecipeUsageRecord> EnumerateUsages(KnowledgeIndexState target, CancellationToken token)
+    {
+        var sheet = this.ItemSheet;
         var craftJobNameCache = new Dictionary<uint, string>();
-        var resultMetaCache = new Dictionary<uint, (string Name, uint IconId)>();
+        var crystalIds = new HashSet<uint>();
+        var nonCrystalIngredients = new Dictionary<uint, int>();
 
-        foreach (var recipe in recipeSheet)
+        foreach (var recipe in this.excel.GetSheet<Recipe>())
         {
+            token.ThrowIfCancellationRequested();
             var resultId = recipe.ItemResult.RowId;
-            if (resultId > 0)
-            {
-                target.CraftableItemIds.Add(resultId);
-            }
-
             var ingredientCount = Math.Min(recipe.Ingredient.Count, recipe.AmountIngredient.Count);
-            Dictionary<uint, int>? nonCrystalIngredients = null;
+            nonCrystalIngredients.Clear();
             var isQuestExclusive = recipe.Quest.RowId != 0;
+            target.Products.Add(resultId, recipe.RowId, recipe.AmountResult, isQuestExclusive, recipe.IsExpert);
 
             for (var i = 0; i < ingredientCount; i++)
             {
@@ -49,17 +47,19 @@ public sealed partial class ItemKnowledgeService
                     continue;
                 }
 
-                target.RecipeIngredientIds.Add(ingredientId);
-
-                if (resultId > 0 && !this.IsCrystalItem(ingredientId))
+                if (target.RecipeIngredientIds.Add(ingredientId) && this.IsCrystalItem(ingredientId))
                 {
-                    nonCrystalIngredients ??= [];
+                    crystalIds.Add(ingredientId);
+                }
+
+                if (resultId > 0 && !crystalIds.Contains(ingredientId))
+                {
                     nonCrystalIngredients.TryGetValue(ingredientId, out var existingAmount);
                     nonCrystalIngredients[ingredientId] = existingAmount + amount;
                 }
             }
 
-            if (resultId == 0 || nonCrystalIngredients is not { Count: > 0 })
+            if (resultId == 0 || nonCrystalIngredients.Count == 0)
             {
                 continue;
             }
@@ -78,54 +78,47 @@ public sealed partial class ItemKnowledgeService
                 craftJobNameCache[craftTypeId] = craftJobName;
             }
 
-            if (!resultMetaCache.TryGetValue(resultId, out var resultMeta))
+            var hasRow = sheet.TryGetRow(resultId, out var resultRow);
+            if (!target.RecipeNames.TryGetValue(resultId, out var name))
             {
-                if (sheet is not null && sheet.TryGetRow(resultId, out var resultItemRow))
-                {
-                    resultMeta = (resultItemRow.Name.ToString().Trim(), resultItemRow.Icon);
-                }
-                else
-                {
-                    resultMeta = (string.Empty, 0u);
-                }
-
-                resultMetaCache[resultId] = resultMeta;
+                name = hasRow ? resultRow.Name.ToString().Trim() : string.Empty;
+                target.RecipeNames.Add(resultId, name);
             }
 
             foreach (var (ingredientId, totalAmount) in nonCrystalIngredients)
             {
-                rawUsages.Add(new RawRecipeUsageRecord(
+                yield return new RawRecipeUsageRecord(
                     ingredientId,
                     resultId,
-                    resultMeta.Name,
-                    resultMeta.IconId,
+                    name,
+                    hasRow ? resultRow.Icon : 0u,
                     recipeLevel,
                     stars,
                     totalAmount,
                     craftJobName,
                     requiresMasterBook,
                     isExpert,
-                    isQuestExclusive));
+                    isQuestExclusive);
             }
 
             if (!isQuestExclusive)
             {
                 if (!target.RecipesByResultItem.TryGetValue(resultId, out var list))
                 {
-                    list = [];
+                    list = new(1);
                     target.RecipesByResultItem[resultId] = list;
                 }
 
-                var entries = nonCrystalIngredients
-                    .Select(static pair => new RecipeIngredientEntry(pair.Key, pair.Value))
-                    .ToArray();
-
-                // 去重完全一致的配方原料组合（例如锻铁匠与铸甲匠同配方的金属锭）。
-                var alreadyExists = list.Any(existing =>
-                    existing.Ingredients.Count == entries.Length
-                    && existing.Ingredients.All(e => nonCrystalIngredients.TryGetValue(e.ItemId, out var amt) && amt == e.Amount));
-                if (!alreadyExists)
+                // 相同原料及用量的不同职业配方只展开一次。
+                if (!HasEquivalentRecipe(list, nonCrystalIngredients))
                 {
+                    var entries = new RecipeIngredientEntry[nonCrystalIngredients.Count];
+                    var index = 0;
+                    foreach (var (id, amount) in nonCrystalIngredients)
+                    {
+                        entries[index++] = new RecipeIngredientEntry(id, amount);
+                    }
+
                     list.Add(new CraftingRecipeInfo(
                         recipe.RowId,
                         resultId,
@@ -135,137 +128,154 @@ public sealed partial class ItemKnowledgeService
                 }
             }
         }
-
-        target.UsageByItem = MaterialUsageIndexBuilder.Build(rawUsages);
     }
 
-    private ActiveShopGraph BuildActiveShopGraph()
+    private static bool HasEquivalentRecipe(List<CraftingRecipeInfo> recipes, Dictionary<uint, int> ingredients)
     {
-        var graph = new ActiveShopGraph();
-
-        var gilShopSheet = this.dataManager.GetExcelSheet<GilShop>();
-        var specialShopSheet = this.dataManager.GetExcelSheet<SpecialShop>();
-        var topicSelectSheet = this.dataManager.GetExcelSheet<TopicSelect>();
-        var preHandlerSheet = this.dataManager.GetExcelSheet<PreHandler>();
-        var customTalkSheet = this.dataManager.GetExcelSheet<CustomTalk>();
-        var customTalkNestSheet = this.dataManager.GetSubrowExcelSheet<CustomTalkNestHandlers>();
-        var inclusionShopSheet = this.dataManager.GetExcelSheet<InclusionShop>();
-        var inclusionSeriesSheet = this.dataManager.GetSubrowExcelSheet<InclusionShopSeries>();
-        var fateShopSheet = this.dataManager.GetExcelSheet<FateShop>();
-        var enpcSheet = this.dataManager.GetExcelSheet<ENpcBase>();
-
-        if (gilShopSheet is not null)
+        foreach (var recipe in recipes)
         {
-            foreach (var row in gilShopSheet)
+            if (recipe.Ingredients.Count != ingredients.Count)
             {
-                if (row.RowId != 0)
+                continue;
+            }
+
+            var matches = true;
+            foreach (var ingredient in recipe.Ingredients)
+            {
+                if (ingredients.GetValueOrDefault(ingredient.ItemId) != ingredient.Amount)
                 {
-                    graph.AllGilShopIds.Add(row.RowId);
+                    matches = false;
+                    break;
                 }
+            }
+
+            if (matches)
+            {
+                return true;
             }
         }
 
-        if (specialShopSheet is not null)
+        return false;
+    }
+
+    private ActiveShopGraph BuildActiveShopGraph(CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var graph = new ActiveShopGraph();
+
+        var gilShopSheet = this.excel.GetSheet<GilShop>();
+        var specialShopSheet = this.excel.GetSheet<SpecialShop>();
+        var topicSelectSheet = this.excel.GetSheet<TopicSelect>();
+        var preHandlerSheet = this.excel.GetSheet<PreHandler>();
+        var customTalkSheet = this.excel.GetSheet<CustomTalk>();
+        var customTalkNestSheet = this.excel.GetSubrowSheet<CustomTalkNestHandlers>();
+        var inclusionShopSheet = this.excel.GetSheet<InclusionShop>();
+        var inclusionSeriesSheet = this.excel.GetSubrowSheet<InclusionShopSeries>();
+        var fateShopSheet = this.excel.GetSheet<FateShop>();
+        var enpcSheet = this.excel.GetSheet<ENpcBase>();
+
+        foreach (var row in gilShopSheet)
         {
-            foreach (var row in specialShopSheet)
+            token.ThrowIfCancellationRequested();
+            if (row.RowId != 0)
             {
-                if (row.RowId != 0)
-                {
-                    graph.AllSpecialShopIds.Add(row.RowId);
-                }
+                graph.AllGilShopIds.Add(row.RowId);
+            }
+        }
+
+        foreach (var row in specialShopSheet)
+        {
+            token.ThrowIfCancellationRequested();
+            if (row.RowId != 0)
+            {
+                graph.AllSpecialShopIds.Add(row.RowId);
             }
         }
 
         // 双色宝石商店（FateShop -> SpecialShop）
-        if (fateShopSheet is not null)
+        foreach (var fateShop in fateShopSheet)
         {
-            foreach (var fateShop in fateShopSheet)
+            token.ThrowIfCancellationRequested();
+            foreach (var ssRef in fateShop.SpecialShop)
             {
-                foreach (var ssRef in fateShop.SpecialShop)
+                if (ssRef.RowId != 0)
                 {
-                    if (ssRef.RowId != 0)
-                    {
-                        graph.FateShopSpecialIds.Add(ssRef.RowId);
-                        graph.ReachableSpecialShops.Add(ssRef.RowId);
-                    }
+                    graph.FateShopSpecialIds.Add(ssRef.RowId);
+                    graph.ReachableSpecialShops.Add(ssRef.RowId);
                 }
             }
         }
 
         // InclusionShop -> Category -> InclusionShopSeries -> SpecialShop（工票/神典石/特殊交换）
-        if (inclusionShopSheet is not null && inclusionSeriesSheet is not null)
+        foreach (var incShop in inclusionShopSheet)
         {
-            foreach (var incShop in inclusionShopSheet)
+            token.ThrowIfCancellationRequested();
+            var shopName = incShop.ShopName.ToString().Trim();
+            foreach (var catRef in incShop.Category)
             {
-                var shopName = incShop.ShopName.ToString().Trim();
-                foreach (var catRef in incShop.Category)
+                if (catRef.RowId == 0)
                 {
-                    if (catRef.RowId == 0)
+                    continue;
+                }
+
+                var cat = catRef.ValueNullable;
+                if (!cat.HasValue)
+                {
+                    continue;
+                }
+
+                var catName = cat.Value.Name.ToString().Trim();
+                var seriesRowId = cat.Value.InclusionShopSeries.RowId;
+                if (seriesRowId == 0 || !inclusionSeriesSheet.TryGetRow(seriesRowId, out var seriesSubrows))
+                {
+                    continue;
+                }
+
+                var label = !string.IsNullOrEmpty(shopName) && !string.IsNullOrEmpty(catName)
+                    ? $"{shopName}·{catName}"
+                    : !string.IsNullOrEmpty(catName)
+                        ? catName
+                        : shopName;
+
+                foreach (var series in seriesSubrows)
+                {
+                    var ssId = series.SpecialShop.RowId;
+                    if (ssId == 0)
                     {
                         continue;
                     }
 
-                    var cat = catRef.ValueNullable;
-                    if (!cat.HasValue)
+                    graph.ReachableSpecialShops.Add(ssId);
+                    if (!string.IsNullOrEmpty(label))
                     {
-                        continue;
-                    }
-
-                    var catName = cat.Value.Name.ToString().Trim();
-                    var seriesRowId = cat.Value.InclusionShopSeries.RowId;
-                    if (seriesRowId == 0 || !inclusionSeriesSheet.TryGetRow(seriesRowId, out var seriesSubrows))
-                    {
-                        continue;
-                    }
-
-                    var label = !string.IsNullOrEmpty(shopName) && !string.IsNullOrEmpty(catName)
-                        ? $"{shopName}·{catName}"
-                        : !string.IsNullOrEmpty(catName)
-                            ? catName
-                            : shopName;
-
-                    foreach (var series in seriesSubrows)
-                    {
-                        var ssId = series.SpecialShop.RowId;
-                        if (ssId == 0)
-                        {
-                            continue;
-                        }
-
-                        graph.ReachableSpecialShops.Add(ssId);
-                        if (!string.IsNullOrEmpty(label))
-                        {
-                            graph.SpecialShopNameOverrides.TryAdd(ssId, label);
-                        }
+                        graph.SpecialShopNameOverrides.TryAdd(ssId, label);
                     }
                 }
             }
         }
 
-        if (enpcSheet is not null)
+        var visitedHandlers = new HashSet<uint>();
+        foreach (var npc in enpcSheet)
         {
-            var visitedHandlers = new HashSet<uint>();
-            foreach (var npc in enpcSheet)
+            token.ThrowIfCancellationRequested();
+            foreach (var dataRef in npc.ENpcData)
             {
-                foreach (var dataRef in npc.ENpcData)
+                var handlerId = dataRef.RowId;
+                if (handlerId == 0)
                 {
-                    var handlerId = dataRef.RowId;
-                    if (handlerId == 0)
-                    {
-                        continue;
-                    }
-
-                    ResolveShopHandler(
-                        handlerId,
-                        depth: 0,
-                        visitedHandlers,
-                        graph,
-                        topicSelectSheet,
-                        preHandlerSheet,
-                        customTalkSheet,
-                        customTalkNestSheet,
-                        fateShopSheet);
+                    continue;
                 }
+
+                ResolveShopHandler(
+                    handlerId,
+                    depth: 0,
+                    visitedHandlers,
+                    graph,
+                    topicSelectSheet,
+                    preHandlerSheet,
+                    customTalkSheet,
+                    customTalkNestSheet,
+                    fateShopSheet);
             }
         }
 
@@ -408,18 +418,16 @@ public sealed partial class ItemKnowledgeService
         }
     }
 
-    private void IndexGilShops(ActiveShopGraph graph, Dictionary<uint, RawItemEvidenceCollector> collectors)
+    private void IndexGilShops(ActiveShopGraph graph, Dictionary<uint, RawItemEvidenceCollector> collectors, CancellationToken token)
     {
-        var gilShopSheet = this.dataManager.GetExcelSheet<GilShop>();
-        var gilShopItemSheet = this.dataManager.GetSubrowExcelSheet<GilShopItem>();
-        if (gilShopSheet is null || gilShopItemSheet is null)
-        {
-            return;
-        }
+        token.ThrowIfCancellationRequested();
+        var gilShopSheet = this.excel.GetSheet<GilShop>();
+        var gilShopItemSheet = this.excel.GetSubrowSheet<GilShopItem>();
 
         var filterByReachable = graph.ReachableGilShops.Count > 0;
         foreach (var shopSubrows in gilShopItemSheet)
         {
+            token.ThrowIfCancellationRequested();
             var shopId = shopSubrows.RowId;
             if (shopId == 0 || !gilShopSheet.TryGetRow(shopId, out var shop))
             {
@@ -467,19 +475,19 @@ public sealed partial class ItemKnowledgeService
         }
     }
 
-    private void IndexSpecialShops(ActiveShopGraph graph, Dictionary<uint, RawItemEvidenceCollector> collectors)
+    private void IndexSpecialShops(ActiveShopGraph graph, Dictionary<uint, RawItemEvidenceCollector> collectors, CancellationToken token)
     {
-        var specialShopSheet = this.dataManager.GetExcelSheet<SpecialShop>();
-        if (specialShopSheet is null)
-        {
-            return;
-        }
+        token.ThrowIfCancellationRequested();
+        var specialShopSheet = this.excel.GetSheet<SpecialShop>();
 
         var tomestoneSlotMap = this.BuildTomestoneSlotMap();
         var filterByReachable = graph.ReachableSpecialShops.Count > 0;
 
+        var currencyNames = new Dictionary<uint, string>();
+        var costLabels = new List<string>();
         foreach (var shop in specialShopSheet)
         {
+            token.ThrowIfCancellationRequested();
             if (shop.RowId == 0 || shop.RequiredFestival.RowId != 0)
             {
                 continue;
@@ -504,7 +512,10 @@ public sealed partial class ItemKnowledgeService
 
             foreach (var listing in shop.Item)
             {
-                var validCosts = new List<(uint ResolvedItemId, uint Count, bool IsKnownGil)>();
+                token.ThrowIfCancellationRequested();
+                costLabels.Clear();
+                var isPureGilListing = true;
+                var total = 0L;
                 foreach (var cost in listing.ItemCosts)
                 {
                     if (cost.CurrencyCost == 0 || cost.ItemCost.RowId == 0)
@@ -521,27 +532,27 @@ public sealed partial class ItemKnowledgeService
                     }
 
                     var isGil = isLiteralItemId && !isFateShop && resolvedCostId == GilItemId;
-                    validCosts.Add((resolvedCostId, cost.CurrencyCost, isGil));
+                    isPureGilListing &= isGil;
+                    total += cost.CurrencyCost;
+                    var count = cost.CurrencyCost.ToString("N0", CultureInfo.InvariantCulture);
+                    costLabels.Add(isGil
+                        ? $"{count} 金币"
+                        : resolvedCostId <= 10
+                            ? $"{count} 枚特殊货币"
+                            : $"{count}×{GetCurrencyName(resolvedCostId)}");
                 }
 
-                if (validCosts.Count == 0)
+                if (costLabels.Count == 0)
                 {
                     continue;
                 }
 
-                var isPureGilListing = validCosts.All(static c => c.IsKnownGil);
                 var hasGate = shopHasGate
                     || listing.Quest.RowId != 0
                     || listing.AchievementUnlock.RowId != 0;
 
-                var costText = string.Join(
-                    " + ",
-                    validCosts.Select(c => c.IsKnownGil
-                        ? $"{c.Count.ToString("N0", CultureInfo.InvariantCulture)} 金币"
-                        : c.ResolvedItemId <= 10
-                            ? $"{c.Count.ToString("N0", CultureInfo.InvariantCulture)} 枚特殊货币"
-                            : $"{c.Count.ToString("N0", CultureInfo.InvariantCulture)}×{this.GetItemDisplayName(c.ResolvedItemId)}"));
-
+                var costText = costLabels.Count == 1 ? costLabels[0] : string.Join(" + ", costLabels);
+                var label = $"{shopName}（{costText}）";
                 foreach (var recv in listing.ReceiveItems)
                 {
                     var itemId = recv.Item.RowId;
@@ -553,30 +564,37 @@ public sealed partial class ItemKnowledgeService
                     var collector = GetCollector(collectors, itemId);
                     if (isPureGilListing)
                     {
-                        var total = validCosts.Sum(static cost => (long)cost.Count);
                         var count = Math.Max(1L, (long)recv.ReceiveCount);
                         var unitPrice = (uint)Math.Min(uint.MaxValue, (total + count - 1) / count);
-                        collector.AddGilShop($"{shopName}（{costText}）", hasGate, unitPrice);
+                        collector.AddGilShop(label, hasGate, unitPrice);
                     }
                     else
                     {
-                        collector.AddSpecialCurrency($"{shopName}（{costText}）", hasGate);
+                        collector.AddSpecialCurrency(label, hasGate);
                     }
                 }
             }
         }
+
+        string GetCurrencyName(uint itemId)
+        {
+            if (!currencyNames.TryGetValue(itemId, out var name))
+            {
+                currencyNames[itemId] = name = this.GetItemDisplayName(itemId);
+            }
+
+            return name;
+        }
     }
 
-    private void IndexGcScripShops(Dictionary<uint, RawItemEvidenceCollector> collectors)
+    private void IndexGcScripShops(Dictionary<uint, RawItemEvidenceCollector> collectors, CancellationToken token)
     {
-        var gcShopSheet = this.dataManager.GetSubrowExcelSheet<GCScripShopItem>();
-        if (gcShopSheet is null)
-        {
-            return;
-        }
+        token.ThrowIfCancellationRequested();
+        var gcShopSheet = this.excel.GetSubrowSheet<GCScripShopItem>();
 
         foreach (var categorySubrows in gcShopSheet)
         {
+            token.ThrowIfCancellationRequested();
             foreach (var entry in categorySubrows)
             {
                 var itemId = entry.Item.RowId;
@@ -595,7 +613,7 @@ public sealed partial class ItemKnowledgeService
     private Dictionary<int, uint> BuildTomestoneSlotMap()
     {
         var map = new Dictionary<int, uint>();
-        var sheet = this.dataManager.GetExcelSheet<TomestonesItem>();
+        var sheet = this.excel.GetSheet<TomestonesItem>();
         if (sheet is null)
         {
             return map;
@@ -614,8 +632,7 @@ public sealed partial class ItemKnowledgeService
 
     private uint GetItemBuyPrice(uint itemId)
     {
-        var sheet = this.GetItemSheet();
-        return sheet is not null && sheet.TryGetRow(itemId, out var row)
+        return this.ItemSheet.TryGetRow(itemId, out var row)
             ? row.PriceMid
             : 0u;
     }

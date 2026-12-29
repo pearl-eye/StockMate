@@ -42,7 +42,7 @@ internal static unsafe class UiTheme
 
     private static readonly UiBezelPalette[] BezelPalettes =
     [
-        // 0: 经典深色 —— 直接呼应 icon_c_emblem.png 的冷钢岩灰 + 香槟哑金
+        // 0: 经典深色 —— 冷钢岩灰外翻边 + 香槟哑金嵌线
         new(0x5E6A7E, 0x282F3C, 0x232B39, 0x11161F, 0x090C11, 0x05070A, 0x685736, 0xB69D63, 0xF5E6B8, 0x181C24, 0x1D232E, 0x252D3B, 0x1A202B, 0x171D28, 0x0E1219, false),
         // 1: 浅色羊皮纸 —— 暖砂岩外翻边 + 沉稳古铜哑金嵌线
         new(0xF3E6D0, 0xA48760, 0xE3CFAF, 0xCAAE86, 0x7B603F, 0x60472B, 0x6D4E1E, 0xA57F3B, 0xDFBF7C, 0xEAD6BA, 0xE1C8A5, 0xFDF6EA, 0xF7EBD7, 0xF4E6CE, 0xEAD7BA, true),

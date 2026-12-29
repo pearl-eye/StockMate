@@ -11,7 +11,7 @@ public enum AchievementRewardState
     /// <summary>尚未达成该成就（默认不展示，仅在达成后进入检索）。</summary>
     NotCompleted = 0,
 
-    /// <summary>已达成且奖励尚未在成就界面领取（覆盖全部 192 个道具奖励成就）。</summary>
+    /// <summary>已达成且奖励尚未在成就界面领取（同时适用于可入收藏柜与非收藏柜道具奖励）。</summary>
     Unclaimed = 1,
 
     /// <summary>可入收藏柜道具：已领取但尚未放入收藏柜，且在当前已知持有位置中找到了该道具。</summary>
@@ -34,7 +34,7 @@ public enum AchievementRewardState
 }
 
 /// <summary>
-/// 成就表里记录奖励领取位索引的字段来源（国服数据表中 192 个道具奖励成就互斥分布在 Unknown1 与 Unknown2 两列）。
+/// 成就表中记录奖励领取位索引的字段来源（道具奖励成就的位索引互斥分布在 Unknown1 与 Unknown2 两列）。
 /// </summary>
 public enum AchievementRewardBitmapSource
 {
@@ -62,7 +62,7 @@ public enum ItemUnlockStatus
 }
 
 /// <summary>
-/// 道具奖励成就目录条目（来自本地游戏表，覆盖全部 192 个真正的成就界面道具奖励）。
+/// 道具奖励成就目录条目（从本地游戏成就表动态构建）。
 /// </summary>
 public sealed record AchievementRewardEntry(
     uint AchievementId,
@@ -88,7 +88,7 @@ public sealed record AchievementRewardEntry(
     /// <summary>奖励道具是否可放入收藏柜（爱藏品柜）。</summary>
     public bool CanStoreInArmoire => this.CabinetRowId != 0;
 
-    /// <summary>是否可在主城失物管理人的「再次购买成就报酬」商店回购。</summary>
+    /// <summary>是否可在匹配的成就回购商店购买（含「再次购买成就报酬」及其他按成就解锁的金币商店）。</summary>
     public bool CanRepurchase => !string.IsNullOrEmpty(this.RepurchaseShopName);
 }
 
@@ -101,22 +101,18 @@ public sealed class AchievementRewardStatus
 
     public AchievementRewardState State { get; init; }
 
-    /// <summary>成就是否已达成。</summary>
     public bool Completed { get; init; }
 
-    /// <summary>成就奖励是否判定为已领取。</summary>
     public bool RewardClaimed { get; init; }
 
     /// <summary>奖励领取位图中的原始位值（用于诊断校验）。</summary>
     public bool RawRewardBit { get; init; }
 
-    /// <summary>道具是否已在收藏柜中。</summary>
     public bool InArmoire { get; init; }
 
     /// <summary>非入柜道具的解锁状态（坐骑/宠物/鸟甲/幻卡等）。</summary>
     public ItemUnlockStatus UnlockStatus { get; init; }
 
-    /// <summary>是否当前在投影台（幻化柜）中发现该道具。</summary>
     public bool HeldInGlamourDresser { get; init; }
 
     /// <summary>当前找到的持有位置文案（背包 / 陆行鸟包 / 雇员仓库 / 雇员装备栏 / 兵装库 / 已装备 / 投影台）。</summary>
@@ -142,7 +138,7 @@ public sealed record RewardBitmapDiagnostic(
 }
 
 /// <summary>
-/// 一次评估得到的成就与收藏柜检索报告，供侧边栏徽标与页面筛选使用。
+/// 一次评估得到的成就与收藏柜检索报告，供成就收藏柜页面展示与筛选使用。
 /// </summary>
 public sealed class AchievementArmoireReport
 {
@@ -262,31 +258,25 @@ public sealed class AchievementArmoireReport
 
     public bool AchievementDataLoaded { get; }
 
-    /// <summary>角色成就数据当前是否处于游戏实时加载状态。</summary>
     public bool AchievementDataLive { get; }
 
     /// <summary>角色成就本地持久化快照的同步时间（UTC）；default 表示尚未同步过。</summary>
     public DateTime AchievementCachedAtUtc { get; }
 
-    /// <summary>收藏柜数据当前是否处于游戏实时加载状态。</summary>
     public bool CabinetDataLive { get; }
 
     /// <summary>收藏柜本地持久化快照的同步时间（UTC）；default 表示从未同步过。</summary>
     public DateTime CabinetCachedAtUtc { get; }
 
-    /// <summary>是否拥有可用的收藏柜数据（实时或本地缓存）。</summary>
     public bool HasCabinetData => this.CabinetDataLive || this.CabinetCachedAtUtc != default;
 
-    /// <summary>兼容旧名称：是否有可用收藏柜数据。</summary>
     public bool CabinetDataLoaded => this.HasCabinetData;
 
-    /// <summary>投影台数据当前是否处于游戏实时加载状态。</summary>
     public bool GlamourDresserDataLive { get; }
 
     /// <summary>投影台本地持久化快照的同步时间（UTC）；default 表示从未同步过。</summary>
     public DateTime GlamourDresserCachedAtUtc { get; }
 
-    /// <summary>是否拥有可用的投影台数据（实时或本地缓存）。</summary>
     public bool HasGlamourDresserData => this.GlamourDresserDataLive || this.GlamourDresserCachedAtUtc != default;
 
     public IReadOnlyList<AchievementRewardStatus> Entries { get; }

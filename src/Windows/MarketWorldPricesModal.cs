@@ -118,7 +118,7 @@ internal sealed class MarketWorldPricesModal
     {
         if (summary.IsTruncated)
         {
-            UiFormat.DrawColoredText(UiFormat.ColorWarning, "当前仅展示部分在售记录（前 100 条）");
+            UiFormat.DrawColoredText(UiFormat.ColorWarning, "仅统计前 100 条在售记录，价格和数量可能不完整。");
         }
 
         var any = false;
@@ -164,7 +164,7 @@ internal sealed class MarketWorldPricesModal
 
         if (!any)
         {
-            ImGui.TextUnformatted("本次查询没有返回该范围的在售记录。");
+            ImGui.TextUnformatted("本次查询未找到所选范围的在售记录。");
         }
     }
 

@@ -10,8 +10,8 @@ using ExcelAchievement = Lumina.Excel.Sheets.Achievement;
 namespace StockMate.Achievements;
 
 /// <summary>
-/// 共享角色成就状态读取与定位底座：
-/// 统一管理成就位图自动/手动请求节流、完成状态查询、按角色持久化缓存兜底与游戏内成就定位，
+/// 共享的角色成就状态读取与定位服务：
+/// 统一管理成就位图的自动与手动请求节流、完成状态查询、按角色持久化缓存回退与游戏内成就定位，
 /// 同时服务「成就收藏柜」与「特殊武器」两个功能模块。
 /// </summary>
 public sealed class CharacterAchievementReader
@@ -77,7 +77,7 @@ public sealed class CharacterAchievementReader
     }
 
     /// <summary>
-    /// 检测是否切换角色；切换时重置自动请求计数并返回 true。
+    /// 检测是否切换角色；切换时重置请求与同步节流状态、清空内存成就缓存并返回 true。
     /// </summary>
     public bool SyncCharacterState()
     {

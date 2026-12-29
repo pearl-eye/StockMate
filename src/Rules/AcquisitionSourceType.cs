@@ -1,8 +1,7 @@
 namespace StockMate.Rules;
 
 /// <summary>
-/// 纳入判定的物品获取来源类型。
-/// 0..4 为初版五类，5..9 为精细化扩展来源（保持旧枚举值兼容既有配置文件）。
+/// 纳入获取难度判定的十类物品来源；枚举数值用于配置文件持久化与历史配置兼容，不可变更。
 /// </summary>
 public enum AcquisitionSourceType
 {

@@ -8,7 +8,7 @@ using StockMate.Windows;
 namespace StockMate.Ui;
 
 /// <summary>
-/// ImGui 渲染壳：始终承载 StockMate 主窗口，并在附着窗体未启用原生模式或回退时承接传唤铃与制作笔记浮窗。
+/// ImGui 界面宿主：绘制 StockMate 主窗口，并在未启用原生模式、原生回退或制作笔记设为自由拖动时绘制传唤铃快捷栏与制作笔记浮窗。
 /// </summary>
 internal interface IImGuiUiSurface : IDisposable
 {

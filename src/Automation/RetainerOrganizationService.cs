@@ -17,9 +17,9 @@ public enum OrganizationExecStatus
 }
 
 /// <summary>
-/// 雇员分仓整理执行器：支持「背包材料一键归位」与「跨雇员自动重整」。
-/// 纯非破坏性 MoveItemSlot 执行，支持同规则多雇员满仓自动顺延、背包安全余量分批中转，
-/// 并保护未被选中的玩家背包同类槽位不被误存。
+/// 雇员分仓整理执行器：支持「背包物品入仓」与「跨雇员自动重整」。
+/// 通过 MoveItemSlot 执行移动，支持同规则多雇员满仓顺延、背包空位余量分批中转，
+/// 并保护未被选中的玩家背包同类槽位不被存入。
 /// </summary>
 public sealed partial class RetainerOrganizationService : IDisposable
 {
@@ -179,8 +179,8 @@ public sealed partial class RetainerOrganizationService : IDisposable
     public IReadOnlyList<string> SkippedDetails => this.taskLog.SkippedDetails;
 
     public string ModeDisplayName => this.activeMode == OrganizationPlanMode.BagToRetainers
-        ? "一键将背包物品存入雇员仓库"
-        : "在雇员仓库之间整理物品";
+        ? "背包物品入仓"
+        : "跨仓整理";
 
     public unsafe int GetLivePlayerBagEmptySlots()
     {
@@ -196,15 +196,22 @@ public sealed partial class RetainerOrganizationService : IDisposable
             return false;
         }
 
-        if (!selectedEntries.Any(static e => e.CanExecute))
+        var actionable = selectedEntries.Where(static e => e.CanExecute).ToList();
+        if (actionable.Count == 0)
         {
             reason = "请勾选需要移动的物品。";
             return false;
         }
 
+        if (actionable.All(InvolvesSaddleBag))
+        {
+            reason = "所选物品都需要手动移入或移出陆行鸟鞍囊。";
+            return false;
+        }
+
         if (!this.navigation.IsBellInterfaceAvailable())
         {
-            reason = "请打开传唤铃，停留在雇员列表或雇员界面。";
+            reason = "请使用传唤铃，保持雇员列表或雇员界面打开。";
             return false;
         }
 
@@ -246,7 +253,7 @@ public sealed partial class RetainerOrganizationService : IDisposable
 
         var actionable = selectedEntries.Where(static e => e.CanExecute).ToList();
         var bagSelectedItemQualities = actionable
-            .Where(static e => e.SourceScope == InventoryScope.PlayerBag)
+            .Where(static e => e.SourceScope == InventoryScope.PlayerBag && !InvolvesSaddleBag(e))
             .Select(static e => (e.ItemId, e.IsHq))
             .ToHashSet();
 
@@ -256,6 +263,12 @@ public sealed partial class RetainerOrganizationService : IDisposable
 
         foreach (var entry in actionable)
         {
+            if (InvolvesSaddleBag(entry))
+            {
+                this.RecordSkipped($"{entry.DisplayName}[{(entry.IsHq ? "HQ" : "NQ")}]", "涉及陆行鸟鞍囊，请手动搬运");
+                continue;
+            }
+
             if (string.IsNullOrEmpty(entry.TargetRetainerKey)
                 || !this.liveRetainerMap.TryGetValue(entry.TargetRetainerKey, out var liveTarget)
                 || !liveTarget.IsAvailable)
@@ -280,6 +293,7 @@ public sealed partial class RetainerOrganizationService : IDisposable
             foreach (var cand in entry.RuleCandidateRetainerKeys)
             {
                 if (!string.Equals(cand, entry.TargetRetainerKey, StringComparison.Ordinal)
+                    && !OrganizationStorageKeys.IsAnySaddleBagKey(cand)
                     && this.liveRetainerMap.TryGetValue(cand, out var candTarget)
                     && candTarget.IsAvailable)
                 {
@@ -301,7 +315,7 @@ public sealed partial class RetainerOrganizationService : IDisposable
                     RemainingSourceRetainers = new HashSet<string>(StringComparer.Ordinal),
                 };
 
-                // 若该 (ItemId, IsHq) 在玩家背包中原本已有物品但玩家并未勾选“背包归位”，保护原有背包槽位不被误存或污染！
+                // 玩家未勾选背包来源时，保护背包中原有的同物品槽位不被存入或合并占用。
                 if (!bagSelectedItemQualities.Contains((entry.ItemId, entry.IsHq)))
                 {
                     foreach (var bagSlot in RetainerAddonHelper.FindLiveItemSlots(InventoryScope.PlayerBag, entry.ItemId, entry.IsHq))
@@ -447,7 +461,7 @@ public sealed partial class RetainerOrganizationService : IDisposable
 
     private void BeginNextRound(DateTime now)
     {
-        // 1) 如果背包里已经有待存入目标雇员的物品，先执行存入轮次以最大化释放背包中转空间！
+        // 1) 背包中已有待存入目标雇员的物品时，优先执行存入轮次以释放背包中转空间。
         var depositVisits = this.BuildDepositVisits();
         if (depositVisits.Count > 0 && (this.hitBagSpaceReserve || !this.HasPendingSourceRetainers() || this.activeMode == OrganizationPlanMode.BagToRetainers || this.HasInitialBagDepositsOnly()))
         {
@@ -459,7 +473,7 @@ public sealed partial class RetainerOrganizationService : IDisposable
             return;
         }
 
-        // 2) 从源雇员取出错位物品到背包（优先取出同时作为高占用目标的雇员，提前腾出目标格位！）
+        // 2) 从源雇员取出待转移物品到背包（优先处理同时作为高占用目标的雇员，提前腾出格位）。
         if (!this.hitBagSpaceReserve)
         {
             var sourceVisits = this.BuildSourceVisits();
@@ -519,7 +533,7 @@ public sealed partial class RetainerOrganizationService : IDisposable
 
     private bool HasInitialBagDepositsOnly()
     {
-        // 只要存在背包已有待存件且本轮尚未开始拉取源雇员，优先清完背包再拉雇员，防死锁且最大化中转空间！
+        // 首次访问前若背包已有待存物品，先存入背包物品以腾出中转空间并避免死锁。
         return this.CompletedVisits == 0 && this.tasks.Any(static t => t.PendingDepositQuantity > 0 && !t.AllTargetsFull);
     }
 
@@ -621,4 +635,9 @@ public sealed partial class RetainerOrganizationService : IDisposable
     private void RecordSkipped(string label, string reason) => this.taskLog.RecordSkipped($"{label}：{reason}");
 
     private void AppendLog(string message) => this.taskLog.AppendLog(message);
+
+    internal static bool InvolvesSaddleBag(OrganizationMoveEntry entry) =>
+        entry.SourceScope is InventoryScope.SaddleBag or InventoryScope.PremiumSaddleBag
+        || entry.TargetScope is InventoryScope.SaddleBag or InventoryScope.PremiumSaddleBag
+        || OrganizationStorageKeys.IsAnySaddleBagKey(entry.TargetRetainerKey);
 }

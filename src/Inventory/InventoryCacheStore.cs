@@ -1,75 +1,269 @@
 using System;
+using System.Globalization;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
-using Dalamud.Plugin.Services;
-using Newtonsoft.Json;
 
 namespace StockMate.Inventory;
 
+public enum InventoryCacheLoadOutcome
+{
+    FreshStart = 0,
+    CleanPrimary = 1,
+    EmptyPrimaryFresh = 2,
+    RecoveredFromBackup = 3,
+    SalvagedCorruptPrimary = 4,
+    EmptyAfterCorruption = 5,
+}
+
 /// <summary>
-/// 库存缓存的本地 JSON 存储。序列化在调用线程完成，磁盘写入异步串行执行。
+/// 库存缓存的本地 JSON 存储（纯 C#）。
+/// 支持主备文件完整性校验与损坏恢复、原子替换、写失败状态回报以及后台线程流式 UTF-8 序列化。
 /// </summary>
-public sealed class InventoryCacheStore
+public sealed partial class InventoryCacheStore
 {
     private const int LoadRetryCount = 3;
     private const int LoadRetryDelayMs = 80;
+    private const int MoveRetryCount = 3;
+    private const int MoveRetryDelayMs = 50;
 
     private readonly string filePath;
     private readonly string backupPath;
-    private readonly IPluginLog log;
+    private readonly Action<string>? logWarning;
+    private readonly Action<string, Exception?>? logError;
+    private readonly Action<string>? logDebug;
     private readonly SemaphoreSlim saveLock = new(1, 1);
 
-    public InventoryCacheStore(string configDirectory, IPluginLog log)
+    private bool primaryOnDiskVerifiedValid;
+    private bool backupOnDiskVerifiedValid;
+
+    public InventoryCacheStore(
+        string configDirectory,
+        Action<string>? logWarning = null,
+        Action<string, Exception?>? logError = null,
+        Action<string>? logDebug = null)
     {
         this.filePath = Path.Combine(configDirectory, "inventory-cache.json");
         this.backupPath = this.filePath + ".bak";
-        this.log = log;
+        this.logWarning = logWarning;
+        this.logError = logError;
+        this.logDebug = logDebug;
     }
 
     public string FilePath => this.filePath;
 
+    public string BackupPath => this.backupPath;
+
+    public InventoryCacheLoadOutcome LastLoadOutcome { get; private set; } = InventoryCacheLoadOutcome.FreshStart;
+
+    public bool PrimaryOnDiskVerifiedValid => this.primaryOnDiskVerifiedValid;
+
+    /// <summary>仅供自动化测试模拟临时写入失败或同步阻塞。</summary>
+    internal Action? BeforePrimaryReplaceHook { get; set; }
+
     public InventoryCache Load()
     {
+        this.primaryOnDiskVerifiedValid = false;
+        this.backupOnDiskVerifiedValid = false;
+
         var primaryExists = File.Exists(this.filePath);
-        if (primaryExists && this.TryLoadFromFile(this.filePath, out var primaryCache))
+        var primary = primaryExists ? this.ReadFile(this.filePath) : ParseResult.NotFound;
+
+        if (primary.Readable && primary.CorruptionCount == 0 && primary.HasMeaningfulData)
         {
-            return primaryCache;
+            this.primaryOnDiskVerifiedValid = true;
+            this.LastLoadOutcome = InventoryCacheLoadOutcome.CleanPrimary;
+            return primary.Cache;
         }
 
-        if (File.Exists(this.backupPath) && this.TryLoadFromFile(this.backupPath, out var backupCache))
+        var backupExists = File.Exists(this.backupPath);
+        var backup = backupExists ? this.ReadFile(this.backupPath) : ParseResult.NotFound;
+        if (backup.Readable && backup.CorruptionCount == 0 && backup.HasMeaningfulData)
         {
-            this.log.Warning($"[StockMate] 主库存缓存不可用，已从备份文件恢复：{this.backupPath}");
-            return backupCache;
+            this.backupOnDiskVerifiedValid = true;
         }
 
-        if (primaryExists)
+        if (!primaryExists)
         {
-            this.PreserveUnreadableFile(this.filePath);
+            if (backup.Readable && (backup.CorruptionCount == 0 || backup.HasMeaningfulData))
+            {
+                this.logWarning?.Invoke($"[StockMate] 主库存缓存不存在，已从备份文件恢复：{this.backupPath}");
+                this.LastLoadOutcome = InventoryCacheLoadOutcome.RecoveredFromBackup;
+                return backup.Cache;
+            }
+
+            this.LastLoadOutcome = InventoryCacheLoadOutcome.FreshStart;
+            return new InventoryCache();
         }
 
+        if (primary.Readable && primary.CorruptionCount == 0 && !primary.HasMeaningfulData)
+        {
+            if (backup.Readable && backup.HasMeaningfulData)
+            {
+                this.PreserveProblematicPrimary(this.filePath, "empty");
+                this.logWarning?.Invoke($"[StockMate] 主库存缓存为空或缺少有效角色数据，已从备份文件恢复：{this.backupPath}");
+                this.LastLoadOutcome = InventoryCacheLoadOutcome.RecoveredFromBackup;
+                return backup.Cache;
+            }
+
+            this.LastLoadOutcome = InventoryCacheLoadOutcome.EmptyPrimaryFresh;
+            return primary.Cache;
+        }
+
+        // 主文件存在解析失败或部分字段损坏：先归档原件，再优先恢复更健康的备份。
+        this.PreserveProblematicPrimary(this.filePath, "corrupt");
+
+        if (ShouldPreferBackup(primary, backup))
+        {
+            this.logWarning?.Invoke($"[StockMate] 主库存缓存损坏（异常字段 {primary.CorruptionCount} 处），已从备份文件恢复：{this.backupPath}");
+            this.LastLoadOutcome = InventoryCacheLoadOutcome.RecoveredFromBackup;
+            return backup.Cache;
+        }
+
+        if (primary.Readable && primary.HasMeaningfulData)
+        {
+            this.logWarning?.Invoke($"[StockMate] 主库存缓存存在 {primary.CorruptionCount} 处损坏字段且无更完整备份，已归档原件并保留其余可读数据：{this.filePath}");
+            this.LastLoadOutcome = InventoryCacheLoadOutcome.SalvagedCorruptPrimary;
+            return primary.Cache;
+        }
+
+        if (backup.Readable && backup.CorruptionCount == 0)
+        {
+            this.logWarning?.Invoke($"[StockMate] 主库存缓存无法解析，已从备份文件恢复：{this.backupPath}");
+            this.LastLoadOutcome = InventoryCacheLoadOutcome.RecoveredFromBackup;
+            return backup.Cache;
+        }
+
+        this.logWarning?.Invoke($"[StockMate] 主库存缓存与备份均无法恢复有效数据，已归档损坏文件并初始化空缓存：{this.filePath}");
+        this.LastLoadOutcome = InventoryCacheLoadOutcome.EmptyAfterCorruption;
         return new InventoryCache();
     }
 
-    public async Task SaveAsync(InventoryCache cache, CancellationToken cancellationToken = default)
+    /// <summary>
+    /// 在调用线程深拷贝缓存快照后，转入后台线程序列化并原子写入磁盘。
+    /// 返回 true 表示已持久化成功（或按保护策略跳过空写入），返回 false 表示写入失败。
+    /// </summary>
+    public Task<bool> SaveAsync(InventoryCache cache, CancellationToken cancellationToken = default)
     {
-        // 在首次等待前序列化，避免后台写入时读取仍在变化的缓存。
-        var hasCharacters = cache.Characters is { Count: > 0 };
-        var json = JsonConvert.SerializeObject(cache, Formatting.Indented);
-        await this.saveLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        ArgumentNullException.ThrowIfNull(cache);
+        var detached = cache.CreateDeepClone();
+        return this.SaveDetachedSnapshotAsync(detached, cancellationToken);
+    }
+
+    /// <summary>
+    /// 对已与主线程解耦的不可变快照执行后台序列化与原子写盘。
+    /// 调用方须保证 detachedSnapshot 内的容器与列表在调用后不再被修改。
+    /// </summary>
+    public Task<bool> SaveDetachedSnapshotAsync(InventoryCache detachedSnapshot, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(detachedSnapshot);
+        return Task.Run(() => this.WriteSnapshotLockedAsync(detachedSnapshot, cancellationToken), cancellationToken);
+    }
+
+    public bool SaveNow(InventoryCache cache)
+    {
+        ArgumentNullException.ThrowIfNull(cache);
+        var detached = cache.CreateDeepClone();
+        return this.SaveDetachedNow(detached);
+    }
+
+    public bool SaveDetachedNow(InventoryCache detachedSnapshot)
+    {
+        ArgumentNullException.ThrowIfNull(detachedSnapshot);
         try
         {
-            if (!hasCharacters && this.HasNonEmptyFile(this.filePath))
-            {
-                this.log.Warning($"[StockMate] 跳过写入空库存缓存，保留现有缓存文件：{this.filePath}");
-                return;
-            }
-
-            await this.WriteJsonAsync(json, cancellationToken).ConfigureAwait(false);
+            return this.WriteSnapshotLockedAsync(detachedSnapshot, CancellationToken.None).GetAwaiter().GetResult();
         }
         catch (Exception ex)
         {
             this.LogSaveError(ex);
+            return false;
+        }
+    }
+
+    public static bool HasMeaningfulData(InventoryCache? cache)
+    {
+        if (cache?.Characters is not { Count: > 0 })
+        {
+            return false;
+        }
+
+        foreach (var snapshot in cache.Characters.Values)
+        {
+            if (HasCharacterData(snapshot))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool HasCharacterData(CharacterInventorySnapshot? snapshot)
+    {
+        if (snapshot is null)
+        {
+            return false;
+        }
+
+        return snapshot.Containers.Count > 0
+            || snapshot.RetainerEquippedByKey.Count > 0
+            || snapshot.ArmoireScannedAtUtc != default
+            || snapshot.ArmoireCabinetRowIds.Count > 0
+            || snapshot.GlamourDresserScannedAtUtc != default
+            || snapshot.GlamourDresserItemIds.Count > 0
+            || snapshot.AchievementsScannedAtUtc != default
+            || snapshot.CompletedAchievementIds.Count > 0
+            || snapshot.ArmoryScannedAtUtc != default
+            || snapshot.ArmoryAndEquippedItemIds.Count > 0
+            || snapshot.UnlockedActionsScannedAtUtc != default
+            || snapshot.UnlockedAchievementItemIds.Count > 0;
+    }
+
+    private static bool ShouldPreferBackup(ParseResult primary, ParseResult backup)
+    {
+        if (!backup.Readable || !backup.HasMeaningfulData)
+        {
+            return false;
+        }
+
+        if (!primary.Readable || !primary.HasMeaningfulData)
+        {
+            return true;
+        }
+
+        if (backup.CorruptionCount == 0 && primary.CorruptionCount > 0)
+        {
+            return true;
+        }
+
+        if (backup.CorruptionCount < primary.CorruptionCount)
+        {
+            return true;
+        }
+
+        return backup.CorruptionCount == primary.CorruptionCount && backup.DataScore > primary.DataScore;
+    }
+
+    private async Task<bool> WriteSnapshotLockedAsync(InventoryCache snapshot, CancellationToken cancellationToken)
+    {
+        await this.saveLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var hasMeaningful = HasMeaningfulData(snapshot);
+            if (!hasMeaningful && this.HasProtectedDiskData())
+            {
+                this.logWarning?.Invoke($"[StockMate] 跳过写入空库存缓存，保留磁盘上已有数据：{this.filePath}");
+                return true;
+            }
+
+            this.WriteSnapshotAtomic(snapshot, cancellationToken);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            this.LogSaveError(ex);
+            return false;
         }
         finally
         {
@@ -77,137 +271,13 @@ public sealed class InventoryCacheStore
         }
     }
 
-    public void SaveNow(InventoryCache cache)
-    {
-        try
-        {
-            this.SaveAsync(cache).GetAwaiter().GetResult();
-        }
-        catch (Exception ex)
-        {
-            // 序列化或获取锁失败时，同步刷新也不能中断退出流程。
-            this.LogSaveError(ex);
-        }
-    }
+    private bool HasProtectedDiskData() =>
+        this.primaryOnDiskVerifiedValid
+        || this.backupOnDiskVerifiedValid
+        || this.HasNonEmptyFile(this.filePath)
+        || this.HasNonEmptyFile(this.backupPath);
 
-    private bool TryLoadFromFile(string path, out InventoryCache result)
-    {
-        result = new InventoryCache();
-        for (var attempt = 0; attempt < LoadRetryCount; attempt++)
-        {
-            try
-            {
-                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-                using var reader = new StreamReader(stream);
-                var json = reader.ReadToEnd();
-                if (string.IsNullOrWhiteSpace(json))
-                {
-                    return false;
-                }
-
-                var partialErrors = 0;
-                var settings = new JsonSerializerSettings
-                {
-                    MissingMemberHandling = MissingMemberHandling.Ignore,
-                    NullValueHandling = NullValueHandling.Ignore,
-                    Error = (_, args) =>
-                    {
-                        partialErrors++;
-                        args.ErrorContext.Handled = true;
-                    },
-                };
-
-                var cache = JsonConvert.DeserializeObject<InventoryCache>(json, settings);
-                if (cache is null)
-                {
-                    return false;
-                }
-
-                NormalizeCache(cache);
-                if (partialErrors > 0)
-                {
-                    this.log.Warning($"[StockMate] 库存缓存存在 {partialErrors} 处旧格式或不兼容字段，已保留其余可读数据：{path}");
-                }
-
-                result = cache;
-                return true;
-            }
-            catch (IOException ex) when (attempt + 1 < LoadRetryCount)
-            {
-                this.log.Debug(ex, $"[StockMate] 库存缓存正被占用，稍后重试读取（第 {attempt + 1} 次）：{path}");
-                Thread.Sleep(LoadRetryDelayMs);
-            }
-            catch (Exception ex)
-            {
-                this.log.Warning(ex, $"[StockMate] 读取库存缓存失败：{path}");
-                return false;
-            }
-        }
-
-        return false;
-    }
-
-    private static void NormalizeCache(InventoryCache cache)
-    {
-        cache.Characters ??= [];
-        foreach (var snapshot in cache.Characters.Values)
-        {
-            snapshot.Containers ??= [];
-            snapshot.ArmoireCabinetRowIds ??= [];
-            snapshot.GlamourDresserItemIds ??= [];
-            snapshot.RetainerEquippedByKey ??= new(StringComparer.Ordinal);
-            snapshot.CompletedAchievementIds ??= [];
-            snapshot.AchievementRewardBitmapBase64 ??= string.Empty;
-            snapshot.ArmoryAndEquippedItemIds ??= [];
-            snapshot.UnlockedAchievementItemIds ??= [];
-            foreach (var equipped in snapshot.RetainerEquippedByKey.Values)
-            {
-                equipped.ItemIds ??= [];
-            }
-
-            foreach (var container in snapshot.Containers)
-            {
-                container.Items ??= [];
-            }
-        }
-    }
-
-    private bool HasNonEmptyFile(string path)
-    {
-        try
-        {
-            return File.Exists(path) && new FileInfo(path).Length > 16;
-        }
-        catch (IOException)
-        {
-            return false;
-        }
-    }
-
-    private void PreserveUnreadableFile(string path)
-    {
-        try
-        {
-            if (!this.HasNonEmptyFile(path))
-            {
-                return;
-            }
-
-            var stamp = DateTime.UtcNow.ToString("yyyyMMddHHmmss");
-            var archivePath = $"{path}.corrupt-{stamp}";
-            File.Copy(path, archivePath, overwrite: true);
-            this.log.Warning($"[StockMate] 已将无法解析的原库存缓存备份至：{archivePath}");
-        }
-        catch (Exception ex)
-        {
-            this.log.Warning(ex, $"[StockMate] 备份损坏库存缓存失败：{path}");
-        }
-    }
-
-    private void LogSaveError(Exception ex) =>
-        this.log.Error(ex, $"[StockMate] 写入库存缓存失败：{this.filePath}");
-
-    private async Task WriteJsonAsync(string json, CancellationToken cancellationToken)
+    private void WriteSnapshotAtomic(InventoryCache snapshot, CancellationToken cancellationToken)
     {
         var directory = Path.GetDirectoryName(this.filePath);
         if (!string.IsNullOrEmpty(directory))
@@ -215,20 +285,129 @@ public sealed class InventoryCacheStore
             Directory.CreateDirectory(directory);
         }
 
-        var tempPath = this.filePath + ".tmp";
-        await File.WriteAllTextAsync(tempPath, json, cancellationToken).ConfigureAwait(false);
-        if (this.HasNonEmptyFile(this.filePath))
+        var token = Guid.NewGuid().ToString("N", CultureInfo.InvariantCulture);
+        var tempPath = $"{this.filePath}.{token}.tmp";
+        string? backupTempPath = null;
+
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            WriteJsonFile(tempPath, snapshot);
+
+            this.BeforePrimaryReplaceHook?.Invoke();
+
+            // 仅当磁盘上的主文件已验证有效时才轮转覆盖 .bak，保护最后一份有效备份不被损坏或空主文件覆盖。
+            if (this.primaryOnDiskVerifiedValid && this.HasNonEmptyFile(this.filePath))
+            {
+                backupTempPath = $"{this.backupPath}.{token}.tmp";
+                File.Copy(this.filePath, backupTempPath, overwrite: true);
+                MoveWithRetry(backupTempPath, this.backupPath);
+                backupTempPath = null;
+                this.backupOnDiskVerifiedValid = true;
+            }
+
+            MoveWithRetry(tempPath, this.filePath);
+            tempPath = string.Empty;
+            this.primaryOnDiskVerifiedValid = HasMeaningfulData(snapshot);
+
+            // 若此前磁盘尚无有效备份（不存在或已损坏），首次写入健康主文件后补齐一份原子备份。
+            if (this.primaryOnDiskVerifiedValid && !this.backupOnDiskVerifiedValid)
+            {
+                backupTempPath = $"{this.backupPath}.{token}.seed.tmp";
+                File.Copy(this.filePath, backupTempPath, overwrite: true);
+                MoveWithRetry(backupTempPath, this.backupPath);
+                backupTempPath = null;
+                this.backupOnDiskVerifiedValid = true;
+            }
+        }
+        finally
+        {
+            TryDeleteSilent(tempPath);
+            TryDeleteSilent(backupTempPath);
+        }
+    }
+
+    private bool HasNonEmptyFile(string path)
+    {
+        try
+        {
+            return File.Exists(path) && new FileInfo(path).Length > 0;
+        }
+        catch (IOException)
+        {
+            return false;
+        }
+    }
+
+    private void PreserveProblematicPrimary(string path, string reasonTag)
+    {
+        try
+        {
+            if (!File.Exists(path) || new FileInfo(path).Length == 0)
+            {
+                return;
+            }
+
+            var stamp = DateTime.UtcNow.ToString("yyyyMMddHHmmssfff", CultureInfo.InvariantCulture);
+            var archivePath = $"{path}.{reasonTag}-{stamp}";
+            File.Copy(path, archivePath, overwrite: true);
+            this.logWarning?.Invoke($"[StockMate] 已将异常库存缓存归档至：{archivePath}");
+        }
+        catch (Exception ex)
+        {
+            this.logWarning?.Invoke($"[StockMate] 归档异常库存缓存失败：{path}（{ex.Message}）");
+        }
+    }
+
+    private static void MoveWithRetry(string sourcePath, string destinationPath)
+    {
+        for (var attempt = 0; attempt < MoveRetryCount; attempt++)
         {
             try
             {
-                File.Copy(this.filePath, this.backupPath, overwrite: true);
+                File.Move(sourcePath, destinationPath, overwrite: true);
+                return;
             }
-            catch (IOException ex)
+            catch (Exception ex) when ((ex is IOException or UnauthorizedAccessException) && attempt + 1 < MoveRetryCount)
             {
-                this.log.Debug(ex, $"[StockMate] 更新库存缓存备份失败：{this.backupPath}");
+                Thread.Sleep(MoveRetryDelayMs);
             }
         }
 
-        File.Move(tempPath, this.filePath, true);
+        File.Move(sourcePath, destinationPath, overwrite: true);
+    }
+
+    private static void TryDeleteSilent(string? path)
+    {
+        if (string.IsNullOrEmpty(path))
+        {
+            return;
+        }
+
+        try
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch
+        {
+            // 临时文件清理失败不影响主流程。
+        }
+    }
+
+    private void LogSaveError(Exception ex) =>
+        this.logError?.Invoke($"[StockMate] 写入库存缓存失败：{this.filePath}", ex);
+
+    private readonly record struct ParseResult(
+        bool Readable,
+        int CorruptionCount,
+        bool HasMeaningfulData,
+        int DataScore,
+        InventoryCache Cache)
+    {
+        public static readonly ParseResult NotFound = new(false, 0, false, 0, new InventoryCache());
+        public static readonly ParseResult Unreadable = new(false, 1, false, 0, new InventoryCache());
     }
 }

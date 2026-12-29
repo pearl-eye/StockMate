@@ -5,6 +5,7 @@ using Dalamud.Game.Inventory;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
 using StockMate.Automation;
+using StockMate.Inventory;
 using Note = FFXIVClientStructs.FFXIV.Client.Game.UI.RecipeNote;
 using Recipe = Lumina.Excel.Sheets.Recipe;
 
@@ -22,7 +23,7 @@ internal sealed class RecipeNoteRestockController
     private readonly IDataManager dataManager;
     private readonly IDalamudPluginInterface pluginInterface;
 
-    private Dictionary<uint, RecipeSubRecipeSpec>? subRecipes;
+    private readonly Dictionary<uint, RecipeSubRecipeSpec> subRecipes = [];
     private IReadOnlyList<RecipeRestockLine> missingMaterials = [];
     private bool lastEvaluatedRecursive;
     private RecipeRestockSummary? summary;
@@ -82,6 +83,12 @@ internal sealed class RecipeNoteRestockController
         get => this.recursiveProtect;
         set
         {
+            if (value && !this.plugin.Knowledge.IsReady)
+            {
+                this.Notify(this.plugin.Knowledge.HasFailed ? "配方加载失败，请重新加载插件。" : "正在加载配方，请稍后再试。");
+                return;
+            }
+
             if (this.recursiveProtect != value)
             {
                 this.recursiveProtect = value;
@@ -234,7 +241,7 @@ internal sealed class RecipeNoteRestockController
             }
 
             var recipes = this.plugin.Knowledge.GetCraftingRecipes(id);
-            if (recipes.Count == 0 && this.subRecipes != null && this.subRecipes.TryGetValue(id, out var subRecipe))
+            if (recipes.Count == 0 && this.GetSubRecipe(id) is { } subRecipe)
             {
                 foreach (var item in subRecipe.Ingredients)
                 {
@@ -256,13 +263,11 @@ internal sealed class RecipeNoteRestockController
         }
 
         seen.Remove(data.ResultItemId);
-        var added = this.plugin.ManualOverrides.AddProtectedRange(seen);
-        if (added > 0)
-        {
-            this.plugin.SaveConfiguration();
-        }
-
-        this.Notify($"已检查 {seen.Count} 种材料，已将其中 {added} 种加入白名单。");
+        var result = this.plugin.AddToWhitelist(seen);
+        var groupName = this.plugin.ManualOverrides.DefaultGroup.Name;
+        this.Notify(result.Changed
+            ? $"已将 {result.AddedToGroupCount} 种材料加入「{groupName}」，其中新增保护 {result.NewlyProtectedCount} 种。"
+            : $"没有需要加入「{groupName}」的材料。");
     }
 
     public bool CanStartWithdraw(RecipeRestockSummary data)
@@ -286,16 +291,24 @@ internal sealed class RecipeNoteRestockController
     public static string FormatMaterialTooltip(RecipeRestockLine line, int craftCount, bool includeCopyHint)
     {
         var locations = line.Sources.Select(static s =>
-            $"{s.LocationName} ×{s.Quantity}（普通品质 {s.NqQuantity} / 高品质 {s.HqQuantity}） {s.PageSummary}"
-            + (s.IsFreshThisSession ? string.Empty : " · 本次登录前的记录"));
+        {
+            var freshnessNote = s.Freshness switch
+            {
+                InventoryDataFreshness.Current => string.Empty,
+                InventoryDataFreshness.Partial => " · 部分页面为历史记录",
+                InventoryDataFreshness.Unconfirmed => " · 未确认记录",
+                _ => " · 本次登录前的记录",
+            };
+            return $"{s.LocationName} ×{s.Quantity}（普通品质 {s.NqQuantity} / 高品质 {s.HqQuantity}） {s.PageSummary}{freshnessNote}";
+        });
         var hint = includeCopyHint ? " · 左键点击可复制名称" : string.Empty;
         var body = line.IsCrystal ? $"背包 ×{line.BagQuantity}" : string.Join("\n", locations);
         var need = line.Depth > 0
-            ? $"次级配方材料 · 制作 {craftCount} 次共需 {line.RequiredTotal}"
+            ? $"用于制作半成品 · 制作 {craftCount} 次共需 {line.RequiredTotal} 件"
             : line.RequiredTotal != line.AmountPerCraft * craftCount
-                ? $"含次级配方 · 制作 {craftCount} 次共需 {line.RequiredTotal}"
-                : $"每次制作需要 {line.AmountPerCraft}";
-        return $"{line.DisplayName} · {need}{hint}\n{(body.Length == 0 ? "当前库存为零" : body)}";
+                ? $"含半成品用料 · 制作 {craftCount} 次共需 {line.RequiredTotal} 件"
+                : $"每次制作需要 {line.AmountPerCraft} 件";
+        return $"{line.DisplayName} · {need}{hint}\n{(body.Length == 0 ? "暂无库存记录" : body)}";
     }
 
     public static string FormatCrystalsInline(RecipeRestockSummary data)
@@ -316,23 +329,22 @@ internal sealed class RecipeNoteRestockController
         return $"水晶（背包 / 需求）：{string.Join("  ·  ", parts)}";
     }
 
-    private Dictionary<uint, RecipeSubRecipeSpec> BuildSubRecipes()
+    private RecipeSubRecipeSpec? GetSubRecipe(uint itemId)
     {
-        var selected = new Dictionary<uint, Recipe>();
-        foreach (var recipe in this.dataManager.GetExcelSheet<Recipe>())
+        if (this.subRecipes.TryGetValue(itemId, out var existing))
         {
-            var id = recipe.ItemResult.RowId;
-            if (id == 0 || id is >= 2 and <= 19 || recipe.AmountResult == 0)
-                continue;
-            if (!selected.TryGetValue(id, out var current) || Rank(recipe).CompareTo(Rank(current)) < 0)
-                selected[id] = recipe;
+            return existing;
         }
 
-        return selected.ToDictionary(pair => pair.Key, pair =>
-            new RecipeSubRecipeSpec(pair.Key, pair.Value.AmountResult, ReadIngredients(pair.Value)));
+        if (this.plugin.Knowledge.GetRestockRecipeId(itemId) is not uint recipeId
+            || !this.dataManager.GetExcelSheet<Recipe>().TryGetRow(recipeId, out var recipe))
+        {
+            return null;
+        }
 
-        static (bool Quest, bool Expert, uint RowId) Rank(Recipe recipe)
-            => (recipe.Quest.RowId != 0, recipe.IsExpert, recipe.RowId);
+        var spec = new RecipeSubRecipeSpec(itemId, recipe.AmountResult, ReadIngredients(recipe));
+        this.subRecipes.Add(itemId, spec);
+        return spec;
     }
 
     private static IReadOnlyList<RecipeIngredientSpec> ReadIngredients(Recipe row)
@@ -359,9 +371,8 @@ internal sealed class RecipeNoteRestockController
         var ingredients = ReadIngredients(row);
         if (this.recursiveProtect)
         {
-            var recipes = this.subRecipes ??= this.BuildSubRecipes();
             ingredients = RecipeRestockPlanner.ExpandIngredients(resultId, this.craftCount, ingredients,
-                id => recipes.GetValueOrDefault(id));
+                this.GetSubRecipe);
         }
 
         var crystals = new Dictionary<uint, int>();
@@ -375,7 +386,11 @@ internal sealed class RecipeNoteRestockController
 
         var inventory = this.plugin.Inventory;
         var result = inventory.GetItemMetadata(resultId);
-        var live = inventory.GetRetainerTargetsForAutoScan().ToDictionary(t => t.RetainerKey, t => (t.SortOrder, t.Name));
+        var liveContext = inventory.GetLiveContext();
+        var live = liveContext.LiveRetainers?.ToDictionary(
+            static pair => pair.Key,
+            static pair => (pair.Value.SortOrder, pair.Value.Name),
+            StringComparer.Ordinal);
         var data = RecipeRestockPlanner.Evaluate(
             recipeId,
             resultId,
@@ -388,7 +403,8 @@ internal sealed class RecipeNoteRestockController
             crystals,
             inventory.GetItemMetadata,
             live,
-            inventory.SessionStartedAtUtc);
+            inventory.SessionStartedAtUtc,
+            liveContext);
 
         this.tasks = RecipeRestockPlanner.BuildWithdrawTasks(data, inventory.GetItemMetadata);
         this.resultIconId = result.IconId;

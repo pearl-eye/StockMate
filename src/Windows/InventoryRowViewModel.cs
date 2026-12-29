@@ -140,7 +140,13 @@ internal sealed class InventoryRowViewModel
 
     public uint NpcSellPrice { get; set; }
 
-    public bool CanSellToNpc => this.NpcSellPrice > 0;
+    public bool IsKnowledgeReady { get; init; }
+
+    public bool CanSellToNpc => this.IsKnowledgeReady && this.NpcSellPrice > 0;
+
+    public bool CanDispose(bool isSell) =>
+        this.IsKnowledgeReady && !this.IsProtected && !this.IsUnavailableHistorical
+        && (isSell ? this.CanSellToNpc : !this.IsIndisposable);
 
     public bool IsIndisposable { get; set; }
 
@@ -151,6 +157,14 @@ internal sealed class InventoryRowViewModel
     public DateTime LastScannedAtUtc { get; set; }
 
     public bool IsFreshThisSession { get; set; }
+
+    public InventoryDataFreshness Freshness { get; set; } = InventoryDataFreshness.Historical;
+
+    public InventoryContainerAvailability Availability { get; set; } = InventoryContainerAvailability.Available;
+
+    public bool HasUnconfirmedCollectable { get; set; }
+
+    public bool IsUnavailableHistorical => this.Availability == InventoryContainerAvailability.Unavailable;
 
     public Dictionary<int, int> QuantityByPage { get; } = [];
 
@@ -185,15 +199,41 @@ internal sealed class InventoryRowViewModel
 
     public IReadOnlyList<AcquisitionEvidence> Evidences { get; set; } = [];
 
+    private VerdictResult? baseVerdict;
+    private string? baseCompactVerdictLabel;
+
+    public VerdictResult BaseVerdict
+    {
+        get => this.baseVerdict ?? this.Verdict;
+        init => this.baseVerdict = value;
+    }
+
+    public string BaseCompactVerdictLabel
+    {
+        get => this.baseCompactVerdictLabel ?? this.CompactVerdictLabel;
+        init => this.baseCompactVerdictLabel = value;
+    }
+
     public VerdictResult Verdict { get; set; } = new(RuleVerdict.PendingReview, null, [], [], []);
 
     public string CompactVerdictLabel { get; set; } = "待确认";
 
+    internal void EnsureBaseVerdictCaptured()
+    {
+        this.baseVerdict ??= this.Verdict;
+        this.baseCompactVerdictLabel ??= this.CompactVerdictLabel;
+    }
+
     public string SourceSummary { get; set; } = string.Empty;
+
+    internal IReadOnlyList<string>? SourceSummaryLocations { get; set; }
 
     public MaterialUsageSummary Usage { get; set; } = MaterialUsageSummary.Empty;
 
-    public string UsageTooltip { get; set; } = string.Empty;
+    private string? usageTooltip;
+    public string UsageTooltip => this.usageTooltip ??= this.IsKnowledgeReady
+        ? this.Usage.FormatUsageTooltip()
+        : "材料用途暂不可用。";
 
     public StackMergeGroup? MergeGroup { get; set; }
 

@@ -211,7 +211,7 @@ internal sealed partial class RecipeNoteAddon : AttachedAddon
         var restock = this.plugin.RecipeRestock;
         var restockRunning = restock.IsRunning || restock.IsOpeningBell;
         var restockProgress = restock.Progress;
-        var restockStep = restock.IsOpeningBell ? "正在自动打开传唤铃" : restock.CurrentStepDescription;
+        var restockStep = restock.IsOpeningBell ? "正在使用传唤铃" : restock.CurrentStepDescription;
         var toast = this.controller.ActiveToastMessage;
 
         var needsContentSync = force
@@ -280,7 +280,7 @@ internal sealed partial class RecipeNoteAddon : AttachedAddon
 
             if (this.craftableSummaryNode is not null)
             {
-                this.craftableSummaryNode.String = $"可制作：背包 {data.DirectCraftableFromBag} 次 / 全部 {data.TotalCraftableWithAllStock} 次";
+                this.craftableSummaryNode.String = $"可制作：背包 {data.DirectCraftableFromBag} 次 / 全库存 {data.TotalCraftableWithAllStock} 次";
             }
 
             if (this.collapseButton is not null)

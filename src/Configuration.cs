@@ -37,7 +37,7 @@ public enum NativeWindowStylePreset
 }
 
 /// <summary>
-/// StockMate 的持久化配置（规则策略 + 个人白名单与人工覆盖）。
+/// StockMate 的持久化配置模型（界面设置、功能开关、特殊武器、市价、规则策略、白名单覆盖与分仓规则）。
 /// </summary>
 public sealed class Configuration : IPluginConfiguration
 {
@@ -86,6 +86,12 @@ public sealed class Configuration : IPluginConfiguration
 
     public int RulePolicyVersion { get; set; } = RulePolicy.CurrentVersion;
 
+    /// <summary>单调递增的保存序号，用于在主文件异常时准确识别最新备份。</summary>
+    public long SaveSequence { get; set; }
+
+    /// <summary>最近一次实际落盘的 UTC 时间戳。</summary>
+    public DateTime SavedAtUtc { get; set; }
+
     public double LowDifficultyMaxScore { get; set; } = RulePolicy.DefaultLowDifficultyMaxScore;
     public double PriorityKeepMinScore { get; set; } = RulePolicy.DefaultPriorityKeepMinScore;
     public uint NpcGilPurchaseMaxUnitPrice { get; set; } = RulePolicy.DefaultNpcGilPurchaseMaxUnitPrice;
@@ -96,6 +102,9 @@ public sealed class Configuration : IPluginConfiguration
     /// </summary>
     [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
     public List<SourceRule> Rules { get; set; } = [];
+
+    [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
+    public List<WhitelistGroupDefinition> WhitelistGroups { get; set; } = [];
 
     [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
     public List<ManualItemOverrideEntry> ManualOverrides { get; set; } = [];
@@ -143,18 +152,38 @@ public sealed class Configuration : IPluginConfiguration
             this.SpecialWeaponSelectedSeriesCode = "Ultimate";
         }
 
+        if (!float.IsFinite(this.RecipeNoteX))
+        {
+            this.RecipeNoteX = -1f;
+        }
+
+        if (!float.IsFinite(this.RecipeNoteY))
+        {
+            this.RecipeNoteY = -1f;
+        }
+
+        if (this.SaveSequence < 0)
+        {
+            this.SaveSequence = 0;
+        }
+
         this.ApplyPolicy(this.CreatePolicy());
         this.Version = RulePolicy.CurrentVersion;
-        this.ManualOverrides = ManualOverrideStore.NormalizeEntries(this.ManualOverrides);
-        this.OrganizationRulesByCharacter = RetainerOrganizationStore.NormalizeDictionary(this.OrganizationRulesByCharacter);
+        var (normOverrides, normGroups) = ManualOverrideStore.NormalizeAll(this.ManualOverrides, this.WhitelistGroups);
+        this.ManualOverrides = normOverrides;
+        this.WhitelistGroups = normGroups;
+        this.OrganizationRulesByCharacter = RetainerOrganizationStore.NormalizeDictionary(this.OrganizationRulesByCharacter, normGroups);
     }
 
-    public RulePolicy CreatePolicy() => new(this.Rules, this.RulePolicyVersion,
+    public int GetEffectivePolicyVersion() => Math.Max(0, Math.Min(this.Version, this.RulePolicyVersion));
+
+    public RulePolicy CreatePolicy() => new(this.Rules, this.GetEffectivePolicyVersion(),
         this.LowDifficultyMaxScore, this.PriorityKeepMinScore, this.NpcGilPurchaseMaxUnitPrice, this.ExpensiveNpcGilWeight);
 
-    public ManualOverrideStore CreateManualOverrides() => new(this.ManualOverrides);
+    public ManualOverrideStore CreateManualOverrides(RetainerOrganizationStore? organizationRules = null) =>
+        new(this.ManualOverrides, this.WhitelistGroups, organizationRules);
 
-    public RetainerOrganizationStore CreateOrganizationStore() => new(this.OrganizationRulesByCharacter);
+    public RetainerOrganizationStore CreateOrganizationStore() => new(this.OrganizationRulesByCharacter, this.WhitelistGroups);
 
     public void ApplyPolicy(RulePolicy policy)
     {
@@ -172,6 +201,7 @@ public sealed class Configuration : IPluginConfiguration
     {
         ArgumentNullException.ThrowIfNull(store);
         this.ManualOverrides = store.ExportList();
+        this.WhitelistGroups = store.ExportGroups();
     }
 
     public void ApplyOrganizationRules(RetainerOrganizationStore store)

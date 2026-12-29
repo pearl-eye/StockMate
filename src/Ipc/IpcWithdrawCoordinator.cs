@@ -86,7 +86,7 @@ public sealed class IpcWithdrawCoordinator : IDisposable
             return false;
         }
 
-        if (!this.inventory.IsLoggedIn || this.inventory.CurrentSnapshot is null)
+        if (!this.inventory.IsCurrentCharacterReady)
         {
             message = "当前角色尚未加载完成或暂无库存缓存。";
             return false;
@@ -101,17 +101,20 @@ public sealed class IpcWithdrawCoordinator : IDisposable
 
         var taskLabel = string.IsNullOrWhiteSpace(request?.Label) ? "外部提取" : request!.Label!.Trim();
         var snapshot = this.inventory.CurrentSnapshot;
+        var liveContext = this.inventory.GetLiveContext();
         var liveRetainerMap = this.BuildLiveRetainerMap();
         var saddleTasks = StockMateIpcPlanner.BuildSaddleBagTasks(
             normalized,
             snapshot,
             this.inventory.GetItemMetadata,
-            this.ReadLiveSaddleOverrides());
+            this.ReadLiveSaddleOverrides(liveContext),
+            liveContext);
         var initialRetainerTasks = StockMateIpcPlanner.BuildRetainerTasks(
             normalized,
             snapshot,
             this.inventory.GetItemMetadata,
-            liveRetainerMap);
+            liveRetainerMap,
+            liveContext: liveContext);
 
         if (saddleTasks.Count == 0 && initialRetainerTasks.Count == 0)
         {
@@ -170,6 +173,12 @@ public sealed class IpcWithdrawCoordinator : IDisposable
         if (this.IsRunning || this.isOtherAutomationRunning())
         {
             message = "当前有其他自动任务正在运行，请稍后重试。";
+            return false;
+        }
+
+        if (!this.inventory.IsCurrentCharacterReady)
+        {
+            message = "当前角色尚未加载完成或暂无库存缓存。";
             return false;
         }
 
@@ -341,12 +350,14 @@ public sealed class IpcWithdrawCoordinator : IDisposable
             satisfied[key] = Math.Max(0, after - before);
         }
 
+        var liveContext = this.inventory.GetLiveContext();
         var retainerTasks = StockMateIpcPlanner.BuildRetainerTasks(
             this.pendingRequests,
             this.inventory.CurrentSnapshot,
             this.inventory.GetItemMetadata,
             this.BuildLiveRetainerMap(),
-            satisfied);
+            satisfied,
+            liveContext: liveContext);
 
         if (retainerTasks.Count == 0)
         {
@@ -422,11 +433,15 @@ public sealed class IpcWithdrawCoordinator : IDisposable
         return result;
     }
 
-    private Dictionary<(InventoryScope Scope, uint ItemId), (int Nq, int Hq)>? ReadLiveSaddleOverrides()
+    private Dictionary<(InventoryScope Scope, uint ItemId), (int Nq, int Hq)>? ReadLiveSaddleOverrides(InventoryLiveContext liveContext)
     {
         var overrides = new Dictionary<(InventoryScope Scope, uint ItemId), (int Nq, int Hq)>();
         this.ReadLiveScope(InventoryScope.SaddleBag, [GameInventoryType.SaddleBag1, GameInventoryType.SaddleBag2], overrides);
-        this.ReadLiveScope(InventoryScope.PremiumSaddleBag, [GameInventoryType.PremiumSaddleBag1, GameInventoryType.PremiumSaddleBag2], overrides);
+        if (liveContext.PremiumSaddleBagAvailable != false)
+        {
+            this.ReadLiveScope(InventoryScope.PremiumSaddleBag, [GameInventoryType.PremiumSaddleBag1, GameInventoryType.PremiumSaddleBag2], overrides);
+        }
+
         return overrides.Count > 0 ? overrides : null;
     }
 

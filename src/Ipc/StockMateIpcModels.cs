@@ -75,6 +75,25 @@ public sealed class IpcWithdrawStartRequest
 
 public sealed record IpcActionStartResponse(bool Started, string Message);
 
+internal sealed record IpcLocalInventoryStart(bool Started, string RequestId, string Status, string Message);
+
+internal sealed record IpcLocalInventoryScope(string Status, int PagesRead, int TotalPages, string Message);
+
+internal sealed record IpcLocalInventoryStatus(
+    string RequestId,
+    string Status,
+    bool IsRunning,
+    string Step,
+    string Message,
+    IpcLocalInventoryScope PlayerBag,
+    IpcLocalInventoryScope SaddleBag,
+    IpcLocalInventoryScope PremiumSaddleBag)
+{
+    internal static IpcLocalInventoryStatus Empty(string id, string status, string message) =>
+        new(id, status, false, string.Empty, message,
+            new("NotRead", 0, 4, ""), new("NotRead", 0, 2, ""), new("NotRead", 0, 2, ""));
+}
+
 public sealed record IpcWithdrawStatusResponse(
     string Status,
     bool IsRunning,

@@ -155,7 +155,6 @@ internal sealed partial class InventoryView
                     ImGui.TableNextRow();
                     ImGui.PushID(row.SelectionKey);
 
-                    // 1. 复选框（已加入永久保护名单的物品锁定不可勾选）
                     ImGui.TableNextColumn();
                     if (row.IsProtected)
                     {
@@ -164,8 +163,8 @@ internal sealed partial class InventoryView
                         if (ImGui.IsItemHovered())
                         {
                             var protTip = row.IsAutoProtectedBySpecialWeapon
-                                ? $"特殊武器（{row.SpecialWeaponClassificationText}）已自动保护，无法勾选、售卖或丢弃。\n右键选择“强制可精简”可单独解除保护。也可在“设置”中关闭特殊武器自动保护。"
-                                : "已加入白名单，无法勾选、售卖或丢弃。\n右键点击物品或整理建议，可解除保护或编辑备注。";
+                                ? $"特殊武器（{row.SpecialWeaponClassificationText}）已自动保护，无法勾选、售卖或丢弃。\n右键选择「强制可精简」可单独解除自动保护。"
+                                : "已加入白名单，无法勾选、售卖或丢弃。\n右键选择「移出所有白名单分组」可解除白名单保护。";
                             ImGui.SetTooltip(protTip);
                         }
 
@@ -173,6 +172,15 @@ internal sealed partial class InventoryView
                         {
                             this.contextMenuRow = row;
                             this.openContextMenuPopup = true;
+                        }
+                    }
+                    else if (row.IsUnavailableHistorical)
+                    {
+                        ImGui.AlignTextToFramePadding();
+                        UiFormat.DrawColoredText(UiFormat.ColorMuted, "停用");
+                        if (ImGui.IsItemHovered())
+                        {
+                            ImGui.SetTooltip("该容器当前已停用，仅展示历史记录，无法勾选处置。");
                         }
                     }
                     else
@@ -188,7 +196,6 @@ internal sealed partial class InventoryView
                         }
                     }
 
-                    // 2. 物品图标 + 名称（支持右键快捷设置白名单/覆盖）
                     ImGui.TableNextColumn();
                     var cellTopY = ImGui.GetCursorPosY();
                     var iconOffsetY = MathF.Max(0f, (rowHeight - UiTheme.Scaled(20f)) * 0.5f);
@@ -228,19 +235,17 @@ internal sealed partial class InventoryView
                             ? $"\n特殊武器分类：{row.SpecialWeaponClassificationText}"
                             : string.Empty;
                         var priceNote = InventoryPageModelBinder.PriceTooltip(row, this.plugin);
-                        var usageBrief = row.Usage.HasUsage
+                        var usageBrief = !row.IsKnowledgeReady ? "\n材料用途暂不可用。" : row.Usage.HasUsage
                             ? $"\n制作用途：{row.Usage.FormatCompactLabel()}（点击“用途 / 版本”查看全部配方）"
                             : "\n暂无制作用途";
                         ImGui.SetTooltip(
-                            $"{row.DisplayName} {UiFormat.FormatQualityTag(row.IsHq)}\n物品 ID：{row.ItemId}{specialNote}\n{priceNote}{indisposableNote}{usageBrief}\n左键点击复制物品名称，右键点击可设置保护、修改建议或添加备注。\n\n{row.SourceSummary}");
+                            $"{row.DisplayName} {UiFormat.FormatQualityTag(row.IsHq)}\n物品 ID：{row.ItemId}{specialNote}\n{priceNote}{indisposableNote}{usageBrief}\n左键复制名称，右键设置保护、修改建议或添加备注。\n\n{InventoryPageModelBinder.GetSourceSummary(row, this.plugin)}");
                     }
 
-                    // 3. 品质 NQ / HQ
                     ImGui.TableNextColumn();
                     ImGui.AlignTextToFramePadding();
                     UiFormat.DrawColoredText(row.IsHq ? UiFormat.ColorHq : UiFormat.ColorMuted, row.QualityLabel);
 
-                    // 4. 数量（千分位，靠右排列）
                     ImGui.TableNextColumn();
                     DrawRightAlignedText(InventoryUiHelpers.FormatCount(row.TotalQuantity));
                     if (row.Slots.Count > 1 && ImGui.IsItemHovered())
@@ -248,7 +253,6 @@ internal sealed partial class InventoryView
                         ImGui.SetTooltip($"分布在 {row.Slots.Count} 个格子：{row.FormatPageSummary()}");
                     }
 
-                    // 5. 来源（雇员 / 页）+ 分散堆叠省格角标
                     ImGui.TableNextColumn();
                     ImGui.AlignTextToFramePadding();
                     var locationText = row.FormatLocation();
@@ -277,8 +281,12 @@ internal sealed partial class InventoryView
 
                     if (locationHovered)
                     {
-                        var freshness = row.IsFreshThisSession ? "本次登录已读取" : "上次记录";
+                        var freshness = InventoryValidityEvaluator.FormatFreshnessLabel(row.Freshness, row.Availability);
                         var tip = $"{locationText}\n上次读取：{UiFormat.FormatLocalTime(row.LastScannedAtUtc)}（{freshness}）";
+                        if (row.HasUnconfirmedCollectable)
+                        {
+                            tip += "\n提示：该页来自旧版缓存且缺少收藏品标记，重新打开容器后会自动确认。";
+                        }
                         if (row.MergeGroup is not null)
                         {
                             tip += $"\n\n{row.MergeGroup.FormatTooltip()}";
@@ -292,13 +300,11 @@ internal sealed partial class InventoryView
                         ImGui.SetTooltip(tip);
                     }
 
-                    // 6. npc商店售卖单价（千分位，靠右排列）
                     ImGui.TableNextColumn();
                     DrawRightAlignedText(
                         InventoryUiHelpers.FormatNpcUnitPrice(row.NpcSellPrice),
                         row.CanSellToNpc ? null : UiFormat.ColorMuted);
 
-                    // 7. 市场最低价（千分位，靠右排列，点击打开各服比价）
                     if (showPrice)
                     {
                         ImGui.TableNextColumn();
@@ -331,10 +337,9 @@ internal sealed partial class InventoryView
                         }
                     }
 
-                    // 8. 用途 / 版本
                     ImGui.TableNextColumn();
-                    var usageLabel = row.Usage.FormatCompactLabel();
-                    if (row.Usage.HasUsage)
+                    var usageLabel = row.IsKnowledgeReady ? row.Usage.FormatCompactLabel() : "待确认";
+                    if (row.IsKnowledgeReady && row.Usage.HasUsage)
                     {
                         ImGui.PushStyleVar(ImGuiStyleVar.SelectableTextAlign, new Vector2(0f, 0.5f));
                         ImGui.PushStyleColor(ImGuiCol.Text, UiFormat.GetExpansionColor(row.Usage.MaxExpansionBand));
@@ -357,7 +362,6 @@ internal sealed partial class InventoryView
                         ImGui.SetTooltip(row.UsageTooltip);
                     }
 
-                    // 9. 重要程度 / 整理建议（支持右键快捷设置白名单/覆盖）
                     ImGui.TableNextColumn();
                     ImGui.AlignTextToFramePadding();
                     var verdictColor = row.IsProtected
@@ -372,14 +376,14 @@ internal sealed partial class InventoryView
 
                     if (ImGui.IsItemHovered())
                     {
-                        ImGui.SetTooltip(InventoryPageModelBinder.PriceTooltip(row, this.plugin) + "\n" + row.SourceSummary);
+                        ImGui.SetTooltip(InventoryPageModelBinder.PriceTooltip(row, this.plugin) + "\n" + InventoryPageModelBinder.GetSourceSummary(row, this.plugin));
                     }
 
                     if (row.IsCheapMarketAlternative)
                     {
                         ImGui.SameLine(0f, UiTheme.Scaled(4f));
                         ImGui.AlignTextToFramePadding();
-                        UiFormat.DrawColoredText(UiFormat.ColorSuccess, "· 市场廉价");
+                        UiFormat.DrawColoredText(UiFormat.ColorSuccess, "· 市场低价");
                         if (ImGui.IsItemHovered())
                         {
                             ImGui.SetTooltip(InventoryPageModelBinder.PriceTooltip(row, this.plugin));
@@ -465,7 +469,7 @@ internal sealed partial class InventoryView
             ImGui.Separator();
         }
 
-        var protLabel = isProtected ? "移出白名单" : "加入白名单（永久保护）";
+        var protLabel = isProtected ? "移出所有白名单分组" : $"加入白名单「{store.DefaultGroup.Name}」";
         if (ImGui.MenuItem(protLabel))
         {
             if (store.SetProtected(row.ItemId, !isProtected))

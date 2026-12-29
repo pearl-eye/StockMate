@@ -43,16 +43,15 @@ internal sealed partial class FeaturesView
         ImGui.TableSetupColumn("存放位置"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(300f));
         ImGui.TableHeadersRow();
 
-        foreach (var group in visible)
+        foreach (var group in UiFormat.VisibleRows(visible))
         {
             ImGui.TableNextRow();
             ImGui.PushID($"{group.ItemId}_{(int)group.IssueKind}_{(group.IsHq.HasValue ? (group.IsHq.Value ? 1 : 0) : 2)}");
 
-            // 1. 勾选
             ImGui.TableNextColumn();
             var mixedEligible = false;
             var mixedBlockedReason = string.Empty;
-            var isItemProtected = this.plugin.ManualOverrides.IsProtected(group.ItemId);
+            var isItemProtected = this.plugin.IsItemProtected(group.ItemId);
             if (group.IsAutoMergeSupported && group.IsHq.HasValue)
             {
                 var key = (group.ItemId, (bool?)group.IsHq.Value);
@@ -60,6 +59,7 @@ internal sealed partial class FeaturesView
                 ImGui.BeginDisabled(stackMerge.IsRunning);
                 if (ImGui.Checkbox("##mergeSel"u8, ref isChecked))
                 {
+                    this.auditSelection = null;
                     if (isChecked)
                     {
                         this.selectedMergeKeys.Add(key);
@@ -82,6 +82,7 @@ internal sealed partial class FeaturesView
                     ImGui.BeginDisabled(stackMerge.IsRunning);
                     if (ImGui.Checkbox("##mergeSel"u8, ref isChecked))
                     {
+                        this.auditSelection = null;
                         if (isChecked)
                         {
                             this.selectedMergeKeys.Add(key);
@@ -120,11 +121,10 @@ internal sealed partial class FeaturesView
                 UiFormat.DrawColoredText(UiFormat.ColorMuted, "手动");
                 if (ImGui.IsItemHovered())
                 {
-                    ImGui.SetTooltip("要合并同种材料的 NQ 和 HQ，请勾选「允许旧版本材料降低品质后合并」。");
+                    ImGui.SetTooltip("要合并同种材料的 NQ 和 HQ，请勾选“允许将 HQ 降为 NQ 后合并”。");
                 }
             }
 
-            // 2. 物品
             ImGui.TableNextColumn();
             UiFormat.DrawGameIcon(this.plugin.TextureProvider, group.IconId, group.IsHq == true, 18f);
             UiFormat.TryCopyItemNameOnClick(group.DisplayName);
@@ -138,7 +138,6 @@ internal sealed partial class FeaturesView
                 ImGui.SetTooltip($"{group.DisplayName}（ID：{group.ItemId}，堆叠上限 {group.StackSize}）\n\n{group.FormatTooltip()}\n点击鼠标左键复制物品名称");
             }
 
-            // 3. 品质
             ImGui.TableNextColumn();
             var qColor = group.IsHq switch
             {
@@ -148,7 +147,6 @@ internal sealed partial class FeaturesView
             };
             UiFormat.DrawColoredText(qColor, group.QualityLabel);
 
-            // 4. 体检类型
             ImGui.TableNextColumn();
             var kColor = group.IssueKind switch
             {
@@ -158,18 +156,15 @@ internal sealed partial class FeaturesView
             };
             UiFormat.DrawColoredText(kColor, group.FormatIssueKindLabel());
 
-            // 5. 当前占格 -> 最少
             ImGui.TableNextColumn();
             ImGui.TextUnformatted($"{group.CurrentSlotCount} 格 → {group.MinSlotsNeeded} 格");
 
-            // 6. 可省格数
             ImGui.TableNextColumn();
             var saveText = group.IssueKind == StackAuditIssueKind.MixedQualitySplit
                 ? $"{group.SaveableSlots} 格"
                 : $"{group.SaveableSlots} 格";
             UiFormat.DrawColoredText(UiFormat.ColorGold, saveText);
 
-            // 7. 汇入目标（支持跨处分散与已启用降质的 NQ+HQ 双占格自选目标位置）
             ImGui.TableNextColumn();
             if (group.IssueKind == StackAuditIssueKind.MixedQualitySplit)
             {
@@ -177,14 +172,11 @@ internal sealed partial class FeaturesView
                 {
                     var key = (group.ItemId, (bool?)null);
                     var currentTarget = this.ResolveTargetForGroup(group);
-                    var distinctLocations = group.Locations
-                        .GroupBy(static l => l.BaseLocationKey, StringComparer.Ordinal)
-                        .Select(static g => g.First())
-                        .ToList();
                     ImGui.BeginDisabled(stackMerge.IsRunning);
                     ImGui.SetNextItemWidth(-1f);
                     if (ImGui.BeginCombo("##mergeTarget"u8, currentTarget.DisplayName))
                     {
+                        var distinctLocations = group.Locations.DistinctBy(static l => l.BaseLocationKey, StringComparer.Ordinal).ToList();
                         foreach (var loc in distinctLocations)
                         {
                             var isSelected = string.Equals(currentTarget.LocationKey, loc.BaseLocationKey, StringComparison.Ordinal);
@@ -193,6 +185,7 @@ internal sealed partial class FeaturesView
                                 : string.Empty;
                             if (ImGui.Selectable($"{loc.BaseLocationName}{suffix}##opt_{loc.BaseLocationKey}", isSelected))
                             {
+                                this.auditSelection = null;
                                 this.targetLocationOverrides[key] = loc.BaseLocationKey;
                             }
                         }
@@ -202,6 +195,7 @@ internal sealed partial class FeaturesView
                             var isBagSelected = string.Equals(currentTarget.LocationKey, "bag", StringComparison.Ordinal);
                             if (ImGui.Selectable("取回背包##opt_bag", isBagSelected))
                             {
+                                this.auditSelection = null;
                                 this.targetLocationOverrides[key] = "bag";
                             }
                         }
@@ -215,7 +209,7 @@ internal sealed partial class FeaturesView
                 {
                     UiFormat.DrawColoredText(
                         UiFormat.ColorMuted,
-                        this.allowLowerQualityMerge ? (isItemProtected ? "白名单保护" : "保留 HQ") : "手动降低品质");
+                        this.allowLowerQualityMerge ? (isItemProtected ? "受保护" : "保留 HQ") : "手动降低品质");
                 }
             }
             else if (group.IssueKind == StackAuditIssueKind.SameLocationFragmented)
@@ -238,6 +232,7 @@ internal sealed partial class FeaturesView
                             : string.Empty;
                         if (ImGui.Selectable($"{loc.LocationName}{suffix}##opt_{loc.LocationKey}", isSelected))
                         {
+                            this.auditSelection = null;
                             this.targetLocationOverrides[key] = loc.LocationKey;
                         }
                     }
@@ -247,6 +242,7 @@ internal sealed partial class FeaturesView
                         var isBagSelected = string.Equals(currentTarget.LocationKey, "bag", StringComparison.Ordinal);
                         if (ImGui.Selectable("取回背包##opt_bag", isBagSelected))
                         {
+                            this.auditSelection = null;
                             this.targetLocationOverrides[key] = "bag";
                         }
                     }
@@ -257,7 +253,6 @@ internal sealed partial class FeaturesView
                 ImGui.EndDisabled();
             }
 
-            // 8. 全部分布位置
             ImGui.TableNextColumn();
             ImGui.TextUnformatted(group.FormatDistributionSummary());
             if (ImGui.IsItemHovered())
@@ -295,12 +290,12 @@ internal sealed partial class FeaturesView
         UiFormat.DrawColoredText(UiFormat.ColorDanger, "确认将以下材料从 HQ 降为 NQ 并合并？");
         ImGui.Separator();
         ImGui.TextWrapped("• 降低品质后无法恢复，请核对清单。");
-        ImGui.TextWrapped("• 永久保护的材料和每组已满 999 件的 HQ 材料保留原品质。");
-        ImGui.TextWrapped("• 雇员仓库和陆行鸟包中未满一组的 HQ 材料会先取回背包，降低品质后再合并到指定位置。");
+        ImGui.TextWrapped("• 白名单中的材料和已满一组的 HQ 材料保留原品质。");
+        ImGui.TextWrapped("• 雇员仓库和陆行鸟鞍囊中未满一组的 HQ 材料会取回背包，降为 NQ 后合并。");
         ImGui.Spacing();
         UiFormat.DrawColoredText(
             UiFormat.ColorGold,
-            $"将降低 {lowerCount} 种材料的品质，当前共持有 {totalHqQty} 件 HQ，合并后预计节省 {totalSaveSlots} 格。"
+            $"涉及 {lowerCount} 种材料（共持有 {totalHqQty} 件 HQ），合并后预计节省 {totalSaveSlots} 格。"
             + (normalCount > 0 ? $"  |  另有 {normalCount} 项直接合并" : string.Empty));
         ImGui.Spacing();
 

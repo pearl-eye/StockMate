@@ -5,7 +5,7 @@ using Dalamud.Bindings.ImGui;
 namespace StockMate.Windows;
 
 /// <summary>
-/// 工具与策略下的独立【指令】页：集中展示插件全部聊天栏命令并支持一键复制。
+/// 【指令】页面：集中展示插件全部聊天栏命令并支持一键复制。
 /// </summary>
 internal sealed class CommandsView
 {
@@ -55,11 +55,11 @@ internal sealed class CommandsView
             ImGui.TableHeadersRow();
 
             this.DrawCommandRow("/stockmate", "打开或关闭主窗口");
-            this.DrawCommandRow("/stockmate status", "在聊天栏查看侧边栏状态和材料规则");
-            this.DrawCommandRow("/stockmate ui native", "传唤铃和制作笔记的侧边栏使用游戏原生界面");
-            this.DrawCommandRow("/stockmate ui imgui", "传唤铃和制作笔记的侧边栏使用经典界面");
+            this.DrawCommandRow("/stockmate status", "查看界面模式、市价查询状态和材料评估规则");
+            this.DrawCommandRow("/stockmate ui native", "传唤铃快捷栏和备料面板使用游戏原生界面");
+            this.DrawCommandRow("/stockmate ui imgui", "传唤铃快捷栏和备料面板使用经典界面");
             this.DrawCommandRow("/stockmate ui style standard", "更换原生窗框样式（可选 standard、island、occult、bluemage、cosmic、lobby）");
-            this.DrawCommandRow("/stockmate reset", "恢复并保存默认材料规则");
+            this.DrawCommandRow("/stockmate reset", "恢复默认材料评估规则");
 
             ImGui.EndTable();
         }

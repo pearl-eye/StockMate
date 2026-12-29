@@ -6,7 +6,7 @@ using Dalamud.Interface.Textures;
 namespace StockMate.Windows;
 
 /// <summary>
-/// 第一页：极简居中英雄卡片，展示插件图标、名称/版本/作者与一句简介。
+/// 默认打开的【介绍】页：居中卡片展示插件图标、名称、版本与作者。
 /// </summary>
 internal sealed class IntroView
 {
@@ -18,7 +18,7 @@ internal sealed class IntroView
 
     private readonly Plugin plugin;
     private readonly ISharedImmediateTexture pluginIcon;
-    private float lastCardHeight = UiTheme.Scaled(300f);
+    private float lastCardHeight = UiTheme.Scaled(266f);
 
     public IntroView(Plugin plugin)
     {
@@ -45,28 +45,18 @@ internal sealed class IntroView
         drawList.ChannelsSplit(2);
         drawList.ChannelsSetCurrent(1);
 
-        // 卡片顶部内边距
         ImGui.Dummy(new Vector2(0f, CardPadTop));
 
-        // 1. 居中图标（附柔和阴影与细金光晕，自然融入深色背景）
         this.DrawCenteredHeroIcon(drawList, baseCursorX + cardOffsetX, cardWidth);
 
         ImGui.Dummy(new Vector2(0f, UiTheme.Scaled(14f)));
 
-        // 2. 放大主标题 + 圆角版本胶囊（整体居中）
         this.DrawCenteredTitleAndVersion(drawList, baseCursorX + cardOffsetX, cardWidth);
 
         ImGui.Dummy(new Vector2(0f, UiTheme.Scaled(4f)));
 
-        // 3. 居中作者
         DrawCenteredText(baseCursorX + cardOffsetX, cardWidth, UiFormat.ColorMuted, "作者：pearl-eye");
 
-        ImGui.Dummy(new Vector2(0f, UiTheme.Scaled(10f)));
-
-        // 4. 一句话居中定位副标题
-        DrawCenteredText(baseCursorX + cardOffsetX, cardWidth, UiFormat.ColorTextSoft, "整理背包、陆行鸟鞍囊和雇员库存");
-
-        // 卡片底部内边距
         ImGui.Dummy(new Vector2(0f, CardPadBottom));
 
         var cardBottomY = ImGui.GetCursorScreenPos().Y;
@@ -75,7 +65,6 @@ internal sealed class IntroView
 
         var cardBottomRight = new Vector2(cardTopLeft.X + cardWidth, cardBottomY);
 
-        // 在背景通道绘制与 icon_c_emblem.png 同源的深岩金属内嵌徽章牌面
         drawList.ChannelsSetCurrent(0);
         UiEmblemFrame.DrawPlaqueCard(drawList, cardTopLeft, cardBottomRight, UiTheme.Scaled(16f));
         drawList.ChannelsMerge();
@@ -110,7 +99,7 @@ internal sealed class IntroView
             return;
         }
 
-        // 首帧贴图尚未就绪时用柔和深色圆角框占位，避免版面跳动。
+        // 首帧贴图尚未就绪时使用主题占位框，避免版面跳动。
         ImGui.Dummy(drawSize);
         drawList.AddRectFilled(pos, max, UiTheme.RgbU32(UiTheme.Current.Field, 0.90f), UiTheme.Scaled(13f));
         drawList.AddRect(pos, max, UiTheme.RgbU32(UiTheme.Current.Edge, 0.70f), UiTheme.Scaled(13f), ImDrawFlags.None, UiTheme.Scaled(1.5f));
@@ -142,7 +131,6 @@ internal sealed class IntroView
         UiFormat.DrawColoredText(UiFormat.ColorGold, title);
         ImGui.SetWindowFontScale(1.0f);
 
-        // 版本胶囊与放大标题中线对齐
         var pillMin = new Vector2(
             titleScreenPos.X + titleSize.X + gap,
             titleScreenPos.Y + ((titleSize.Y - pillHeight) * 0.5f) + UiTheme.Scaled(1f));

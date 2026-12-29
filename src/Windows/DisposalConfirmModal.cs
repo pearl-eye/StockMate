@@ -20,12 +20,24 @@ internal sealed class DisposalConfirmModal
     private static Vector2 ModalButtonSize => new(UiTheme.Scaled(168f), 0f);
     private static Vector2 TableSize => new(UiTheme.Scaled(820f), UiTheme.Scaled(260f));
 
+    private readonly record struct ConfirmationRiskItem(
+        string SelectionKey,
+        int TotalQuantity,
+        bool IsProtected,
+        bool IsIndisposable,
+        RuleVerdict Verdict,
+        bool IsDisposalHighValueWarning,
+        long? MarketTotalValue,
+        long? MarketOverNpcDiff,
+        InventorySlotRef[] Slots);
+
     private readonly Plugin plugin;
     private bool requestOpen;
     private bool isOpen;
     private InventoryScope scope;
     private DisposalActionKind action;
     private IReadOnlyList<InventoryRowViewModel> rows = [];
+    private ConfirmationRiskItem[] lastRiskSnapshot = [];
     private Action? onStartedCallback;
     private Func<IReadOnlyList<InventoryRowViewModel>>? getRows;
     private Func<int>? unselectHighValue;
@@ -45,7 +57,7 @@ internal sealed class DisposalConfirmModal
         Func<IReadOnlyList<InventoryRowViewModel>>? getRows = null,
         Func<int>? unselectHighValue = null)
     {
-        if (selectedRows.Count == 0)
+        if (!this.plugin.Knowledge.IsReady || selectedRows.Count == 0 || selectedRows.Any(static row => !row.IsKnowledgeReady))
         {
             return;
         }
@@ -56,6 +68,7 @@ internal sealed class DisposalConfirmModal
         this.scope = targetScope;
         this.action = actionKind;
         this.rows = selectedRows.ToArray();
+        this.lastRiskSnapshot = BuildRiskSnapshot(this.rows);
         this.onStartedCallback = onStarted;
         this.startError = null;
         this.requestOpen = true;
@@ -78,15 +91,13 @@ internal sealed class DisposalConfirmModal
         if (this.getRows != null)
         {
             var current = this.getRows();
-            if (!ReferenceEquals(this.rows, current))
+            if (!MatchesRiskSnapshot(this.lastRiskSnapshot, current))
             {
-                if (!SameConfirmation(this.rows, current))
-                {
-                    this.riskRevision++;
-                }
-
-                this.rows = current;
+                this.riskRevision++;
+                this.lastRiskSnapshot = BuildRiskSnapshot(current);
             }
+
+            this.rows = current;
         }
 
         var isSell = this.action == DisposalActionKind.SellToNpcForGil;
@@ -98,9 +109,7 @@ internal sealed class DisposalConfirmModal
         UiFormat.DrawColoredText(isSell ? UiFormat.ColorWarning : UiFormat.ColorDanger, title);
         ImGui.Separator();
 
-        var actionableRows = isSell
-            ? this.rows.Where(static row => !row.IsProtected && row.CanSellToNpc).ToList()
-            : this.rows.Where(static row => !row.IsProtected && !row.IsIndisposable).ToList();
+        var actionableRows = this.rows.Where(row => row.CanDispose(isSell)).ToList();
         var protectedSkippedCount = this.rows.Count(static row => row.IsProtected);
         var skippedCount = this.rows.Count - actionableRows.Count;
         var totalActionableQuantity = actionableRows.Sum(static row => row.TotalQuantity);
@@ -117,19 +126,19 @@ internal sealed class DisposalConfirmModal
         if (isSell)
         {
             ImGui.TextWrapped(
-                "将委托雇员执行 npc商店售卖。");
+                "筛选不会取消勾选。请核对完整清单，雇员返回后无法回购。");
             ImGui.TextWrapped(
-                $"将售卖 {actionableRows.Count} 项物品（占用 {totalActionableSlots} 格，共 {totalActionableQuantity} 件，涉及 {retainerCount} 名雇员），预计获得 {UiFormat.FormatGil(estimatedGil)}。");
+                $"将售卖 {retainerCount} 名雇员的 {actionableRows.Count} 项物品（{totalActionableQuantity} 件，{totalActionableSlots} 格），预计获得 {UiFormat.FormatGil(estimatedGil)}。");
             if (retainerCount > 1)
             {
                 UiFormat.DrawColoredTextWrapped(
                     UiFormat.ColorAccent,
-                    "系统会通过传唤铃依次切换雇员。售卖期间可随时停止任务。");
+                    "售卖时自动切换雇员，可随时停止。");
             }
 
             if (skippedCount > 0)
             {
-                var protectedNote = protectedSkippedCount > 0 ? $"（其中 {protectedSkippedCount} 项已加入白名单）" : string.Empty;
+                var protectedNote = protectedSkippedCount > 0 ? $"（其中 {protectedSkippedCount} 项受保护）" : string.Empty;
                 UiFormat.DrawColoredTextWrapped(
                     UiFormat.ColorWarning,
                     $"将跳过 {skippedCount} 项无法售卖或受保护的物品{protectedNote}。");
@@ -139,12 +148,12 @@ internal sealed class DisposalConfirmModal
         {
             UiFormat.DrawColoredTextWrapped(
                 UiFormat.ColorDanger,
-                "丢弃后物品将永久消失，请仔细核对清单。");
+                "丢弃后无法恢复。请核对清单，包括被筛选隐藏的已选物品。");
             var scopeDetail = this.scope == InventoryScope.Retainer
-                ? $"涉及 {retainerCount} 名雇员，系统会依次切换雇员"
+                ? $"涉及 {retainerCount} 名雇员，将自动切换雇员"
                 : $"存放在{UiFormat.GetScopeTitle(this.scope)}";
             ImGui.TextWrapped(
-                $"将丢弃 {actionableRows.Count} 项物品（占用 {totalActionableSlots} 格，共 {totalActionableQuantity} 件，{scopeDetail}）。");
+                $"将丢弃 {actionableRows.Count} 项物品（{totalActionableQuantity} 件，{totalActionableSlots} 格，{scopeDetail}）。");
             if (this.scope is InventoryScope.SaddleBag or InventoryScope.PremiumSaddleBag)
             {
                 UiFormat.DrawColoredTextWrapped(
@@ -154,7 +163,7 @@ internal sealed class DisposalConfirmModal
 
             if (skippedCount > 0)
             {
-                var protectedNote = protectedSkippedCount > 0 ? $"（其中 {protectedSkippedCount} 项已加入白名单）" : string.Empty;
+                var protectedNote = protectedSkippedCount > 0 ? $"（其中 {protectedSkippedCount} 项受保护）" : string.Empty;
                 UiFormat.DrawColoredTextWrapped(
                     UiFormat.ColorWarning,
                     $"将跳过 {skippedCount} 项无法丢弃或受保护的物品{protectedNote}。");
@@ -172,9 +181,12 @@ internal sealed class DisposalConfirmModal
         if (highCount > 0 || pendingCount > 0)
         {
             ImGui.Spacing();
-            UiFormat.DrawColoredTextWrapped(
-                UiFormat.ColorDanger,
-                $"清单中有 {highCount} 项“建议保留”和 {pendingCount} 项“待确认”的物品。确定要{(isSell ? "售卖" : "永久丢弃")}这些物品吗？");
+            var riskSummary = highCount == 0
+                ? $"「待确认」{pendingCount} 项"
+                : pendingCount == 0
+                    ? $"「建议保留」{highCount} 项"
+                    : $"「建议保留」{highCount} 项、「待确认」{pendingCount} 项";
+            UiFormat.DrawColoredTextWrapped(UiFormat.ColorDanger, $"请核对即将{(isSell ? "售卖" : "永久丢弃")}的物品：{riskSummary}。");
         }
 
         ImGui.Spacing();
@@ -190,7 +202,12 @@ internal sealed class DisposalConfirmModal
 
         string blockedReason;
         bool canStart;
-        if (actionableRows.Count == 0)
+        if (!this.plugin.Knowledge.IsReady)
+        {
+            canStart = false;
+            blockedReason = "整理建议暂不可用。";
+        }
+        else if (actionableRows.Count == 0)
         {
             canStart = false;
             blockedReason = isSell
@@ -227,7 +244,7 @@ internal sealed class DisposalConfirmModal
             : "长按确认永久丢弃##confirmDisposal";
         var holdDuration = isSell ? 0.85f : 1.0f;
         var holdHint = isSell
-            ? "按住鼠标左键约 0.85 秒确认售卖，提前松开可取消。雇员返回后无法回购。"
+            ? "按住鼠标左键约 0.85 秒确认售卖，提前松开可取消。"
             : "按住鼠标左键约 1 秒确认永久丢弃，提前松开可取消。";
         ImGui.PushID(this.riskRevision);
         if (UiControls.HoldButton(confirmLabel, new Vector2(UiTheme.Scaled(256f), 0f), holdDuration, holdTooltip: holdHint) && canStart)
@@ -261,10 +278,31 @@ internal sealed class DisposalConfirmModal
         ImGui.EndPopup();
     }
 
-    // 仅在所选物品或处置风险改变时重新要求长按确认。
-    private static bool SameConfirmation(IReadOnlyList<InventoryRowViewModel> previous, IReadOnlyList<InventoryRowViewModel> current)
+    // 仅在所选物品或处置风险改变时重新要求长按确认（按值快照比较，兼容市价就地增量刷新）。
+    private static ConfirmationRiskItem[] BuildRiskSnapshot(IReadOnlyList<InventoryRowViewModel> items)
     {
-        if (previous.Count != current.Count)
+        var snapshot = new ConfirmationRiskItem[items.Count];
+        for (var i = 0; i < items.Count; i++)
+        {
+            var row = items[i];
+            snapshot[i] = new ConfirmationRiskItem(
+                row.SelectionKey,
+                row.TotalQuantity,
+                row.IsProtected,
+                row.IsIndisposable,
+                row.Verdict.Verdict,
+                row.IsDisposalHighValueWarning,
+                row.MarketTotalValue,
+                row.MarketOverNpcDiff,
+                row.Slots.ToArray());
+        }
+
+        return snapshot;
+    }
+
+    private static bool MatchesRiskSnapshot(ConfirmationRiskItem[] previous, IReadOnlyList<InventoryRowViewModel> current)
+    {
+        if (previous.Length != current.Count)
         {
             return false;
         }
@@ -273,10 +311,14 @@ internal sealed class DisposalConfirmModal
         {
             var a = previous[i];
             var b = current[i];
-            if (a.SelectionKey != b.SelectionKey || a.TotalQuantity != b.TotalQuantity
-                || a.IsProtected != b.IsProtected || a.IsIndisposable != b.IsIndisposable
-                || a.Verdict.Verdict != b.Verdict.Verdict || a.IsDisposalHighValueWarning != b.IsDisposalHighValueWarning
-                || a.MarketTotalValue != b.MarketTotalValue || a.MarketOverNpcDiff != b.MarketOverNpcDiff
+            if (a.SelectionKey != b.SelectionKey
+                || a.TotalQuantity != b.TotalQuantity
+                || a.IsProtected != b.IsProtected
+                || a.IsIndisposable != b.IsIndisposable
+                || a.Verdict != b.Verdict.Verdict
+                || a.IsDisposalHighValueWarning != b.IsDisposalHighValueWarning
+                || a.MarketTotalValue != b.MarketTotalValue
+                || a.MarketOverNpcDiff != b.MarketOverNpcDiff
                 || !a.Slots.SequenceEqual(b.Slots))
             {
                 return false;
@@ -335,10 +377,9 @@ internal sealed class DisposalConfirmModal
         {
             var count = this.unselectHighValue();
             this.rows = this.getRows?.Invoke() ?? [];
+            this.lastRiskSnapshot = BuildRiskSnapshot(this.rows);
             this.riskRevision++;
-            items = isSell
-                ? this.rows.Where(static row => !row.IsProtected && row.CanSellToNpc).ToList()
-                : this.rows.Where(static row => !row.IsProtected && !row.IsIndisposable).ToList();
+            items = this.rows.Where(row => row.CanDispose(isSell)).ToList();
             if (items.Count == 0)
             {
                 this.plugin.PrintNotice($"已取消勾选 {count} 项高市价物品，清单中已无可处理的物品。");
@@ -416,7 +457,7 @@ internal sealed class DisposalConfirmModal
 
         foreach (var row in this.rows)
         {
-            var willSkip = row.IsProtected || (isSell ? !row.CanSellToNpc : row.IsIndisposable);
+            var willSkip = !row.CanDispose(isSell);
             var isRisky = !willSkip && row.Verdict.Verdict != RuleVerdict.LowDifficulty;
 
             ImGui.TableNextRow();

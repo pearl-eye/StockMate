@@ -6,7 +6,6 @@ using Dalamud.Game.Inventory;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Ipc;
 using Dalamud.Plugin.Services;
-using FFXIVClientStructs.FFXIV.Client.Game;
 using StockMate.Automation;
 using StockMate.Inventory;
 using StockMate.Market;
@@ -28,6 +27,12 @@ public sealed class StockMateIpcProvider : IDisposable
     public const string IpcStartWithdraw = "StockMate.StartWithdraw";
     public const string IpcGetWithdrawStatus = "StockMate.GetWithdrawStatus";
     public const string IpcStopWithdraw = "StockMate.StopWithdraw";
+    public const string IpcEnsureLocalInventory = "StockMate.EnsureLocalInventory";
+    public const string IpcCancelLocalInventory = "StockMate.CancelLocalInventory";
+    public const string IpcStartLocalInventoryRefresh = "StockMate.StartLocalInventoryRefresh";
+    public const string IpcGetLocalInventoryRefreshStatus = "StockMate.GetLocalInventoryRefreshStatus";
+    public const string IpcCancelLocalInventoryRefresh = "StockMate.CancelLocalInventoryRefresh";
+    public const string IpcInventoryRevision = "StockMate.InventoryRevision";
 
     private static readonly GameInventoryType[] BagTypes =
     [
@@ -95,6 +100,12 @@ public sealed class StockMateIpcProvider : IDisposable
     private readonly ICallGateProvider<string, string> startWithdrawProvider;
     private readonly ICallGateProvider<string> getWithdrawStatusProvider;
     private readonly ICallGateProvider<object> stopWithdrawProvider;
+    private readonly ICallGateProvider<string> ensureLocalInventoryProvider;
+    private readonly ICallGateProvider<object> cancelLocalInventoryProvider;
+    private readonly ICallGateProvider<string> startLocalRefreshProvider;
+    private readonly ICallGateProvider<string, string> localRefreshStatusProvider;
+    private readonly ICallGateProvider<string, bool> cancelLocalRefreshProvider;
+    private readonly ICallGateProvider<long> inventoryRevisionProvider;
 
     private bool disposed;
 
@@ -124,6 +135,12 @@ public sealed class StockMateIpcProvider : IDisposable
         this.startWithdrawProvider = pluginInterface.GetIpcProvider<string, string>(IpcStartWithdraw);
         this.getWithdrawStatusProvider = pluginInterface.GetIpcProvider<string>(IpcGetWithdrawStatus);
         this.stopWithdrawProvider = pluginInterface.GetIpcProvider<object>(IpcStopWithdraw);
+        this.ensureLocalInventoryProvider = pluginInterface.GetIpcProvider<string>(IpcEnsureLocalInventory);
+        this.cancelLocalInventoryProvider = pluginInterface.GetIpcProvider<object>(IpcCancelLocalInventory);
+        this.startLocalRefreshProvider = pluginInterface.GetIpcProvider<string>(IpcStartLocalInventoryRefresh);
+        this.localRefreshStatusProvider = pluginInterface.GetIpcProvider<string, string>(IpcGetLocalInventoryRefreshStatus);
+        this.cancelLocalRefreshProvider = pluginInterface.GetIpcProvider<string, bool>(IpcCancelLocalInventoryRefresh);
+        this.inventoryRevisionProvider = pluginInterface.GetIpcProvider<long>(IpcInventoryRevision);
 
         this.apiVersionProvider.RegisterFunc(GetApiVersion);
         this.isReadyProvider.RegisterFunc(this.HandleIsReady);
@@ -135,6 +152,12 @@ public sealed class StockMateIpcProvider : IDisposable
         this.startWithdrawProvider.RegisterFunc(this.HandleStartWithdraw);
         this.getWithdrawStatusProvider.RegisterFunc(this.HandleGetWithdrawStatus);
         this.stopWithdrawProvider.RegisterAction(this.HandleStopWithdraw);
+        this.ensureLocalInventoryProvider.RegisterFunc(this.HandleEnsureLocalInventory);
+        this.cancelLocalInventoryProvider.RegisterAction(this.HandleCancelLocalInventory);
+        this.startLocalRefreshProvider.RegisterFunc(this.HandleStartLocalRefresh);
+        this.localRefreshStatusProvider.RegisterFunc(this.HandleLocalRefreshStatus);
+        this.cancelLocalRefreshProvider.RegisterFunc(this.HandleCancelLocalRefresh);
+        this.inventoryRevisionProvider.RegisterFunc(this.HandleInventoryRevision);
     }
 
     public void Dispose()
@@ -155,13 +178,23 @@ public sealed class StockMateIpcProvider : IDisposable
         this.startWithdrawProvider.UnregisterFunc();
         this.getWithdrawStatusProvider.UnregisterFunc();
         this.stopWithdrawProvider.UnregisterAction();
+        this.ensureLocalInventoryProvider.UnregisterFunc();
+        this.cancelLocalInventoryProvider.UnregisterAction();
+        this.startLocalRefreshProvider.UnregisterFunc();
+        this.localRefreshStatusProvider.UnregisterFunc();
+        this.cancelLocalRefreshProvider.UnregisterFunc();
+        this.inventoryRevisionProvider.UnregisterFunc();
     }
 
     private static int GetApiVersion() => StockMateIpcJson.CurrentApiVersion;
 
     private bool HandleIsReady() => this.RunSafe(
-        () => this.plugin.Inventory.IsLoggedIn && this.plugin.Inventory.CurrentSnapshot is not null,
+        () => this.plugin.Inventory.IsCurrentCharacterReady,
         fallback: false);
+
+    private long HandleInventoryRevision() => this.RunSafe(
+        () => this.plugin.Inventory.IsCurrentCharacterReady ? this.plugin.Inventory.SnapshotRevision : 0L,
+        fallback: 0L);
 
     private bool HandleIsBusy() => this.RunSafe(
         () => this.plugin.IsAnyAutomationRunning,
@@ -233,6 +266,29 @@ public sealed class StockMateIpcProvider : IDisposable
         () => StockMateIpcJson.Serialize(this.coordinator.GetStatus()),
         () => StockMateIpcJson.Serialize(new IpcWithdrawStatusResponse("Idle", false, 0, 0, "空闲", "状态读取失败。", [])));
 
+    private string HandleEnsureLocalInventory() =>
+        this.RunOnMainThreadSafe(this.plugin.LocalInventory.Ensure, () => "Failed");
+
+    private string HandleStartLocalRefresh() => this.RunOnMainThreadSafe(
+        () => StockMateIpcJson.Serialize(this.plugin.LocalInventory.StartRefresh()),
+        () => StockMateIpcJson.Serialize(new IpcLocalInventoryStart(false, "", "Failed", "启动库存刷新失败。")));
+
+    private string HandleLocalRefreshStatus(string? id) => this.RunOnMainThreadSafe(
+        () => StockMateIpcJson.Serialize(this.plugin.LocalInventory.GetRefreshStatus(id)),
+        () => StockMateIpcJson.Serialize(IpcLocalInventoryStatus.Empty(id ?? "", "Failed", "读取刷新状态失败。")));
+
+    private bool HandleCancelLocalRefresh(string? id) => this.RunOnMainThreadSafe(
+        () => this.plugin.LocalInventory.CancelRefresh(id), () => false);
+
+    private void HandleCancelLocalInventory()
+    {
+        this.RunOnMainThreadSafe(() =>
+        {
+            this.plugin.LocalInventory.Cancel();
+            return true;
+        }, () => false);
+    }
+
     private void HandleStopWithdraw()
     {
         this.RunOnMainThreadSafe(() =>
@@ -242,20 +298,20 @@ public sealed class StockMateIpcProvider : IDisposable
         }, () => false);
     }
 
-    private unsafe string QueryItemsCore(uint[] requestedIds)
+    private string QueryItemsCore(uint[] requestedIds)
     {
         var inventory = this.plugin.Inventory;
         var snapshot = inventory.CurrentSnapshot;
-        var ready = inventory.IsLoggedIn && snapshot is not null;
-        if (!ready)
+        if (!inventory.IsCurrentCharacterReady)
         {
             return StockMateIpcJson.Serialize(new IpcQueryItemsResponse(false, false, []));
         }
 
         var wantedSet = new HashSet<uint>(requestedIds.Where(static id => id != 0));
+        var liveContext = inventory.GetLiveContext();
         var liveRetainers = inventory.GetRetainers();
         var hasFreshRetainerScan = StockMateIpcPlanner.ComputeHasFreshRetainerScan(
-            snapshot, liveRetainers, inventory.SessionStartedAtUtc);
+            snapshot, liveRetainers, inventory.SessionStartedAtUtc, liveContext.RetainerListReady);
 
         if (wantedSet.Count == 0)
         {
@@ -263,43 +319,50 @@ public sealed class StockMateIpcProvider : IDisposable
         }
 
         var liveBag = new Dictionary<uint, (int Nq, int Hq)>();
-        var hasLiveBag = this.TryReadLiveScopedCounts(InventoryScope.PlayerBag, BagTypes, wantedSet, liveBag);
+        var hasLiveBag = this.TryReadLiveScopedCounts(BagTypes, wantedSet, liveBag);
 
         var liveArmory = new Dictionary<uint, int>();
-        foreach (var type in ArmoryTypes)
+        var hasLiveArmory = InventoryScanService.AreAllArmoryAndEquippedLoaded();
+        if (hasLiveArmory)
         {
-            foreach (var item in this.gameInventory.GetInventoryItems(type))
+            foreach (var type in ArmoryTypes)
             {
-                if (item.IsEmpty || item.Quantity <= 0 || !wantedSet.Contains(item.BaseItemId))
+                foreach (var item in this.gameInventory.GetInventoryItems(type))
                 {
-                    continue;
-                }
+                    if (item.IsEmpty || item.Quantity <= 0 || !wantedSet.Contains(item.BaseItemId))
+                    {
+                        continue;
+                    }
 
-                liveArmory[item.BaseItemId] = liveArmory.GetValueOrDefault(item.BaseItemId) + item.Quantity;
+                    liveArmory[item.BaseItemId] = liveArmory.GetValueOrDefault(item.BaseItemId) + item.Quantity;
+                }
             }
         }
 
         var liveSaddle = new Dictionary<uint, (int Nq, int Hq)>();
-        var hasLiveSaddle = this.TryReadLiveScopedCounts(InventoryScope.SaddleBag, SaddleTypes, wantedSet, liveSaddle);
-        var hasLivePremiumSaddle = this.TryReadLiveScopedCounts(InventoryScope.PremiumSaddleBag, PremiumSaddleTypes, wantedSet, liveSaddle);
+        var unlocked = this.plugin.LocalInventory.SaddleBagUnlocked != false;
+        var hasLiveSaddle = unlocked && this.TryReadLiveScopedCounts(SaddleTypes, wantedSet, liveSaddle);
+        var hasLivePremiumSaddle = unlocked && liveContext.PremiumSaddleBagAvailable != false
+            && this.TryReadLiveScopedCounts(PremiumSaddleTypes, wantedSet, liveSaddle);
 
         var liveRetainerEquipped = new HashSet<uint>();
+        var hasLiveRetainerEquipped = false;
+        string? liveRetainerEquippedKey = null;
         IpcLiveRetainerOverride? liveActiveRetainer = null;
-        if (inventory.ActiveRetainerId != 0 && !string.IsNullOrEmpty(inventory.ActiveRetainerKey))
+        if (inventory.ActiveRetainerKey is { } activeKey)
         {
-            var invManager = InventoryManager.Instance();
-            var retEq = invManager != null
-                ? invManager->GetInventoryContainer((InventoryType)GameInventoryType.RetainerEquippedItems)
-                : null;
-            if (retEq != null && (retEq->IsLoaded || (retEq->Items != null && retEq->Size > 0)))
+            if (inventory.ReadConfirmedRetainerEquipment(activeKey) is { } equipped)
             {
-                foreach (var item in this.gameInventory.GetInventoryItems(GameInventoryType.RetainerEquippedItems))
+                foreach (var item in equipped)
                 {
                     if (!item.IsEmpty && item.Quantity > 0 && wantedSet.Contains(item.BaseItemId))
                     {
                         liveRetainerEquipped.Add(item.BaseItemId);
                     }
                 }
+
+                hasLiveRetainerEquipped = true;
+                liveRetainerEquippedKey = activeKey;
             }
 
             RetainerAddonHelper.CountEmptySlotsInScope(InventoryScope.Retainer, out var retainerReady);
@@ -308,7 +371,14 @@ public sealed class StockMateIpcProvider : IDisposable
                 var activeCounts = new Dictionary<uint, (int Nq, int Hq)>();
                 foreach (var type in RetainerPageTypes)
                 {
-                    foreach (var item in this.gameInventory.GetInventoryItems(type))
+                    var page = this.gameInventory.GetInventoryItems(type);
+                    if (page.IsEmpty)
+                    {
+                        retainerReady = false;
+                        break;
+                    }
+
+                    foreach (var item in page)
                     {
                         if (item.IsEmpty || item.Quantity <= 0 || !wantedSet.Contains(item.BaseItemId))
                         {
@@ -322,15 +392,17 @@ public sealed class StockMateIpcProvider : IDisposable
                     }
                 }
 
-                var activeInfo = liveRetainers.FirstOrDefault(
-                    r => string.Equals(r.RetainerKey, inventory.ActiveRetainerKey, StringComparison.Ordinal));
-                liveActiveRetainer = new IpcLiveRetainerOverride(
-                    inventory.ActiveRetainerKey,
-                    !string.IsNullOrWhiteSpace(activeInfo?.Name)
-                        ? activeInfo.Name
-                        : inventory.ActiveRetainerName ?? inventory.ActiveRetainerKey,
-                    activeInfo?.SortOrder ?? 0,
-                    activeCounts);
+                if (retainerReady && inventory.ActiveRetainerKey == activeKey)
+                {
+                    var activeInfo = liveRetainers.FirstOrDefault(r => r.RetainerKey == activeKey);
+                    liveActiveRetainer = new IpcLiveRetainerOverride(
+                        activeKey,
+                        !string.IsNullOrWhiteSpace(activeInfo?.Name)
+                            ? activeInfo.Name
+                            : inventory.ActiveRetainerName ?? activeKey,
+                        activeInfo?.SortOrder ?? 0,
+                        activeCounts);
+                }
             }
         }
 
@@ -364,40 +436,52 @@ public sealed class StockMateIpcProvider : IDisposable
                     hasLiveSaddle,
                     hasLivePremiumSaddle,
                     liveRetainerEquipped.Contains(id),
-                    ownership.IsInArmoire(id) || ownership.IsInGlamourDresser(id));
+                    ownership.IsInArmoire(id) || ownership.IsInGlamourDresser(id),
+                    hasLiveArmory,
+                    hasLiveRetainerEquipped,
+                    liveRetainerEquippedKey);
             },
             liveRetainerMap,
-            liveActiveRetainer);
+            liveActiveRetainer,
+            liveContext,
+            unlocked);
 
         return StockMateIpcJson.Serialize(response);
     }
 
     private bool TryReadLiveScopedCounts(
-        InventoryScope scope,
         GameInventoryType[] types,
         HashSet<uint> wantedSet,
         Dictionary<uint, (int Nq, int Hq)> accumulator)
     {
-        RetainerAddonHelper.CountEmptySlotsInScope(scope, out var ready);
-        if (!ready)
-        {
-            return false;
-        }
-
+        // 普通和高级鞍囊共用合计结果，任一类别读取失败时只回退该类别的完整快照。
+        var counts = new Dictionary<uint, (int Nq, int Hq)>();
         foreach (var type in types)
         {
-            foreach (var item in this.gameInventory.GetInventoryItems(type))
+            var page = this.plugin.Inventory.ReadLocalPage(type);
+            if (page.IsEmpty)
             {
-                if (item.IsEmpty || item.Quantity <= 0 || !wantedSet.Contains(item.BaseItemId))
+                return false;
+            }
+
+            foreach (var item in page)
+            {
+                if (item.IsEmpty || !wantedSet.Contains(item.BaseItemId))
                 {
                     continue;
                 }
 
-                accumulator.TryGetValue(item.BaseItemId, out var cur);
-                accumulator[item.BaseItemId] = item.IsHq
+                counts.TryGetValue(item.BaseItemId, out var cur);
+                counts[item.BaseItemId] = item.IsHq
                     ? (cur.Nq, cur.Hq + item.Quantity)
                     : (cur.Nq + item.Quantity, cur.Hq);
             }
+        }
+
+        foreach (var (id, count) in counts)
+        {
+            var previous = accumulator.GetValueOrDefault(id);
+            accumulator[id] = (previous.Nq + count.Nq, previous.Hq + count.Hq);
         }
 
         return true;

@@ -151,7 +151,7 @@ public sealed partial class RetainerSwapService : IDisposable
         }
         else if (a?.LastScannedAtUtc is null || b?.LastScannedAtUtc is null || snapshot is null)
         {
-            blocked = "请在【功能 → 雇员自动扫描】中扫描两名雇员的仓库，再预览对换结果。";
+            blocked = "请在「功能」页点击「一键扫描全部雇员」，再预览对换结果。";
         }
 
         if (blocked.Length > 0)

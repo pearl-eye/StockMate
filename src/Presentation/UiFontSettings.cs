@@ -147,7 +147,7 @@ internal static class UiFontCatalog
             }
         }
 
-        // 先扫系统目录再扫用户目录，优先保留标准安装路径，再补充用户自行安装的字体。
+        // 先扫描系统目录，再扫描用户目录，优先保留标准安装路径，再补充用户自行安装的字体。
         RegisterKnown(systemFontFiles);
         RegisterKnown(userFontFiles);
 

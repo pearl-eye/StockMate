@@ -40,8 +40,7 @@ public sealed record BatchDisposalSlotRequest(
     bool IsIndisposable);
 
 /// <summary>
-/// npc商店售卖（NPC 回收价）与四类容器批量丢弃执行器。
-/// 雇员库存采用方案 B（跨雇员全自动按顺序切换执行），并严格落实四重防误操作保护。
+/// 雇员库存 npc商店售卖与四类容器批量丢弃执行器，雇员库存按顺序自动切换各雇员执行。
 /// </summary>
 public sealed partial class BatchDisposalService : IDisposable
 {
@@ -486,7 +485,7 @@ public sealed partial class BatchDisposalService : IDisposable
             return true;
         }
 
-        // 硬性市场板保护：卖店模式下任何时刻若意外弹出了市场上架窗口（RetainerSell），立即关闭并中止！
+        // npc商店售卖模式下若弹出市场上架窗口（RetainerSell），立即关闭并中止任务。
         if (this.activeAction == BatchDisposalAction.SellToNpcForGil
             && RetainerAddonHelper.IsAddonVisible(this.gameGui, RetainerAddonHelper.RetainerSellAddon))
         {
@@ -537,6 +536,7 @@ public sealed partial class BatchDisposalService : IDisposable
 
     private void CompleteRetainerTask()
     {
+        this.inventory.RequestImmediateRefresh();
         this.inventory.FlushSaveNow();
         var gilPart = this.activeAction == BatchDisposalAction.SellToNpcForGil
             ? $"，预计获得 {this.EstimatedGilGained.ToString("N0", CultureInfo.InvariantCulture)} 金币"
@@ -552,6 +552,10 @@ public sealed partial class BatchDisposalService : IDisposable
         this.Status = status;
         this.state = ExecState.Idle;
         this.inventory.SuspendPassiveRetainerScan = false;
+        if (status != BatchDisposalStatus.Completed && this.CompletedSlots > 0)
+        {
+            this.inventory.RequestImmediateRefresh();
+        }
         this.CurrentStepDescription = status switch
         {
             BatchDisposalStatus.Completed => "已完成",

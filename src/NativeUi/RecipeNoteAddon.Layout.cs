@@ -213,7 +213,7 @@ internal sealed partial class RecipeNoteAddon
 
             this.onlyNeededCheckbox = new CheckboxNode
             {
-                String = "仅看缺少的材料",
+                String = "仅看背包缺的材料",
                 Size = new Vector2(116f, 22f),
                 OnClick = isChecked =>
                 {
@@ -281,7 +281,7 @@ internal sealed partial class RecipeNoteAddon
                 header.AddNode(CreateCellText("材料", ColNameWidth, AlignmentType.Left, UITextRole.Secondary), LayoutItemOptions.FillWidth);
                 header.AddNode(CreateCellText("需求", ColNeedWidth, AlignmentType.Right, UITextRole.Secondary));
                 header.AddNode(CreateCellText("背包", ColBagWidth, AlignmentType.Right, UITextRole.Secondary));
-                header.AddNode(CreateCellText("雇员 / 陆行鸟包", ColOtherWidth, AlignmentType.Right, UITextRole.Secondary));
+                header.AddNode(CreateCellText("雇员 / 鞍囊", ColOtherWidth, AlignmentType.Right, UITextRole.Secondary));
                 header.AddNode(CreateCellText("待提取", ColWithdrawWidth, AlignmentType.Right, UITextRole.Secondary));
                 header.AddNode(CreateCellText("缺少", ColShortageWidth, AlignmentType.Right, UITextRole.Secondary));
             }
@@ -392,7 +392,7 @@ internal sealed partial class RecipeNoteAddon
         {
             row.AddNode(new ButtonNode
             {
-                String = "加入白名单",
+                String = "全部加入白名单",
                 Size = new Vector2(114f, 26f),
                 OnClick = () => this.lifecycle.EnqueueDeferred(() =>
                 {
@@ -463,7 +463,7 @@ internal sealed partial class RecipeNoteAddon
             {
                 Role = UITextRole.Secondary,
                 FontSize = 12,
-                String = "普通品质优先，可能整组取出。背包预留 1 格。",
+                String = "背包请留 1 格。优先取出 NQ，可能整组取出。",
                 Size = new Vector2(PanelContentWidth - 168f, 20f),
             }, LayoutItemOptions.FillWidth);
         }

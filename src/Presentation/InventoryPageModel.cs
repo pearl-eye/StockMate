@@ -34,9 +34,8 @@ internal readonly record struct InventorySelectionSummary(
     int RetainerCount);
 
 /// <summary>
-/// 通用库存页纯 C# Presentation Model（零 ImGui、零 AddonToolkit 依赖）：
-/// 统一承接 4 类容器视图的筛选条件、二级行缓存、勾选集合与选中汇总，
-/// 供 ImGui 视图与 AddonToolkit 原生视图共用同一份状态与版本号。
+/// 通用库存页纯 C# 表现模型（无界面框架依赖）：
+/// 管理 4 类容器视图的筛选条件、二级行缓存、勾选集合与选中汇总。
 /// </summary>
 internal sealed partial class InventoryPageModel
 {
@@ -69,6 +68,7 @@ internal sealed partial class InventoryPageModel
     private long cachedOverrideRev = -1;
     private long cachedKnowledgeRev = -1;
     private bool cachedAutoProtectSpecialWeapons = true;
+    private int cachedLiveContextHash;
     private long allRowsVersion;
     private List<ContainerSnapshot> scopeContainers = [];
     private List<InventoryRowViewModel> allRows = [];
@@ -325,13 +325,15 @@ internal sealed partial class InventoryPageModel
         int policyRev,
         long overrideRev,
         long knowledgeRev,
-        bool autoProtectSpecialWeapons = true)
+        bool autoProtectSpecialWeapons = true,
+        int liveContextHash = 0)
         => string.Equals(this.cachedCharKey, charKey, StringComparison.Ordinal)
             && this.cachedSnapshotRev == snapshotRev
             && this.cachedPolicyRev == policyRev
             && this.cachedOverrideRev == overrideRev
             && this.cachedKnowledgeRev == knowledgeRev
-            && this.cachedAutoProtectSpecialWeapons == autoProtectSpecialWeapons;
+            && this.cachedAutoProtectSpecialWeapons == autoProtectSpecialWeapons
+            && this.cachedLiveContextHash == liveContextHash;
 
     public void ApplyPreparedSnapshot(
         string charKey,
@@ -344,7 +346,8 @@ internal sealed partial class InventoryPageModel
         int totalStacks,
         int totalQuantity,
         int freshContainers,
-        bool autoProtectSpecialWeapons = true)
+        bool autoProtectSpecialWeapons = true,
+        int liveContextHash = 0)
     {
         this.UpdateMarketCounts(rows);
         var matCount = 0;
@@ -391,6 +394,7 @@ internal sealed partial class InventoryPageModel
 
         this.scopeContainers = containers;
         this.allRows = rows;
+        this.RebuildMarketItemIndex(rows);
         this.stats = new InventorySummaryStats(
             containers.Count,
             freshContainers,
@@ -426,6 +430,7 @@ internal sealed partial class InventoryPageModel
         this.cachedOverrideRev = overrideRev;
         this.cachedKnowledgeRev = knowledgeRev;
         this.cachedAutoProtectSpecialWeapons = autoProtectSpecialWeapons;
+        this.cachedLiveContextHash = liveContextHash;
         this.allRowsVersion++;
         this.hasVisibleCache = false;
         this.cachedSummaryRowsVersion = -1;
@@ -442,8 +447,10 @@ internal sealed partial class InventoryPageModel
 
         this.cachedCharKey = null;
         this.cachedSnapshotRev = -1;
+        this.cachedLiveContextHash = 0;
         this.scopeContainers = [];
         this.allRows = [];
+        this.ClearMarketItemIndex();
         this.retainerOptions = [];
         this.stats = default;
         this.UpdateMarketCounts([]);
@@ -553,7 +560,7 @@ internal sealed partial class InventoryPageModel
         var changed = false;
         foreach (var row in rows)
         {
-            if (!row.IsProtected)
+            if (!row.IsProtected && !row.IsUnavailableHistorical)
             {
                 changed |= this.selectedKeys.Add(row.SelectionKey);
             }
@@ -572,7 +579,7 @@ internal sealed partial class InventoryPageModel
         var changed = false;
         foreach (var row in rows)
         {
-            if (!row.IsProtected && row.Verdict.Verdict == RuleVerdict.LowDifficulty)
+            if (!row.IsProtected && !row.IsUnavailableHistorical && row.Verdict.Verdict == RuleVerdict.LowDifficulty)
             {
                 changed |= this.selectedKeys.Add(row.SelectionKey);
             }
@@ -591,7 +598,7 @@ internal sealed partial class InventoryPageModel
         var changed = false;
         foreach (var row in rows)
         {
-            if (row.IsProtected)
+            if (row.IsProtected || row.IsUnavailableHistorical)
             {
                 changed |= this.selectedKeys.Remove(row.SelectionKey);
                 continue;
@@ -741,7 +748,7 @@ internal sealed partial class InventoryPageModel
 
         var before = this.selectedKeys.Count;
         var validKeys = rows
-            .Where(static row => !row.IsProtected)
+            .Where(static row => !row.IsProtected && !row.IsUnavailableHistorical)
             .Select(static row => row.SelectionKey)
             .ToHashSet(StringComparer.Ordinal);
         this.selectedKeys.IntersectWith(validKeys);

@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -16,12 +15,33 @@ public sealed record MarketServiceStatus(
     DateTimeOffset? CircuitResumeUtc, string? LastError, int CachedItemCount,
     DateTimeOffset? RateLimitResumeUtc, int InFlightCount);
 
-public sealed class MarketRequestQueue : IDisposable
+public sealed partial class MarketRequestQueue : IDisposable, IAsyncDisposable
 {
+    private const int MaxBatchSize = 100;
+    private const int FailedCooldownPruneThreshold = 256;
+    private static readonly TimeSpan VisibleDebounce = TimeSpan.FromMilliseconds(350);
+    private static readonly TimeSpan BackgroundDebounce = TimeSpan.FromMilliseconds(150);
+
     private readonly record struct Key(uint? World, uint Item, bool Detail);
-    private sealed record Work(MarketRequestPriority Priority, DateTimeOffset Due, int Attempt = 0,
+
+    private sealed record Work(
+        MarketRequestPriority Priority,
+        DateTimeOffset Due,
+        int Attempt = 0,
+        bool ForceRefresh = false,
+        bool PartOfFullRefresh = false,
         Func<CancellationToken, Task<MarketFetchResult<MarketItemWorldListingSummary>>>? FetchDetail = null,
-        TaskCompletionSource<MarketItemWorldListingSummary?>? Completion = null, CancellationToken Token = default);
+        TaskCompletionSource<MarketItemWorldListingSummary?>? Completion = null);
+
+    private sealed record SelectedBatch(
+        Key LeadKey,
+        Work LeadWork,
+        List<(Key Key, Work Work)> Items,
+        long Epoch,
+        int VisibleGeneration,
+        int BackgroundGeneration,
+        int ClearGeneration,
+        CancellationTokenSource BatchCancellation);
 
     private readonly object gate = new();
     private readonly Dictionary<Key, Work> pending = new();
@@ -32,59 +52,182 @@ public sealed class MarketRequestQueue : IDisposable
     private readonly TimeProvider clock;
     private readonly Task worker;
     private readonly Func<uint?, IReadOnlyList<uint>, CancellationToken, Task<MarketFetchResult<MarketAggregatedResult>>> fetcher;
-    private readonly Action<MarketPriceSnapshot> publish;
+    private readonly Action<IReadOnlyList<MarketPriceSnapshot>, long> publishBatch;
+    private readonly Func<CancellationToken, Task>? waitForReady;
+    private readonly Func<uint, uint?, bool, bool>? shouldFetchItem;
+    private readonly IDisposable? ownedResource;
+
+    private CancellationTokenSource? activeBatchCts;
     private DateTimeOffset? lastRequest;
     private DateTimeOffset? limitedUntil;
     private DateTimeOffset? circuitUntil;
+    private long currentEpoch;
     private int failures;
+    private int visibleGeneration;
     private int backgroundGeneration;
+    private int clearGeneration;
     private string? error;
     private bool disposed;
 
     public MarketRequestQueue(
         Func<uint?, IReadOnlyList<uint>, CancellationToken, Task<MarketFetchResult<MarketAggregatedResult>>> fetcher,
-        Action<MarketPriceSnapshot> publish, TimeProvider? clock = null)
+        Action<MarketPriceSnapshot> publish,
+        TimeProvider? clock = null)
+        : this(
+            fetcher,
+            (snapshots, _) =>
+            {
+                for (var i = 0; i < snapshots.Count; i++)
+                {
+                    publish(snapshots[i]);
+                }
+            },
+            initialEpoch: 1,
+            clock: clock,
+            waitForReady: null,
+            shouldFetchItem: null,
+            ownedResource: null)
+    {
+    }
+
+    internal MarketRequestQueue(
+        Func<uint?, IReadOnlyList<uint>, CancellationToken, Task<MarketFetchResult<MarketAggregatedResult>>> fetcher,
+        Action<IReadOnlyList<MarketPriceSnapshot>, long> publishBatch,
+        long initialEpoch,
+        TimeProvider? clock = null,
+        Func<CancellationToken, Task>? waitForReady = null,
+        Func<uint, uint?, bool, bool>? shouldFetchItem = null,
+        IDisposable? ownedResource = null)
     {
         this.fetcher = fetcher;
-        this.publish = publish;
+        this.publishBatch = publishBatch;
+        this.currentEpoch = initialEpoch;
         this.clock = clock ?? TimeProvider.System;
+        this.waitForReady = waitForReady;
+        this.shouldFetchItem = shouldFetchItem;
+        this.ownedResource = ownedResource;
         this.worker = Task.Run(this.RunAsync);
     }
 
-    public void Enqueue(IEnumerable<uint> itemIds, uint? homeWorldId, MarketRequestPriority priority)
+    internal Task CompletionTask => this.worker;
+
+    public void Enqueue(IEnumerable<uint> itemIds, uint? homeWorldId, MarketRequestPriority priority, bool forceRefresh = false)
     {
         var world = MarketWorldCatalog.Normalize(homeWorldId);
         var now = this.clock.GetUtcNow();
-        foreach (var id in itemIds)
+        var due = GetInitialDue(now, priority);
+        lock (this.gate)
         {
-            var key = new Key(world, id, false);
-            lock (this.gate)
+            if (this.disposed)
             {
-                if (this.disposed || id == 0 || this.inFlight.ContainsKey(key)
-                    || (priority == MarketRequestPriority.Visible && this.failedUntil.GetValueOrDefault(key) > now))
+                return;
+            }
+
+            var woke = false;
+            foreach (var id in itemIds)
+            {
+                if (id == 0)
+                {
+                    continue;
+                }
+
+                var key = new Key(world, id, false);
+                if (this.inFlight.ContainsKey(key)
+                    || (!forceRefresh && priority == MarketRequestPriority.Visible && this.failedUntil.GetValueOrDefault(key) > now))
                 {
                     continue;
                 }
 
                 if (this.pending.TryGetValue(key, out var existing))
                 {
-                    if (priority < existing.Priority)
+                    var nextPriority = priority < existing.Priority ? priority : existing.Priority;
+                    var nextDue = due < existing.Due ? due : existing.Due;
+                    var nextForce = existing.ForceRefresh || forceRefresh;
+                    var fullRefresh = existing.PartOfFullRefresh || priority == MarketRequestPriority.Background;
+                    if (nextPriority != existing.Priority || nextDue != existing.Due || nextForce != existing.ForceRefresh
+                        || fullRefresh != existing.PartOfFullRefresh)
                     {
-                        this.pending[key] = existing with { Priority = priority };
-                        this.Wake();
+                        this.pending[key] = existing with
+                        {
+                            Priority = nextPriority, Due = nextDue, ForceRefresh = nextForce, PartOfFullRefresh = fullRefresh,
+                        };
+                        woke = true;
                     }
 
                     continue;
                 }
 
-                this.pending[key] = new(priority, now.AddMilliseconds(350));
-                this.Wake();
+                this.pending[key] = new(priority, due, ForceRefresh: forceRefresh,
+                    PartOfFullRefresh: priority == MarketRequestPriority.Background);
+                woke = true;
+            }
+
+            if (woke)
+            {
+                this.WakeLocked();
             }
         }
     }
 
-    internal Task<MarketItemWorldListingSummary?> RequestOffersAsync(uint itemId,
-        Func<CancellationToken, Task<MarketFetchResult<MarketItemWorldListingSummary>>> fetch, CancellationToken ct)
+    internal void ReplaceVisible(IEnumerable<uint> itemIds, uint? homeWorldId)
+    {
+        var world = MarketWorldCatalog.Normalize(homeWorldId);
+        var wanted = new HashSet<uint>();
+        foreach (var id in itemIds)
+        {
+            if (id != 0)
+            {
+                wanted.Add(id);
+            }
+        }
+
+        var now = this.clock.GetUtcNow();
+        var due = now + VisibleDebounce;
+        lock (this.gate)
+        {
+            if (this.disposed)
+            {
+                return;
+            }
+
+            this.RemovePendingLocked((key, work) => work.Priority == MarketRequestPriority.Visible
+                && (key.World != world || !wanted.Contains(key.Item)), preserveFullRefresh: true);
+
+            var added = false;
+            foreach (var id in wanted)
+            {
+                var key = new Key(world, id, false);
+                if (this.inFlight.ContainsKey(key) || this.failedUntil.GetValueOrDefault(key) > now)
+                {
+                    continue;
+                }
+
+                if (this.pending.TryGetValue(key, out var existing))
+                {
+                    if (MarketRequestPriority.Visible < existing.Priority)
+                    {
+                        this.pending[key] = existing with { Priority = MarketRequestPriority.Visible };
+                        added = true;
+                    }
+
+                    continue;
+                }
+
+                this.pending[key] = new(MarketRequestPriority.Visible, due);
+                added = true;
+            }
+
+            if (added)
+            {
+                this.WakeLocked();
+            }
+        }
+    }
+
+    internal Task<MarketItemWorldListingSummary?> RequestOffersAsync(
+        uint itemId,
+        Func<CancellationToken, Task<MarketFetchResult<MarketItemWorldListingSummary>>> fetch,
+        CancellationToken ct)
     {
         lock (this.gate)
         {
@@ -98,10 +241,13 @@ public sealed class MarketRequestQueue : IDisposable
                 || work.Completion is null
                 || work.Completion.Task.IsCompleted)
             {
-                work = new(MarketRequestPriority.Immediate, this.clock.GetUtcNow(), FetchDetail: fetch,
-                    Completion: new(TaskCreationOptions.RunContinuationsAsynchronously), Token: CancellationToken.None);
+                work = new(
+                    MarketRequestPriority.Immediate,
+                    this.clock.GetUtcNow(),
+                    FetchDetail: fetch,
+                    Completion: new(TaskCreationOptions.RunContinuationsAsynchronously));
                 this.pending[key] = work;
-                this.Wake();
+                this.WakeLocked();
             }
 
             return work.Completion!.Task.WaitAsync(ct);
@@ -113,9 +259,25 @@ public sealed class MarketRequestQueue : IDisposable
         lock (this.gate)
         {
             var now = this.clock.GetUtcNow();
-            return new(this.pending.Count, this.lastRequest, this.limitedUntil > now, this.circuitUntil > now,
-                this.circuitUntil > now ? this.circuitUntil : null, this.error, cachedItemCount,
-                this.limitedUntil > now ? this.limitedUntil : null, this.inFlight.Count);
+            return new(
+                this.pending.Count,
+                this.lastRequest,
+                this.limitedUntil > now,
+                this.circuitUntil > now,
+                this.circuitUntil > now ? this.circuitUntil : null,
+                this.error,
+                cachedItemCount,
+                this.limitedUntil > now ? this.limitedUntil : null,
+                this.inFlight.Count);
+        }
+    }
+
+    public void CancelVisibleRequests()
+    {
+        lock (this.gate)
+        {
+            this.visibleGeneration++;
+            this.RemovePendingLocked(static (_, work) => work.Priority == MarketRequestPriority.Visible, preserveFullRefresh: true);
         }
     }
 
@@ -123,17 +285,63 @@ public sealed class MarketRequestQueue : IDisposable
     {
         lock (this.gate)
         {
+            this.visibleGeneration++;
             this.backgroundGeneration++;
-            foreach (var key in this.pending.Where(x => x.Value.Priority != MarketRequestPriority.Immediate)
-                         .Select(x => x.Key).ToArray())
-            {
-                this.pending.Remove(key);
-            }
+            this.RemovePendingLocked(static (_, work) => work.Priority != MarketRequestPriority.Immediate, preserveFullRefresh: false);
         }
     }
 
+    internal void Reset(long nextEpoch)
+    {
+        CancellationTokenSource? toCancel;
+        lock (this.gate)
+        {
+            if (this.disposed)
+            {
+                return;
+            }
+
+            this.currentEpoch = nextEpoch;
+            this.visibleGeneration++;
+            this.backgroundGeneration++;
+            this.clearGeneration++;
+            this.error = null;
+            this.failedUntil.Clear();
+            foreach (var work in this.pending.Values)
+            {
+                work.Completion?.TrySetResult(null);
+            }
+
+            this.pending.Clear();
+            toCancel = this.activeBatchCts;
+        }
+
+        CancelSafe(toCancel);
+    }
+
+    /// <summary>
+    /// 非阻塞停止队列：立即取消等待与在途请求，由后台循环退出时释放底层资源，不阻塞调用线程。
+    /// </summary>
     public void Dispose()
     {
+        this.BeginStop();
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        this.BeginStop();
+        try
+        {
+            await this.worker.ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    private void BeginStop()
+    {
+        CancellationTokenSource? batchToCancel;
         lock (this.gate)
         {
             if (this.disposed)
@@ -142,238 +350,91 @@ public sealed class MarketRequestQueue : IDisposable
             }
 
             this.disposed = true;
+            this.visibleGeneration++;
+            this.backgroundGeneration++;
+            this.clearGeneration++;
             foreach (var work in this.pending.Values)
             {
                 work.Completion?.TrySetResult(null);
             }
 
             this.pending.Clear();
+            batchToCancel = this.activeBatchCts;
         }
 
-        this.stop.Cancel();
-        this.worker.GetAwaiter().GetResult();
-        this.stop.Dispose();
-        this.signal.Dispose();
+        CancelSafe(batchToCancel);
+        CancelSafe(this.stop);
     }
 
-    private void Wake()
+    private static DateTimeOffset GetInitialDue(DateTimeOffset now, MarketRequestPriority priority) => priority switch
     {
-        if (this.signal.CurrentCount == 0)
+        MarketRequestPriority.Immediate => now,
+        MarketRequestPriority.Visible => now + VisibleDebounce,
+        _ => now + BackgroundDebounce,
+    };
+
+    private static void CancelSafe(CancellationTokenSource? cts)
+    {
+        if (cts is null)
         {
-            this.signal.Release();
+            return;
         }
-    }
 
-    private async Task RunAsync()
-    {
-        var token = this.stop.Token;
         try
         {
-            while (!token.IsCancellationRequested)
-            {
-                TimeSpan delay;
-                lock (this.gate)
-                {
-                    delay = this.SelectBatch();
-                }
-
-                if (delay == Timeout.InfiniteTimeSpan)
-                {
-                    await this.signal.WaitAsync(token).ConfigureAwait(false);
-                }
-                else if (delay > TimeSpan.Zero)
-                {
-                    using var wake = CancellationTokenSource.CreateLinkedTokenSource(token);
-                    var timer = Task.Delay(delay, this.clock, wake.Token);
-                    await Task.WhenAny(timer, this.signal.WaitAsync(wake.Token)).ConfigureAwait(false);
-                    wake.Cancel();
-                }
-                else
-                {
-                    await this.ExecuteBatchAsync(token).ConfigureAwait(false);
-                }
-            }
+            cts.Cancel();
         }
-        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        catch (ObjectDisposedException)
         {
         }
     }
 
-    // 只有实际发送请求时才移出等待队列，等待期间允许更高优先级的查询加入。
-    private TimeSpan SelectBatch()
+    private void RemovePendingLocked(Func<Key, Work, bool> predicate, bool preserveFullRefresh)
     {
-        if (this.pending.Count == 0)
-        {
-            return Timeout.InfiniteTimeSpan;
-        }
-
-        var now = this.clock.GetUtcNow();
-        var earliest = this.lastRequest?.AddSeconds(1) ?? now;
-        if (this.limitedUntil > earliest)
-        {
-            earliest = this.limitedUntil.Value;
-        }
-
-        if (this.circuitUntil > earliest)
-        {
-            earliest = this.circuitUntil.Value;
-        }
-
-        if (earliest > now)
-        {
-            return earliest - now > TimeSpan.FromDays(1) ? TimeSpan.FromDays(1) : earliest - now;
-        }
-
-        Key? selected = null;
-        var next = DateTimeOffset.MaxValue;
+        List<Key>? keys = null;
         foreach (var (key, work) in this.pending)
         {
-            if (work.Due > now)
+            if (predicate(key, work))
             {
-                if (work.Due < next)
-                {
-                    next = work.Due;
-                }
-
-                continue;
-            }
-
-            if (selected == null || work.Priority < this.pending[selected.Value].Priority)
-            {
-                selected = key;
-                if (work.Priority == MarketRequestPriority.Immediate)
-                {
-                    break;
-                }
+                (keys ??= []).Add(key);
             }
         }
 
-        if (selected is not { } first)
+        if (keys == null)
         {
-            return next - now;
+            return;
         }
 
-        var batch = this.pending[first];
-        var keys = this.pending.Where(x => x.Key.World == first.World && x.Key.Detail == first.Detail
-                && x.Value.Priority == batch.Priority && x.Value.Attempt == batch.Attempt
-                && (x.Value.Attempt == 0 || x.Value.Due <= now))
-            .Take(first.Detail ? 1 : 100).Select(x => x.Key).ToArray();
-        foreach (var key in keys)
+        for (var i = 0; i < keys.Count; i++)
         {
-            this.pending.Remove(key, out var work);
-            this.inFlight.Add(key, work!);
-        }
-
-        this.lastRequest = now;
-        return TimeSpan.Zero;
-    }
-
-    private async Task ExecuteBatchAsync(CancellationToken token)
-    {
-        var generation = Volatile.Read(ref this.backgroundGeneration);
-        var first = this.inFlight.First();
-        var work = first.Value;
-        var status = MarketFetchStatus.TransientError;
-        string? message = null;
-        TimeSpan? retryAfter = null;
-        MarketItemWorldListingSummary? detail = null;
-        var completed = new HashSet<uint>();
-        try
-        {
-            if (work.FetchDetail != null)
+            var key = keys[i];
+            var work = this.pending[key];
+            if (preserveFullRefresh && work.PartOfFullRefresh)
             {
-                using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, work.Token);
-                linked.Token.ThrowIfCancellationRequested();
-                var result = await work.FetchDetail(linked.Token).ConfigureAwait(false);
-                (status, detail, _, retryAfter, message) = result;
+                this.pending[key] = work with { Priority = MarketRequestPriority.Background };
             }
             else
             {
-                var ids = this.inFlight.Keys.Select(x => x.Item).ToArray();
-                var result = await this.fetcher(first.Key.World, ids, token).ConfigureAwait(false);
-                (status, _, _, retryAfter, message) = result;
-                if (status == MarketFetchStatus.Success && result.Data != null)
-                {
-                    foreach (var snapshot in result.Data.Snapshots)
-                    {
-                        token.ThrowIfCancellationRequested();
-                        this.publish(snapshot);
-                        completed.Add(snapshot.ItemId);
-                    }
-
-                    if (completed.Count < ids.Length)
-                    {
-                        message = "部分物品暂时没有返回价格。";
-                    }
-                }
-            }
-        }
-        catch (OperationCanceledException) when (token.IsCancellationRequested || work.Token.IsCancellationRequested)
-        {
-            status = MarketFetchStatus.Cancelled;
-        }
-        catch (Exception ex)
-        {
-            status = MarketFetchStatus.TransientError;
-            message = ex.Message;
-        }
-        finally
-        {
-            lock (this.gate)
-            {
-                var now = this.clock.GetUtcNow();
-                this.RecordResult(status, message, retryAfter, now);
-                foreach (var (key, request) in this.inFlight)
-                {
-                    this.failedUntil.Remove(key);
-                    if (!this.disposed && !request.Token.IsCancellationRequested && request.Attempt < 2
-                        && (request.Priority == MarketRequestPriority.Immediate || generation == this.backgroundGeneration)
-                        && status is MarketFetchStatus.TransientError or MarketFetchStatus.RateLimited)
-                    {
-                        var seconds = status == MarketFetchStatus.RateLimited ? 0 : request.Attempt == 0 ? 5 : 15;
-                        this.pending[key] = request with { Attempt = request.Attempt + 1, Due = now.AddSeconds(seconds) };
-                    }
-                    else
-                    {
-                        if (!key.Detail && !completed.Contains(key.Item))
-                        {
-                            this.failedUntil[key] = now.AddMinutes(1);
-                        }
-
-                        request.Completion?.TrySetResult(detail);
-                    }
-                }
-
-                this.inFlight.Clear();
+                this.pending.Remove(key);
+                work.Completion?.TrySetResult(null);
             }
         }
     }
 
-    private void RecordResult(MarketFetchStatus status, string? message, TimeSpan? retryAfter, DateTimeOffset now)
+    private void WakeLocked()
     {
-        if (status == MarketFetchStatus.Cancelled)
+        if (!this.disposed && this.signal.CurrentCount == 0)
         {
-            return;
-        }
-
-        this.error = message;
-        if (status == MarketFetchStatus.Success)
-        {
-            this.failures = 0;
-            return;
-        }
-
-        this.error ??= "市场查询失败。";
-        if (status == MarketFetchStatus.RateLimited)
-        {
-            var wait = retryAfter ?? TimeSpan.FromSeconds(60);
-            this.limitedUntil = wait >= DateTimeOffset.MaxValue - now ? DateTimeOffset.MaxValue : now + wait;
-        }
-
-        if (++this.failures >= 5)
-        {
-            this.circuitUntil = now.AddMinutes(10);
-            this.failures = 0;
+            try
+            {
+                this.signal.Release();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+            catch (SemaphoreFullException)
+            {
+            }
         }
     }
 }

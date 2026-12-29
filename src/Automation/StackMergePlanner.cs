@@ -7,7 +7,7 @@ using StockMate.Knowledge;
 namespace StockMate.Automation;
 
 /// <summary>
-/// 允许「降低品质后合并」的老版本材料范围策略。
+/// 允许「降低品质后合并」的版本范围策略。
 /// </summary>
 public enum LowerQualityExpansionScope
 {
@@ -22,17 +22,17 @@ public enum LowerQualityExpansionScope
 }
 
 /// <summary>
-/// 半自动分散堆叠合并模式。
+/// 分散堆叠合并模式。
 /// </summary>
 public enum StackMergeMode
 {
     /// <summary>
-    /// 完整自动合并：原地合并碎格 → 从源雇员取回零散堆叠 → 自动汇入目标雇员（背包满时自动分批中转）。
+    /// 完整自动合并：原地合并碎格，从源容器（雇员或陆行鸟鞍囊）取回零散堆叠并自动汇入目标容器（背包空位不足时分批中转）。
     /// </summary>
     FullConsolidate = 0,
 
     /// <summary>
-    /// 半自动分步：原地合并碎格，并将跨雇员的零散堆叠安全取回合并到玩家背包（可选停留在主存雇员仓库界面由玩家核对）。
+    /// 仅取回至背包：原地合并碎格，并将雇员或陆行鸟鞍囊中的零散堆叠取回合并到玩家背包（可选停留在主存雇员仓库界面供核对）。
     /// </summary>
     RetrieveToBagOnly = 1,
 }
@@ -71,7 +71,7 @@ public sealed record StackMergeItemRequest(
     bool LowerQualityToNq = false);
 
 /// <summary>
-/// 纯数据实时槽位表示，解耦 FFXIVClientStructs 以便纯 C# 单测覆盖。
+/// 纯数据实时槽位表示，脱离 FFXIVClientStructs 以便纯 C# 单元测试覆盖。
 /// </summary>
 public readonly record struct LiveSlotSpec(
     int ContainerKey,
@@ -256,7 +256,7 @@ public static class StackMergePlanner
     {
         if (isProtected)
         {
-            blockedReason = "物品已开启永久保护，无法降低品质。";
+            blockedReason = "物品受保护，无法降低品质。";
             return false;
         }
 
@@ -319,7 +319,7 @@ public static class StackMergePlanner
     };
 
     /// <summary>
-    /// 按给定条目估算本次操作涉及的源雇员与目标雇员集合（去重且保序）。
+    /// 统计给定条目涉及的源雇员集合、目标雇员集合（去重）以及是否涉及陆行鸟鞍囊。
     /// </summary>
     public static (HashSet<string> SourceRetainerKeys, HashSet<string> TargetRetainerKeys, bool HasSaddleBagSlices) AnalyzeInvolvedRetainers(
         IReadOnlyList<StackMergeItemRequest> requests)

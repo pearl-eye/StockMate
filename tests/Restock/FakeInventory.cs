@@ -12,6 +12,7 @@ public sealed class InventoryScanService
     public int Saves { get; private set; }
     public bool CaptureReady { get; set; } = true;
     public void FlushSaveNow() => this.Saves++;
+    public void RequestImmediateRefresh() { }
     internal bool TryCaptureActiveRetainerForAutoScan(ulong id, int expected, bool fallback,
         out int capturedStacks, out bool usedFallback)
     {

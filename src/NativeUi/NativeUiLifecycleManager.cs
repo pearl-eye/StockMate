@@ -13,8 +13,8 @@ using StockMate.Presentation;
 namespace StockMate.NativeUi;
 
 /// <summary>
-/// 统一收口 FFXIVClientStructs.Expansion 签名解析、AddonToolkit 异步启停、
-/// 活跃原生窗体注册表与主线程延迟动作队列（杜绝在节点回调中同步自毁导致游戏崩溃）。
+/// 统一管理 FFXIVClientStructs.Expansion 签名解析、AddonToolkit 异步启停、
+/// 活跃原生窗体注册表与主线程延迟动作队列（避免在节点回调中同步销毁窗体导致游戏崩溃）。
 /// </summary>
 internal sealed class NativeUiLifecycleManager : IAsyncDisposable
 {

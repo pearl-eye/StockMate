@@ -12,7 +12,7 @@ namespace StockMate.Inventory;
 public enum StackAuditIssueKind
 {
     /// <summary>
-    /// 同物品同品质分散在多个雇员或不同容器（如雇员 + 背包/陆行鸟包），合并可省格。
+    /// 同物品同品质分散在多个雇员或不同容器（如雇员 + 背包/陆行鸟鞍囊），合并可省格。
     /// </summary>
     CrossLocationFragmented = 1,
 
@@ -28,7 +28,7 @@ public enum StackAuditIssueKind
 }
 
 /// <summary>
-/// 单个逻辑位置（某个雇员、背包、陆行鸟包或高级陆行鸟包）上的堆叠分布切片。
+/// 单个逻辑位置（某个雇员、背包、陆行鸟鞍囊或高级陆行鸟鞍囊）上的堆叠分布切片。
 /// </summary>
 public sealed record StackLocationSlice(
     InventoryScope Scope,
@@ -218,7 +218,7 @@ public sealed class StackMergeGroup
 }
 
 /// <summary>
-/// 整个角色跨越雇员仓库、玩家背包、陆行鸟包与高级陆行鸟包的分散堆叠体检报告。
+/// 整个角色跨越雇员仓库、玩家背包、陆行鸟鞍囊与高级陆行鸟鞍囊的分散堆叠体检报告。
 /// </summary>
 public sealed class StackFragmentationReport
 {
@@ -281,7 +281,8 @@ public static class StackFragmentationAnalyzer
     public static StackFragmentationReport Analyze(
         CharacterInventorySnapshot? snapshot,
         Func<uint, ItemMetadata> resolveMetadata,
-        IReadOnlyDictionary<string, (int SortOrder, string Name)>? liveRetainerMap = null)
+        IReadOnlyDictionary<string, (int SortOrder, string Name)>? liveRetainerMap = null,
+        InventoryLiveContext? liveContext = null)
     {
         if (snapshot is null || snapshot.Containers.Count == 0)
         {
@@ -293,11 +294,29 @@ public static class StackFragmentationAnalyzer
 
         foreach (var container in snapshot.Containers)
         {
+            if (liveContext is not null)
+            {
+                var availability = InventoryValidityEvaluator.EvaluateAvailability(
+                    container.Scope,
+                    container.RetainerKey,
+                    liveContext);
+                if (!InventoryValidityEvaluator.CanIncludeInActiveStock(availability))
+                {
+                    continue;
+                }
+            }
+
             var (locKey, locName, locOrder) = ResolveLocation(container, liveRetainerMap);
 
             foreach (var stack in container.Items)
             {
-                if (stack.ItemId == 0 || stack.Quantity <= 0)
+                if (stack.ItemId == 0 || stack.Quantity <= 0 || stack.IsCollectable)
+                {
+                    continue;
+                }
+
+                var metaCheck = resolveMetadata(stack.ItemId);
+                if (InventoryValidityEvaluator.IsStackEffectivelyCollectable(stack, metaCheck))
                 {
                     continue;
                 }
@@ -489,8 +508,8 @@ public static class StackFragmentationAnalyzer
 
     private static StackLocationSlice SelectRecommendedTarget(IReadOnlyList<StackLocationSlice> slices)
     {
-        // 优先选择本身已有未满堆叠（可直接无痛叠加、无需新空格）且涉及雇员的位置；
-        // 在同类位置中优先总持仓最多者，减少需要搬运的物品量。
+        // 优先选择雇员仓库，其次优先已有未满堆叠（可直接叠加、无需新空格）的位置；
+        // 同类位置中优先选择物品总数最多的位置，减少需要搬运的数量。
         return slices
             .OrderByDescending(static s => s.Scope == InventoryScope.Retainer)
             .ThenByDescending(static s => s.PartialSlotCount > 0)
@@ -502,7 +521,7 @@ public static class StackFragmentationAnalyzer
 
     private static StackLocationSlice SelectRecommendedMixedTarget(IReadOnlyList<StackLocationSlice> slices)
     {
-        // NQ+HQ 降质合并优先选择已有 NQ 持仓的雇员，避免不必要地搬运 NQ 堆叠。
+        // NQ+HQ 降质合并优先选择雇员仓库，其次优先已有 NQ 物品且数量较多的位置，减少搬运 NQ 堆叠。
         return slices
             .GroupBy(static s => s.BaseLocationKey, StringComparer.Ordinal)
             .Select(static g => new
@@ -560,8 +579,8 @@ public static class StackFragmentationAnalyzer
         return container.Scope switch
         {
             InventoryScope.PlayerBag => ("bag", "背包", 1000),
-            InventoryScope.SaddleBag => ("saddle", "陆行鸟包", 1001),
-            InventoryScope.PremiumSaddleBag => ("psaddle", "高级陆行鸟包", 1002),
+            InventoryScope.SaddleBag => ("saddle", "陆行鸟鞍囊", 1001),
+            InventoryScope.PremiumSaddleBag => ("psaddle", "高级陆行鸟鞍囊", 1002),
             _ => ("other", "其他位置", 1003),
         };
     }

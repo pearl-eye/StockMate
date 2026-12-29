@@ -9,10 +9,10 @@ using StockMate.Presentation;
 namespace StockMate.Ui;
 
 /// <summary>
-/// StockMate UI 总编排器：
-/// - 主窗口始终使用既有 ImGui 风格；
-/// - 传唤铃侧边快捷条与制作笔记附着备料面板优先使用 AddonToolkit 游戏原生 UI；
-/// - 原生后端初始化异常或关键 GUI 签名缺失时自动无痛回退 ImGui。
+/// StockMate 界面宿主调度器：
+/// - 主窗口使用 ImGui 绘制；
+/// - 传唤铃快捷栏与制作笔记备料面板按配置切换 AddonToolkit 原生界面或 ImGui；
+/// - 原生后端初始化异常或关键 GUI 签名缺失时自动回退到 ImGui。
 /// </summary>
 internal sealed class StockMateUiHost : IStockMateUiHost
 {
@@ -167,9 +167,9 @@ internal sealed class StockMateUiHost : IStockMateUiHost
             return;
         }
 
-        // 严格单端互斥：
-        // 1) 配置为原生附着且尚未触发回退时（含启动异步加载/切风格重建期间），绝不闪现 StockMate 的 ImGui 附着栏；
-        // 2) 切回 ImGui 时，若原生窗体仍在关闭过渡帧，持续抑制 ImGui 直到原生窗彻底隐藏，确保绝不同屏出现。
+        // 保持单端显示互斥：
+        // 1) 配置为原生模式且未回退时（含启动异步加载与切换风格重建期间），隐藏 ImGui 传唤铃快捷栏与非自由拖动模式的制作笔记面板；
+        // 2) 切换回 ImGui 时，若原生窗体仍在关闭过渡帧，持续隐藏 ImGui 直到原生窗体完全关闭。
         var nativeDesiredAndHealthy = this.ConfiguredAttachedEngine == UiRenderEngine.NativeAddonToolkit && !this.nativeFallbackActive;
         var suppressImGuiBellBar = nativeDesiredAndHealthy || (this.nativeBackend?.IsBellQuickBarVisible == true);
         var suppressImGuiRecipeNote = (nativeDesiredAndHealthy && this.getRecipeNoteDockMode() != RecipeNoteDockMode.Free)

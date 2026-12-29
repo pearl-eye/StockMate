@@ -187,7 +187,7 @@ internal sealed class RecipeNoteOverlay(
         if (iconHovered || ImGui.IsItemHovered())
             ImGui.SetTooltip($"{data.ResultName}\n左键点击可复制名称");
         ImGui.SameLine();
-        ImGui.TextUnformatted($"可制作：背包 {data.DirectCraftableFromBag} 次 / 全部 {data.TotalCraftableWithAllStock} 次");
+        ImGui.TextUnformatted($"可制作：背包 {data.DirectCraftableFromBag} 次 / 全库存 {data.TotalCraftableWithAllStock} 次");
         if (controller.ExpandedFromSummary)
         {
             ImGui.SameLine();
@@ -213,7 +213,7 @@ internal sealed class RecipeNoteOverlay(
             controller.AdjustCraftCount(10);
         ImGui.SameLine();
         var onlyNeeded = controller.OnlyNeeded;
-        if (ImGui.Checkbox("仅看缺少的材料", ref onlyNeeded))
+        if (ImGui.Checkbox("仅看背包缺的材料", ref onlyNeeded))
             controller.OnlyNeeded = onlyNeeded;
         ImGui.SameLine();
         this.DrawDockSelector();
@@ -227,7 +227,7 @@ internal sealed class RecipeNoteOverlay(
                 return;
         }
         ImGui.SameLine();
-        if (ImGui.Button("加入白名单"))
+        if (ImGui.Button("全部加入白名单"))
             controller.ProtectMaterials(data);
         ImGui.SameLine();
         if (ImGui.Button("打开主窗口"))
@@ -242,7 +242,7 @@ internal sealed class RecipeNoteOverlay(
                 ImGui.TableSetupColumn("材料", ImGuiTableColumnFlags.WidthStretch, 1.2f);
                 ImGui.TableSetupColumn("需求", ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(54));
                 ImGui.TableSetupColumn("背包", ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(54));
-                ImGui.TableSetupColumn("雇员 / 陆行鸟包", ImGuiTableColumnFlags.WidthStretch, 1f);
+                ImGui.TableSetupColumn("雇员 / 鞍囊", ImGuiTableColumnFlags.WidthStretch, 1f);
                 ImGui.TableSetupColumn("待提取", ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(54));
                 ImGui.TableSetupColumn("缺少", ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(54));
                 ImGui.TableSetupScrollFreeze(0, 1);
@@ -344,7 +344,7 @@ internal sealed class RecipeNoteOverlay(
             if (ImGui.Button("停止提取材料"))
                 controller.StopWithdraw();
             ImGui.SameLine();
-            ImGui.ProgressBar(service.Progress, new Vector2(-1, ImGui.GetFrameHeight()), service.IsOpeningBell ? "正在自动打开传唤铃" : service.CurrentStepDescription);
+            ImGui.ProgressBar(service.Progress, new Vector2(-1, ImGui.GetFrameHeight()), service.IsOpeningBell ? "正在使用传唤铃" : service.CurrentStepDescription);
         }
         else
         {
@@ -353,7 +353,7 @@ internal sealed class RecipeNoteOverlay(
                 controller.StartWithdraw(data);
             ImGui.EndDisabled();
             ImGui.SameLine();
-            UiFormat.DrawColoredText(UiFormat.ColorMuted, "普通品质优先，可能整组取出。背包预留 1 格。");
+            UiFormat.DrawColoredText(UiFormat.ColorMuted, "背包请留 1 格。优先取出 NQ，可能整组取出。");
         }
 
         var toast = controller.ActiveToastMessage;

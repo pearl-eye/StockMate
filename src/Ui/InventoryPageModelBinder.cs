@@ -32,70 +32,39 @@ internal static class InventoryPageModelBinder
         var knowledgeRev = plugin.Knowledge.IndexRevision;
         var autoProtectSpecialWeapons = plugin.Configuration.AutoProtectSpecialWeapons;
 
+        var liveContext = inventory.GetLiveContext();
+        var liveContextHash = InventoryScanService.ComputeLiveContextSignature(liveContext);
+
         var config = plugin.Configuration.Market;
         var now = DateTimeOffset.UtcNow;
-        var world = config.Enabled ? inventory.CurrentHomeWorldId : 0;
-        var settings = HashCode.Combine(
-            HashCode.Combine(config.Enabled, config.PrimaryScope, config.CacheTtlHours, config.EmptyListingCacheMinutes),
-            HashCode.Combine(config.EnableHighMarketPromote, config.HighMarketPromoteMinUnitPrice, config.HighMarketPromoteMinTotalValue),
-            HashCode.Combine(config.EnableCheapMarketBadge, config.CheapMarketMaxUnitPrice),
-            HashCode.Combine(config.EnableDisposalHighValueWarning, config.DisposalWarningMinUnitPrice, config.DisposalWarningMinProfitDiff));
-        var signature = (config.Enabled ? plugin.Market.CacheRevision : 0, settings, world);
-        if (model.MarketSignature == signature && now < model.MarketExpiresAt
-            && model.IsSourceCacheFresh(charKey, snapRev, policyRev, overrideRev, knowledgeRev, autoProtectSpecialWeapons))
+        var world = config.Enabled ? inventory.CurrentHomeWorldId : 0u;
+        var signature = InventoryMarketRefresher.BuildSignature(config, plugin.Market.CacheRevision, world);
+        if (model.IsSourceCacheFresh(charKey, snapRev, policyRev, overrideRev, knowledgeRev, autoProtectSpecialWeapons, liveContextHash))
         {
+            if (model.MarketSignature != signature || now >= model.MarketExpiresAt)
+            {
+                InventoryMarketRefresher.RefreshExistingRows(model, plugin.Market, config, world, signature, now);
+            }
+
             return true;
         }
 
         var scopeContainers = snapshot.Containers
-            .Where(container => container.Scope == model.Scope)
+            .Where(container => container.Scope == model.Scope
+                && InventoryValidityEvaluator.CanIncludeInInventoryView(
+                    InventoryValidityEvaluator.EvaluateAvailability(container.Scope, container.RetainerKey, liveContext)))
             .OrderBy(static container => container.RetainerOrder ?? int.MaxValue)
             .ThenBy(static container => container.RetainerName ?? string.Empty, StringComparer.CurrentCulture)
             .ThenBy(static container => container.Page)
             .ToList();
 
-        var allRows = BuildRows(model.Scope, scopeContainers, plugin, out var totalStacks, out var totalQuantity);
-        model.MarketSignature = signature;
-        model.MarketExpiresAt = DateTimeOffset.MaxValue;
-        if (!config.Enabled)
-        {
-            model.MarketFilter = MarketRowFilter.All;
-            if (model.SortField >= InventorySortField.MarketUnitPrice)
-            {
-                model.SelectSortField(InventorySortField.RetainerOrPageOrder);
-            }
-        }
+        var logicalStatuses = InventoryValidityEvaluator.EvaluateAllLogicalContainers(snapshot, liveContext);
+        var allRows = BuildRows(model.Scope, scopeContainers, liveContext, logicalStatuses, plugin, out var totalStacks, out var totalQuantity);
+        InventoryMarketRefresher.ApplyInitialMarket(allRows, model, plugin.Market, config, world, signature, now);
 
-        foreach (var row in allRows)
-        {
-            MarketPriceSnapshot? price = null;
-            if (config.Enabled && row.IsMarketable && plugin.Market.TryGetPrice(row.ItemId, world, out price)
-                && price != null && !price.IsExpired(now, config))
-            {
-                var expiry = price.FetchedAtUtc + (price.HasAnyListing
-                    ? TimeSpan.FromHours(config.CacheTtlHours)
-                    : TimeSpan.FromMinutes(config.EmptyListingCacheMinutes));
-                if (expiry < model.MarketExpiresAt)
-                {
-                    model.MarketExpiresAt = expiry;
-                }
-            }
-
-            row.Market = MarketValueEvaluator.Evaluate(new MarketValueInput(
-                row.Verdict.Verdict, row.Verdict.DifficultyScore, row.IsProtected,
-                row.ManualVerdict != ManualVerdictOverride.None, row.IsSpecialWeapon, row.IsMarketable,
-                row.IsHq, row.TotalQuantity, row.NpcSellPrice, row.NpcBuyUnitPrice, row.NpcBuyHasGate,
-                price, config, now));
-            if (row.IsPromotedByHighMarketPrice)
-            {
-                row.Verdict = row.Verdict with { Verdict = row.Market.EffectiveVerdict };
-                row.CompactVerdictLabel = row.Market.PrimaryMinUnitPrice >= config.HighMarketPromoteMinUnitPrice
-                    ? "建议保留 · 市场高价"
-                    : "建议保留 · 市场总值高";
-            }
-        }
-
-        var freshContainers = scopeContainers.Count(c => c.LastScannedAtUtc >= inventory.SessionStartedAtUtc);
+        var freshContainers = scopeContainers.Count(c =>
+            InventoryValidityEvaluator.IsPageFresh(c, inventory.SessionStartedAtUtc)
+            && InventoryValidityEvaluator.EvaluateAvailability(c.Scope, c.RetainerKey, liveContext) == InventoryContainerAvailability.Available);
 
         model.ApplyPreparedSnapshot(
             charKey,
@@ -108,8 +77,34 @@ internal static class InventoryPageModelBinder
             totalStacks,
             totalQuantity,
             freshContainers,
-            autoProtectSpecialWeapons);
+            autoProtectSpecialWeapons,
+            liveContextHash);
         return true;
+    }
+
+    // 行随规则、白名单和索引版本一同更新。长说明及特殊武器持有位置只在悬停时读取。
+    public static string GetSourceSummary(InventoryRowViewModel row, Plugin plugin)
+    {
+        if (!row.IsKnowledgeReady)
+        {
+            return row.SourceSummary;
+        }
+
+        // 收藏柜和投影台的位置快照可独立刷新，同一份快照复用原有说明。
+        var locations = row.IsSpecialWeapon ? plugin.SpecialWeapons.GetOwnershipLocations(row.ItemId) : null;
+        if (row.SourceSummary.Length == 0 || !ReferenceEquals(row.SourceSummaryLocations, locations))
+        {
+            row.SourceSummary = ManualOverrideEvaluator.Apply(
+                plugin.Knowledge.EvaluateItem(row.ItemId, plugin.Policy),
+                plugin.Knowledge.GetProfile(row.ItemId),
+                plugin.ManualOverrides.Get(row.ItemId),
+                row.DisplayName,
+                plugin.Configuration.AutoProtectSpecialWeapons,
+                locations).DetailedTooltip;
+            row.SourceSummaryLocations = locations;
+        }
+
+        return row.SourceSummary;
     }
 
     public static string PriceTooltip(InventoryRowViewModel row, Plugin plugin)
@@ -118,15 +113,15 @@ internal static class InventoryPageModelBinder
 
         var text = new StringBuilder();
         text.AppendLine($"持有数量  {row.TotalQuantity:N0} 件（{row.QualityLabel}）");
-        text.AppendLine($"npc商店售卖单价  {(row.CanSellToNpc ? Gil(row.NpcSellPrice) : "无法售卖")}");
+        text.AppendLine($"npc商店售卖单价  {(row.NpcSellPrice > 0 ? Gil(row.NpcSellPrice) : "无法售卖")}");
         if (row.NpcBuyUnitPrice > 0)
         {
-            text.AppendLine($"NPC 购买单价  {Gil(row.NpcBuyUnitPrice)}{(row.NpcBuyHasGate ? "（需要解锁）" : "")}");
+            text.AppendLine($"NPC 商店购买单价  {Gil(row.NpcBuyUnitPrice)}{(row.NpcBuyHasGate ? "（需要解锁）" : "")}");
         }
 
         if (row.EstimatedNpcRebuyTotal.HasValue)
         {
-            text.AppendLine($"NPC 重新购买总成本  {Gil(row.EstimatedNpcRebuyTotal)}");
+            text.AppendLine($"NPC 商店购买总价  {Gil(row.EstimatedNpcRebuyTotal)}");
         }
 
         if (!plugin.Configuration.Market.Enabled || !row.IsMarketable || row.Market is not { } market)
@@ -153,7 +148,7 @@ internal static class InventoryPageModelBinder
 
         text.AppendLine($"近四天成交均价  {market.AverageSalePrice?.ToString("N2") ?? "—"}    日均销量  {market.DailySaleVelocity?.ToString("N2") ?? "—"}");
         text.AppendLine($"按最低价估算总值  {Gil(market.EstimatedMarketTotal)}");
-        text.AppendLine($"重新购买单价  {Gil(market.RebuyUnitPrice)}    总成本  {Gil(market.RebuyTotalCost)}");
+        text.AppendLine($"预计购回单价  {Gil(market.RebuyUnitPrice)}    总成本  {Gil(market.RebuyTotalCost)}");
         text.AppendLine($"上传时间  {UiFormat.FormatRelativeTime(market.UploadedAtUtc)}    查询时间  {UiFormat.FormatRelativeTime(market.FetchedAtUtc)}{(market.IsPriceStale ? "（已过期）" : "")}");
         if (market.IsPromotedByHighMarketPrice)
         {
@@ -165,7 +160,7 @@ internal static class InventoryPageModelBinder
 
         if (market.IsCheapMarketAlternative)
         {
-            text.AppendLine($"市场廉价可直购：单价不超过 {Gil(plugin.Configuration.Market.CheapMarketMaxUnitPrice)}。");
+            text.AppendLine($"市场板可低价购买，单价不超过 {Gil(plugin.Configuration.Market.CheapMarketMaxUnitPrice)}。");
         }
 
         return text.ToString();
@@ -174,6 +169,8 @@ internal static class InventoryPageModelBinder
     private static List<InventoryRowViewModel> BuildRows(
         InventoryScope scope,
         IReadOnlyList<ContainerSnapshot> containers,
+        InventoryLiveContext liveContext,
+        IReadOnlyDictionary<(InventoryScope Scope, string? RetainerKey), LogicalContainerStatus> logicalStatuses,
         Plugin plugin,
         out int totalStacks,
         out int totalQuantity)
@@ -182,28 +179,27 @@ internal static class InventoryPageModelBinder
         totalStacks = 0;
         totalQuantity = 0;
 
-        Dictionary<string, (int SortOrder, string Name)>? liveRetainerMap = null;
-        if (scope == InventoryScope.Retainer)
-        {
-            liveRetainerMap = inventory.GetRetainers()
-                .ToDictionary(
-                    static r => r.RetainerKey,
-                    static r => (r.SortOrder, r.Name),
-                    StringComparer.Ordinal);
-        }
-
         var auditReport = inventory.GetStackFragmentationReport();
+        // 本轮全部行采用同一就绪状态。若构建在遍历中完成，下一帧按索引版本重建。
+        var knowledgeReady = plugin.Knowledge.IsReady;
         var map = new Dictionary<string, InventoryRowViewModel>(StringComparer.Ordinal);
         foreach (var container in containers)
         {
-            var containerFresh = container.LastScannedAtUtc >= inventory.SessionStartedAtUtc;
-            var retainerKey = container.RetainerKey;
+            var retainerKey = container.Scope == InventoryScope.Retainer ? container.RetainerKey : null;
+            var logicalStatus = logicalStatuses.TryGetValue((container.Scope, retainerKey), out var foundStatus)
+                ? foundStatus
+                : InventoryValidityEvaluator.EvaluateLogicalContainerPages(container.Scope, retainerKey, [container], liveContext);
+            var containerFresh = InventoryValidityEvaluator.IsPageFresh(container, inventory.SessionStartedAtUtc)
+                && logicalStatus.Availability == InventoryContainerAvailability.Available;
+            var rowFreshFromLogical = logicalStatus.Freshness == InventoryDataFreshness.Current && containerFresh;
+
             var retainerName = container.RetainerName ?? retainerKey ?? "未知雇员";
             var retainerOrder = container.RetainerOrder ?? int.MaxValue;
 
-            if (liveRetainerMap is not null
+            if (scope == InventoryScope.Retainer
                 && !string.IsNullOrEmpty(retainerKey)
-                && liveRetainerMap.TryGetValue(retainerKey, out var liveInfo))
+                && liveContext.LiveRetainers is not null
+                && liveContext.LiveRetainers.TryGetValue(retainerKey, out var liveInfo))
             {
                 retainerOrder = liveInfo.SortOrder;
                 if (!string.IsNullOrWhiteSpace(liveInfo.Name))
@@ -222,24 +218,19 @@ internal static class InventoryPageModelBinder
                 totalStacks++;
                 totalQuantity += stack.Quantity;
 
+                var meta = inventory.GetItemMetadata(stack.ItemId);
+                var unconfirmedCollectable = InventoryValidityEvaluator.IsCollectableUncertain(container, stack, meta);
                 var key = InventoryRowViewModel.BuildSelectionKey(scope, retainerKey, stack.ItemId, stack.IsHq);
                 if (!map.TryGetValue(key, out var row))
                 {
-                    var meta = inventory.GetItemMetadata(stack.ItemId);
                     var displayName = InventoryKeys.ResolveItemDisplayName(stack.ItemId, meta.Name, stack.ItemName);
                     var profile = plugin.Knowledge.GetProfile(stack.ItemId);
-                    var evaluation = plugin.Knowledge.EvaluateItem(stack.ItemId, plugin.Policy);
+                    var evaluation = knowledgeReady ? plugin.Knowledge.EvaluateItem(stack.ItemId, plugin.Policy) : null;
                     var manualEntry = plugin.ManualOverrides.Get(stack.ItemId);
-                    var specialLocations = profile.IsSpecialWeapon
-                        ? plugin.SpecialWeapons.GetOwnershipLocations(stack.ItemId)
-                        : null;
-                    var applied = ManualOverrideEvaluator.Apply(
-                        evaluation,
-                        profile,
-                        manualEntry,
-                        displayName,
-                        plugin.Configuration.AutoProtectSpecialWeapons,
-                        specialLocations);
+                    var autoProtect = plugin.Configuration.AutoProtectSpecialWeapons;
+                    var applied = evaluation is null
+                        ? ManualOverrideEvaluator.PendingReview(manualEntry, autoProtect && profile.IsSpecialWeapon)
+                        : ManualOverrideEvaluator.Apply(evaluation, profile, manualEntry, displayName, autoProtect, includeTooltip: false);
 
                     row = new InventoryRowViewModel
                     {
@@ -249,6 +240,7 @@ internal static class InventoryPageModelBinder
                         RetainerName = retainerName,
                         RetainerOrder = retainerOrder,
                         ItemId = stack.ItemId,
+                        IsKnowledgeReady = knowledgeReady,
                         ItemName = displayName,
                         IconId = meta.IconId,
                         IsHq = stack.IsHq,
@@ -258,7 +250,10 @@ internal static class InventoryPageModelBinder
                         NpcSellPrice = meta.NpcSellPrice,
                         IsIndisposable = meta.IsIndisposable,
                         LastScannedAtUtc = container.LastScannedAtUtc,
-                        IsFreshThisSession = containerFresh,
+                        IsFreshThisSession = rowFreshFromLogical,
+                        Freshness = logicalStatus.Freshness,
+                        Availability = logicalStatus.Availability,
+                        HasUnconfirmedCollectable = unconfirmedCollectable,
                         IsMaterialInScope = profile.IsMaterialInScope,
                         IsCraftable = profile.IsCraftable,
                         IsUnobtainable = profile.IsUnobtainable,
@@ -268,14 +263,15 @@ internal static class InventoryPageModelBinder
                         IsProtected = applied.IsProtected,
                         ManualVerdict = applied.ManualVerdict,
                         ManualNote = applied.ManualNote,
-                        ResolvedViaSubRecipe = evaluation.ResolvedViaSubRecipe,
+                        ResolvedViaSubRecipe = evaluation?.ResolvedViaSubRecipe == true,
                         ExclusionReason = profile.ExclusionReason,
                         Evidences = profile.Evidences,
+                        BaseVerdict = applied.EffectiveVerdict,
+                        BaseCompactVerdictLabel = applied.CompactVerdictLabel,
                         Verdict = applied.EffectiveVerdict,
                         CompactVerdictLabel = applied.CompactVerdictLabel,
                         SourceSummary = applied.DetailedTooltip,
                         Usage = profile.Usage,
-                        UsageTooltip = profile.Usage.FormatUsageTooltip(),
                         MergeGroup = auditReport.FindMergeGroup(stack.ItemId, stack.IsHq),
                         MixedQualityGroup = auditReport.FindMixedQualityGroup(stack.ItemId),
                     };
@@ -289,7 +285,14 @@ internal static class InventoryPageModelBinder
                     row.LastScannedAtUtc = container.LastScannedAtUtc;
                 }
 
-                row.IsFreshThisSession |= containerFresh;
+                // 跨页聚合须所有相关页面及所属逻辑容器全部在本次会话确认后才标记为最新，禁止部分页面刷新把历史数量标为最新。
+                row.IsFreshThisSession &= rowFreshFromLogical;
+                if (!row.IsFreshThisSession && row.Freshness == InventoryDataFreshness.Current)
+                {
+                    row.Freshness = InventoryDataFreshness.Partial;
+                }
+
+                row.HasUnconfirmedCollectable |= unconfirmedCollectable;
                 row.QuantityByPage.TryGetValue(container.Page, out var existingPageQty);
                 row.QuantityByPage[container.Page] = existingPageQty + stack.Quantity;
                 row.Slots.Add(new InventorySlotRef(

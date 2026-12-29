@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.Linq;
 
 namespace StockMate.Knowledge;
@@ -49,7 +48,10 @@ public sealed record CatalogItemEntry(
     bool IsCrystal,
     bool IsCombatBurstTincture,
     bool IsCrafterGathererDraught,
-    CraftedGearRole GearRole);
+    CraftedGearRole GearRole)
+{
+    public bool IsAlwaysCollectable { get; init; }
+}
 
 /// <summary>
 /// 预设包含的单件目标成品（例如某件版本绿装或某瓶爆发药）。
@@ -109,20 +111,18 @@ public sealed class ExpandedRecipeMaterial
 
     public required IReadOnlyList<string> SampleTargetNames { get; init; }
 
-    public string FormatRoleBadge()
+    private string? roleBadge;
+    private string? targetCount;
+
+    public string FormatTargetCount() => this.targetCount ??= $"{this.UsedByTargetCount} 件";
+
+    public string FormatRoleBadge() => this.roleBadge ??= (this.IsDirectIngredient, this.IsIntermediateCraftable) switch
     {
-        if (this.IsDirectIngredient && this.IsIntermediateCraftable)
-        {
-            return "成品所需半成品";
-        }
-
-        if (this.IsDirectIngredient)
-        {
-            return "成品所需原料";
-        }
-
-        return this.IsIntermediateCraftable ? $"半成品（第 {this.MinDepth} 层配方）" : $"基础原料（第 {this.MinDepth} 层配方）";
-    }
+        (true, true) => "成品所需半成品",
+        (true, false) => "成品所需原料",
+        (false, true) => $"半成品（第 {this.MinDepth} 层配方）",
+        _ => $"基础原料（第 {this.MinDepth} 层配方）",
+    };
 }
 
 /// <summary>
@@ -143,7 +143,11 @@ public static class WhitelistPresetCatalogBuilder
         }
 
         var craftableGear = catalog
-            .Where(static i => i.IsGear && i.IsCraftable && i.ItemLevel >= 50u && i.GearRole != CraftedGearRole.None)
+            .Where(static item => item.IsGear && item.IsCraftable && item.ItemLevel >= 50u && item.GearRole != CraftedGearRole.None)
+            .ToList();
+        var medicines = catalog
+            .Where(static item => item.IsCraftable && item.ItemLevel >= 100u
+                && (item.IsCombatBurstTincture || item.IsCrafterGathererDraught))
             .ToList();
 
         var maxCapLevel = DetermineCurrentExpansionCapLevel(craftableGear);
@@ -154,7 +158,7 @@ public static class WhitelistPresetCatalogBuilder
             BuildCurrentExpansionGearPresets(craftableGear, maxCapLevel, presets);
         }
 
-        BuildBurstTincturePresets(catalog, maxCapLevel, presets);
+        BuildBurstTincturePresets(medicines, maxCapLevel, presets);
 
         if (maxCapLevel > 50)
         {
@@ -174,15 +178,13 @@ public static class WhitelistPresetCatalogBuilder
 
     private static int DetermineCurrentExpansionCapLevel(IReadOnlyList<CatalogItemEntry> craftableGear)
     {
-        var capCandidates = craftableGear
+        return craftableGear
             .Where(static i => i.EquipLevel >= 50 && i.EquipLevel % 10 == 0 && i.Rarity is 1 or 2)
             .GroupBy(static i => (int)i.EquipLevel)
             .Where(static g => g.Count() >= 15)
             .Select(static g => g.Key)
-            .OrderByDescending(static lv => lv)
-            .ToList();
-
-        return capCandidates.Count > 0 ? capCandidates[0] : 0;
+            .DefaultIfEmpty()
+            .Max();
     }
 
     private static void BuildCurrentExpansionGearPresets(
@@ -262,12 +264,12 @@ public static class WhitelistPresetCatalogBuilder
     }
 
     private static void BuildBurstTincturePresets(
-        IReadOnlyList<CatalogItemEntry> catalog,
+        IReadOnlyList<CatalogItemEntry> medicines,
         int maxCapLevel,
         List<WhitelistPresetDefinition> output)
     {
-        var tinctures = catalog
-            .Where(static i => i.IsCombatBurstTincture && i.IsCraftable && i.ItemLevel >= 100u)
+        var tinctures = medicines
+            .Where(static i => i.IsCombatBurstTincture)
             .GroupBy(static i => i.ItemLevel)
             .Where(static g => g.Count() >= MinBurstTinctureTierCount)
             .OrderByDescending(static g => g.Key)
@@ -275,16 +277,16 @@ public static class WhitelistPresetCatalogBuilder
 
         if (tinctures.Count > 0)
         {
-            // 当前版本最新 4 档爆发药全部展示（例如 4级/3级/2级/1级宝药），
-            // 再补充上一大版本最高爆发药（如 8级幻药）供绝本/旧高难玩家选用。
+            // 展示最新爆发药系列的全部档位（至少前 4 档），
+            // 并补充最多 2 个旧系列各自的最高档爆发药，供绝境战与旧版本高难度副本选用。
             var selectedTiers = new List<IGrouping<uint, CatalogItemEntry>>();
-            var topSeriesSuffix = ExtractTinctureFamilySuffix(tinctures[0].Select(static i => i.Name).ToList());
+            var topSeriesSuffix = ExtractTinctureFamilySuffix(tinctures[0].First().Name);
             var addedLegacyFamilies = new HashSet<string>(StringComparer.Ordinal);
 
             for (var idx = 0; idx < tinctures.Count; idx++)
             {
                 var group = tinctures[idx];
-                var suffix = ExtractTinctureFamilySuffix(group.Select(static i => i.Name).ToList());
+                var suffix = ExtractTinctureFamilySuffix(group.First().Name);
                 if (string.Equals(suffix, topSeriesSuffix, StringComparison.Ordinal) || idx < 4)
                 {
                     selectedTiers.Add(group);
@@ -324,8 +326,8 @@ public static class WhitelistPresetCatalogBuilder
         }
 
         // 附加最新一档生产/采集药茶（15 分钟类，例如魔匠药水/巧匠药茶）
-        var topDraughtTier = catalog
-            .Where(static i => i.IsCrafterGathererDraught && i.IsCraftable && i.ItemLevel >= 100u)
+        var topDraughtTier = medicines
+            .Where(static i => i.IsCrafterGathererDraught)
             .GroupBy(static i => i.ItemLevel)
             .OrderByDescending(static g => g.Key)
             .FirstOrDefault();
@@ -532,7 +534,7 @@ public static class WhitelistPresetCatalogBuilder
             return string.Empty;
         }
 
-        // 先找出现次数最多的 2 字词根，再尽可能向右延伸（只要覆盖率保持 >= 75%，就能把“宫廷”自动延展到“宫廷爱人”、“雀翎”延展到“雀翎巧匠”）
+        // 先找出现次数最多的 2 字词根，再按候选覆盖率（初筛 >= 40%，延续 >= 65% 或匹配巧匠/大地分支）向右延伸。
         var seed = countsByLength
             .Where(static kv => kv.Key.Length == 2)
             .OrderByDescending(static kv => kv.Value)
@@ -561,13 +563,13 @@ public static class WhitelistPresetCatalogBuilder
                 break;
             }
 
-            // 如果去掉“之”字尾则停止（避免把“宫廷爱人之”当作系列名）
+            // 延伸候选以“之”字结尾时停止，避免将“宫廷爱人之”当作系列名。
             if (next.Key.EndsWith('之'))
             {
                 break;
             }
 
-            // 只有当延伸后的最长候选依然代表主分支（>= 65% 或明显拆分出“雀翎巧匠”/“雀翎大地”等对称双分支）时才继续
+            // 仅当频次最高的下一位候选覆盖率 >= 65%，或匹配“巧匠”“大地”等双分支后缀时继续延伸。
             if (next.Value * 100 >= currentCount * 65
                 || next.Key.EndsWith("巧匠", StringComparison.Ordinal)
                 || next.Key.EndsWith("大地", StringComparison.Ordinal)
@@ -583,7 +585,7 @@ public static class WhitelistPresetCatalogBuilder
             }
         }
 
-        // 防止停在半截“雀翎巧”上：若未能收束到完整词，回退一位
+        // 若初始 2 字词根以“之”字结尾，截去末尾“之”字并重新统计匹配数量。
         if (current.EndsWith('之'))
         {
             current = current[..^1];
@@ -609,18 +611,12 @@ public static class WhitelistPresetCatalogBuilder
             grade = sample[..(gradeIdx + 1)];
         }
 
-        var family = ExtractTinctureFamilySuffix(names);
+        var family = ExtractTinctureFamilySuffix(sample);
         return string.IsNullOrEmpty(grade) ? $"1级{family}" : $"{grade}{family}";
     }
 
-    private static string ExtractTinctureFamilySuffix(IReadOnlyList<string> names)
+    private static string ExtractTinctureFamilySuffix(string sample)
     {
-        if (names.Count == 0)
-        {
-            return "战斗药水";
-        }
-
-        var sample = names[0];
         var zhiIdx = sample.LastIndexOf('之');
         if (zhiIdx >= 0 && zhiIdx + 1 < sample.Length)
         {
@@ -632,8 +628,8 @@ public static class WhitelistPresetCatalogBuilder
 }
 
 /// <summary>
-/// 纯 C# 配方材料递归展开器：给定成品列表（版本装备套、爆发药套或任意单道食物/装备），
-/// 递归收集所有直接原料与子配方中间半成品/底层原料，带环路与深度保护，并自动排除水晶。
+/// 纯 C# 配方材料展开器：给定成品列表（版本装备套、爆发药套或任意单道食物/装备），
+/// 逐层收集所有直接原料与子配方中间半成品/底层原料，带环路与深度保护，并自动排除水晶。
 /// </summary>
 public static class WhitelistPresetExpander
 {
@@ -647,7 +643,10 @@ public static class WhitelistPresetExpander
         bool leafMaterialsOnly = false)
     {
         var accByItem = new Dictionary<uint, MutableMaterialAcc>();
+        var seen = new HashSet<uint>();
+        var pending = new Queue<(IReadOnlyList<CraftingRecipeInfo> Recipes, int Depth)>();
 
+        // 每件成品按层展开，第一次遇到某种材料时即为它的最小深度。共享子配方和环路只需访问一次。
         foreach (var target in targetItems)
         {
             if (target.ItemId == 0)
@@ -655,18 +654,46 @@ public static class WhitelistPresetExpander
                 continue;
             }
 
-            var perTargetVisited = new HashSet<uint> { target.ItemId };
-            var perTargetRecorded = new HashSet<uint>();
-            Traverse(
-                target.ItemId,
-                target.Name,
-                depth: 1,
-                perTargetVisited,
-                perTargetRecorded,
-                accByItem,
-                getRecipes,
-                resolveItemInfo,
-                includeSubRecipeMaterials);
+            seen.Clear();
+            pending.Enqueue((getRecipes(target.ItemId), 1));
+            while (pending.TryDequeue(out var next))
+            {
+                foreach (var recipe in next.Recipes)
+                {
+                    foreach (var ing in recipe.Ingredients)
+                    {
+                        if (ing.ItemId == 0 || ing.Amount <= 0 || !seen.Add(ing.ItemId))
+                        {
+                            continue;
+                        }
+
+                        if (!accByItem.TryGetValue(ing.ItemId, out var acc))
+                        {
+                            var info = resolveItemInfo(ing.ItemId);
+                            if (info.IsCrystal)
+                            {
+                                continue;
+                            }
+
+                            acc = new MutableMaterialAcc(ing.ItemId, info.Name, info.IconId, getRecipes(ing.ItemId));
+                            accByItem.Add(ing.ItemId, acc);
+                        }
+
+                        acc.MinDepth = Math.Min(acc.MinDepth, next.Depth);
+                        acc.UsedByTargetCount++;
+                        if (acc.SampleTargetNames.Count < 4 && !string.IsNullOrWhiteSpace(target.Name))
+                        {
+                            acc.SampleTargetNames.Add(target.Name);
+                        }
+
+                        if (includeSubRecipeMaterials && next.Depth < MaxRecursionDepth
+                            && ing.ItemId != target.ItemId && acc.IsIntermediateCraftable)
+                        {
+                            pending.Enqueue((acc.Recipes, next.Depth + 1));
+                        }
+                    }
+                }
+            }
         }
 
         var list = new List<ExpandedRecipeMaterial>(accByItem.Count);
@@ -682,7 +709,7 @@ public static class WhitelistPresetExpander
                 ItemId = acc.ItemId,
                 DisplayName = string.IsNullOrEmpty(acc.Name) ? $"未知物品（编号 {acc.ItemId}）" : acc.Name,
                 IconId = acc.IconId,
-                IsDirectIngredient = acc.IsDirectIngredient,
+                IsDirectIngredient = acc.MinDepth == 1,
                 IsIntermediateCraftable = acc.IsIntermediateCraftable,
                 MinDepth = acc.MinDepth,
                 UsedByTargetCount = acc.UsedByTargetCount,
@@ -710,117 +737,23 @@ public static class WhitelistPresetExpander
         return list;
     }
 
-    private static void Traverse(
-        uint currentResultId,
-        string rootTargetName,
-        int depth,
-        HashSet<uint> pathVisited,
-        HashSet<uint> targetRecordedMaterials,
-        Dictionary<uint, MutableMaterialAcc> accByItem,
-        Func<uint, IReadOnlyList<CraftingRecipeInfo>> getRecipes,
-        Func<uint, (string Name, uint IconId, bool IsCrystal)> resolveItemInfo,
-        bool includeSubRecipeMaterials)
+    private sealed class MutableMaterialAcc(
+        uint itemId,
+        string name,
+        uint iconId,
+        IReadOnlyList<CraftingRecipeInfo> recipes)
     {
-        if (depth > MaxRecursionDepth)
-        {
-            return;
-        }
+        public uint ItemId { get; } = itemId;
 
-        var recipes = getRecipes(currentResultId);
-        if (recipes.Count == 0)
-        {
-            return;
-        }
+        public string Name { get; } = name;
 
-        foreach (var recipe in recipes)
-        {
-            foreach (var ing in recipe.Ingredients)
-            {
-                if (ing.ItemId == 0 || ing.Amount <= 0)
-                {
-                    continue;
-                }
+        public uint IconId { get; } = iconId;
 
-                var info = resolveItemInfo(ing.ItemId);
-                if (info.IsCrystal)
-                {
-                    continue;
-                }
+        public IReadOnlyList<CraftingRecipeInfo> Recipes { get; } = recipes;
 
-                var subRecipes = getRecipes(ing.ItemId);
-                var isIntermediate = subRecipes.Count > 0;
+        public bool IsIntermediateCraftable => this.Recipes.Count > 0;
 
-                if (!accByItem.TryGetValue(ing.ItemId, out var acc))
-                {
-                    acc = new MutableMaterialAcc(ing.ItemId, info.Name, info.IconId, isIntermediate);
-                    accByItem[ing.ItemId] = acc;
-                }
-
-                if (depth == 1)
-                {
-                    acc.IsDirectIngredient = true;
-                }
-
-                if (depth < acc.MinDepth)
-                {
-                    acc.MinDepth = depth;
-                }
-
-                if (targetRecordedMaterials.Add(ing.ItemId))
-                {
-                    acc.UsedByTargetCount++;
-                    if (acc.SampleTargetNames.Count < 4 && !string.IsNullOrWhiteSpace(rootTargetName))
-                    {
-                        acc.SampleTargetNames.Add(rootTargetName);
-                    }
-                }
-
-                if (includeSubRecipeMaterials && isIntermediate && pathVisited.Add(ing.ItemId))
-                {
-                    try
-                    {
-                        Traverse(
-                            ing.ItemId,
-                            rootTargetName,
-                            depth + 1,
-                            pathVisited,
-                            targetRecordedMaterials,
-                            accByItem,
-                            getRecipes,
-                            resolveItemInfo,
-                            includeSubRecipeMaterials);
-                    }
-                    finally
-                    {
-                        pathVisited.Remove(ing.ItemId);
-                    }
-                }
-            }
-        }
-    }
-
-    private sealed class MutableMaterialAcc
-    {
-        public MutableMaterialAcc(uint itemId, string name, uint iconId, bool isIntermediateCraftable)
-        {
-            this.ItemId = itemId;
-            this.Name = name;
-            this.IconId = iconId;
-            this.IsIntermediateCraftable = isIntermediateCraftable;
-            this.MinDepth = int.MaxValue;
-        }
-
-        public uint ItemId { get; }
-
-        public string Name { get; }
-
-        public uint IconId { get; }
-
-        public bool IsIntermediateCraftable { get; }
-
-        public bool IsDirectIngredient { get; set; }
-
-        public int MinDepth { get; set; }
+        public int MinDepth { get; set; } = int.MaxValue;
 
         public int UsedByTargetCount { get; set; }
 

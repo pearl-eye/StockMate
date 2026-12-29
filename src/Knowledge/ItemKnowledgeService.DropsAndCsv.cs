@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Threading;
 using Lumina.Excel;
 using Lumina.Excel.Sheets;
 using StockMate.Rules;
@@ -12,56 +13,50 @@ namespace StockMate.Knowledge;
 
 public sealed partial class ItemKnowledgeService
 {
-    private void IndexMonsterDrops(Dictionary<uint, RawItemEvidenceCollector> collectors)
+    private void IndexMonsterDrops(Dictionary<uint, RawItemEvidenceCollector> collectors, CancellationToken token)
     {
-        var bnpcSheet = this.dataManager.GetExcelSheet<BNpcName>();
-        var embeddedDrops = LoadMobDropCsvFromEmbeddedResource();
-        this.AttachMobDropEntries(embeddedDrops, bnpcSheet, EvidenceOrigin.DropIndex, collectors);
+        token.ThrowIfCancellationRequested();
+        var bnpcSheet = this.excel.GetSheet<BNpcName>();
+        var embeddedDrops = LoadTwoUintCsvFromEmbeddedResource(EmbeddedMobDropResourceName, token);
+        AttachMobDropEntries(embeddedDrops, bnpcSheet, EvidenceOrigin.DropIndex, collectors, token);
 
         var userOverridePath = Path.Combine(this.configDirectory, "monster-drops.csv");
-        if (File.Exists(userOverridePath))
+        using var stream = KnowledgeCsv.OpenOptionalFile(userOverridePath);
+        if (stream is not null)
         {
-            try
-            {
-                using var stream = File.OpenRead(userOverridePath);
-                var userDrops = ParseMobDropCsv(stream);
-                this.AttachMobDropEntries(userDrops, bnpcSheet, EvidenceOrigin.ImportedPack, collectors);
-            }
-            catch (Exception ex)
-            {
-                this.log.Warning(ex, $"[StockMate] 读取自定义怪物掉落索引失败：{userOverridePath}");
-            }
+            var userDrops = KnowledgeCsv.ReadPairs(stream, token);
+            AttachMobDropEntries(userDrops, bnpcSheet, EvidenceOrigin.ImportedPack, collectors, token);
         }
     }
 
-    private void AttachMobDropEntries(
+    private static void AttachMobDropEntries(
         Dictionary<uint, List<uint>> dropsByItem,
-        ExcelSheet<BNpcName>? bnpcSheet,
+        ExcelSheet<BNpcName> bnpcSheet,
         EvidenceOrigin origin,
-        Dictionary<uint, RawItemEvidenceCollector> collectors)
+        Dictionary<uint, RawItemEvidenceCollector> collectors,
+        CancellationToken token)
     {
         foreach (var (itemId, bnpcIds) in dropsByItem)
         {
+            token.ThrowIfCancellationRequested();
             if (itemId == 0 || itemId > MaxValidGameItemId || bnpcIds.Count == 0)
             {
                 continue;
             }
 
             var mobNames = new List<string>();
-            if (bnpcSheet is not null)
+            foreach (var bnpcId in bnpcIds)
             {
-                foreach (var bnpcId in bnpcIds)
+                token.ThrowIfCancellationRequested();
+                if (!bnpcSheet.TryGetRow(bnpcId, out var bnpc))
                 {
-                    if (!bnpcSheet.TryGetRow(bnpcId, out var bnpc))
-                    {
-                        continue;
-                    }
+                    continue;
+                }
 
-                    var name = bnpc.Singular.ToString().Trim();
-                    if (name.Length > 0 && !mobNames.Contains(name, StringComparer.Ordinal))
-                    {
-                        mobNames.Add(name);
-                    }
+                var name = bnpc.Singular.ToString().Trim();
+                if (name.Length > 0 && !mobNames.Contains(name))
+                {
+                    mobNames.Add(name);
                 }
             }
 
@@ -76,38 +71,37 @@ public sealed partial class ItemKnowledgeService
         }
     }
 
-    private void IndexSubmarineAndAirshipDrops(Dictionary<uint, RawItemEvidenceCollector> collectors)
+    private void IndexSubmarineAndAirshipDrops(Dictionary<uint, RawItemEvidenceCollector> collectors, CancellationToken token)
     {
-        var subSheet = this.dataManager.GetExcelSheet<SubmarineExploration>();
-        var subPairs = LoadTwoUintCsvFromEmbeddedResource(EmbeddedSubmarineResourceName);
+        token.ThrowIfCancellationRequested();
+        var subSheet = this.excel.GetSheet<SubmarineExploration>();
+        var subPairs = LoadTwoUintCsvFromEmbeddedResource(EmbeddedSubmarineResourceName, token);
         foreach (var (itemId, routeIds) in subPairs)
         {
+            token.ThrowIfCancellationRequested();
             if (itemId == 0 || itemId > MaxValidGameItemId || routeIds.Count == 0)
             {
                 continue;
             }
 
             var names = new List<string>();
-            if (subSheet is not null)
+            foreach (var routeId in routeIds)
             {
-                foreach (var routeId in routeIds)
+                if (!subSheet.TryGetRow(routeId, out var row))
                 {
-                    if (!subSheet.TryGetRow(routeId, out var row))
-                    {
-                        continue;
-                    }
+                    continue;
+                }
 
-                    var loc = row.Location.ToString().Trim();
-                    var dest = row.Destination.ToString().Trim();
-                    var label = !string.IsNullOrEmpty(loc) && !string.IsNullOrEmpty(dest)
-                        ? $"{loc}·{dest}"
-                        : !string.IsNullOrEmpty(dest)
-                            ? dest
-                            : loc;
-                    if (label.Length > 0 && !names.Contains(label, StringComparer.Ordinal))
-                    {
-                        names.Add(label);
-                    }
+                var loc = row.Location.ToString().Trim();
+                var dest = row.Destination.ToString().Trim();
+                var label = !string.IsNullOrEmpty(loc) && !string.IsNullOrEmpty(dest)
+                    ? $"{loc}·{dest}"
+                    : !string.IsNullOrEmpty(dest)
+                        ? dest
+                        : loc;
+                if (label.Length > 0 && !names.Contains(label))
+                {
+                    names.Add(label);
                 }
             }
 
@@ -120,35 +114,33 @@ public sealed partial class ItemKnowledgeService
             GetCollector(collectors, itemId).AddSubmarineAirship(detail, EvidenceOrigin.BuiltInRulePack);
         }
 
-        var airSheet = this.dataManager.GetExcelSheet<AirshipExplorationPoint>();
-        var airPairs = LoadTwoUintCsvFromEmbeddedResource(EmbeddedAirshipResourceName, allowZeroSecond: true);
+        var airSheet = this.excel.GetSheet<AirshipExplorationPoint>();
+        var airPairs = LoadTwoUintCsvFromEmbeddedResource(EmbeddedAirshipResourceName, token, allowZeroSecond: true);
         foreach (var (itemId, pointIds) in airPairs)
         {
+            token.ThrowIfCancellationRequested();
             if (itemId == 0 || itemId > MaxValidGameItemId || pointIds.Count == 0)
             {
                 continue;
             }
 
             var names = new List<string>();
-            if (airSheet is not null)
+            foreach (var pointId in pointIds)
             {
-                foreach (var pointId in pointIds)
+                if (!airSheet.TryGetRow(pointId, out var row))
                 {
-                    if (!airSheet.TryGetRow(pointId, out var row))
-                    {
-                        continue;
-                    }
+                    continue;
+                }
 
-                    var name = row.Name.ToString().Trim();
-                    if (name.Length == 0)
-                    {
-                        name = row.NameShort.ToString().Trim();
-                    }
+                var name = row.Name.ToString().Trim();
+                if (name.Length == 0)
+                {
+                    name = row.NameShort.ToString().Trim();
+                }
 
-                    if (name.Length > 0 && !names.Contains(name, StringComparer.Ordinal))
-                    {
-                        names.Add(name);
-                    }
+                if (name.Length > 0 && !names.Contains(name))
+                {
+                    names.Add(name);
                 }
             }
 
@@ -162,33 +154,32 @@ public sealed partial class ItemKnowledgeService
         }
     }
 
-    private void IndexRetainerVentures(KnowledgeIndexState state, Dictionary<uint, RawItemEvidenceCollector> collectors)
+    private void IndexRetainerVentures(KnowledgeIndexState state, Dictionary<uint, RawItemEvidenceCollector> collectors, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         // 1. 雇员 18 小时探索委托（已剔除 30053 快速探索随机抽奖池，仅保留定向区域探索委托）。
-        var randomTaskSheet = this.dataManager.GetExcelSheet<RetainerTaskRandom>();
-        var venturePairs = LoadTwoUintCsvFromEmbeddedResource(EmbeddedRetainerVentureResourceName);
+        var randomTaskSheet = this.excel.GetSheet<RetainerTaskRandom>();
+        var venturePairs = LoadTwoUintCsvFromEmbeddedResource(EmbeddedRetainerVentureResourceName, token);
         foreach (var (itemId, taskIds) in venturePairs)
         {
+            token.ThrowIfCancellationRequested();
             if (itemId == 0 || itemId > MaxValidGameItemId || taskIds.Count == 0)
             {
                 continue;
             }
 
             var names = new List<string>();
-            if (randomTaskSheet is not null)
+            foreach (var taskId in taskIds)
             {
-                foreach (var taskId in taskIds)
+                if (!randomTaskSheet.TryGetRow(taskId, out var row))
                 {
-                    if (!randomTaskSheet.TryGetRow(taskId, out var row))
-                    {
-                        continue;
-                    }
+                    continue;
+                }
 
-                    var name = row.Name.ToString().Trim();
-                    if (name.Length > 0 && !names.Contains(name, StringComparer.Ordinal))
-                    {
-                        names.Add(name);
-                    }
+                var name = row.Name.ToString().Trim();
+                if (name.Length > 0 && !names.Contains(name))
+                {
+                    names.Add(name);
                 }
             }
 
@@ -202,17 +193,14 @@ public sealed partial class ItemKnowledgeService
         }
 
         // 2. 纯游戏表雇员 1 小时筹集委托（RetainerTask + RetainerTaskNormal）：
-        //    - 记录为“支持雇员 1 小时筹集代收”备注，不与 18 小时探索委托混淆；
-        //    - 若属于战斗职业狩猎筹集且 mob-drops.csv 尚未覆盖（如新版本掉落），自动补全为游戏表怪物掉落证据。
-        var taskSheet = this.dataManager.GetExcelSheet<RetainerTask>();
-        var normalTaskSheet = this.dataManager.GetExcelSheet<RetainerTaskNormal>();
-        if (taskSheet is null || normalTaskSheet is null)
-        {
-            return;
-        }
+        //    - 写入“雇员筹集委托（耗时 1 小时）”补充说明，不纳入 18 小时探索委托来源；
+        //    - 若属于战斗职业狩猎筹集且 mob-drops.csv 尚未覆盖，补充为游戏表怪物掉落证据。
+        var taskSheet = this.excel.GetSheet<RetainerTask>();
+        var normalTaskSheet = this.excel.GetSheet<RetainerTaskNormal>();
 
         foreach (var task in taskSheet)
         {
+            token.ThrowIfCancellationRequested();
             if (task.IsRandom || task.Task.RowId == 0)
             {
                 continue;
@@ -249,39 +237,28 @@ public sealed partial class ItemKnowledgeService
         }
     }
 
-    private void IndexDungeonDrops(Dictionary<uint, RawItemEvidenceCollector> collectors)
+    private void IndexDungeonDrops(Dictionary<uint, RawItemEvidenceCollector> collectors, CancellationToken token)
     {
-        var cfcSheet = this.dataManager.GetExcelSheet<ContentFinderCondition>();
+        token.ThrowIfCancellationRequested();
+        var cfcSheet = this.excel.GetSheet<ContentFinderCondition>();
         var rowsByItem = new Dictionary<uint, List<(uint CfcId, char Kind)>>();
+        var dutyNameCache = new Dictionary<uint, string>();
 
-        var assembly = Assembly.GetExecutingAssembly();
-        using var stream = assembly.GetManifestResourceStream(EmbeddedDungeonDropResourceName);
-        if (stream is null)
-        {
-            return;
-        }
+        using var stream = OpenBuiltInData(EmbeddedDungeonDropResourceName);
 
         using var reader = new StreamReader(stream);
         while (reader.ReadLine() is { } line)
         {
-            var trimmed = line.Trim();
-            if (trimmed.Length == 0 || trimmed.StartsWith('#') || trimmed.StartsWith("ItemId", StringComparison.Ordinal))
-            {
-                continue;
-            }
-
-            var parts = trimmed.Split(',');
-            if (parts.Length < 3
-                || !uint.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out var itemId)
-                || !uint.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out var cfcId)
-                || itemId == 0
+            token.ThrowIfCancellationRequested();
+            if (!KnowledgeCsv.TryReadItemFields(line, out var itemId, out var cfc, out var kindText)
                 || itemId > MaxValidGameItemId
+                || !uint.TryParse(cfc, NumberStyles.Integer, CultureInfo.InvariantCulture, out var cfcId)
                 || cfcId == 0)
             {
                 continue;
             }
 
-            var kind = parts[2].Length > 0 ? parts[2][0] : 'D';
+            var kind = kindText.IsEmpty ? 'D' : kindText[0];
             if (!rowsByItem.TryGetValue(itemId, out var list))
             {
                 list = [];
@@ -291,9 +268,11 @@ public sealed partial class ItemKnowledgeService
             list.Add((cfcId, kind));
         }
 
+        var dutyNames = new List<string>();
         foreach (var (itemId, entries) in rowsByItem)
         {
-            var dutyNames = new List<string>();
+            token.ThrowIfCancellationRequested();
+            dutyNames.Clear();
             var hasBoss = false;
             var hasChest = false;
             var hasMobDrop = false;
@@ -304,13 +283,15 @@ public sealed partial class ItemKnowledgeService
                 hasChest |= kind == 'C';
                 hasMobDrop |= kind == 'D';
 
-                if (cfcSheet is not null && cfcSheet.TryGetRow(cfcId, out var cfc))
+                if (!dutyNameCache.TryGetValue(cfcId, out var name))
                 {
-                    var name = cfc.Name.ToString().Trim();
-                    if (name.Length > 0 && !dutyNames.Contains(name, StringComparer.Ordinal))
-                    {
-                        dutyNames.Add(name);
-                    }
+                    name = cfcSheet.TryGetRow(cfcId, out var cfc) ? cfc.Name.ToString().Trim() : string.Empty;
+                    dutyNameCache.Add(cfcId, name);
+                }
+
+                if (name.Length > 0 && !dutyNames.Contains(name))
+                {
+                    dutyNames.Add(name);
                 }
             }
 
@@ -332,38 +313,26 @@ public sealed partial class ItemKnowledgeService
         }
     }
 
-    private void IndexDesynthAndReduction(Dictionary<uint, RawItemEvidenceCollector> collectors)
+    private void IndexDesynthAndReduction(Dictionary<uint, RawItemEvidenceCollector> collectors, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         var reductionSamples = new Dictionary<uint, List<uint>>();
         var desynthSamples = new Dictionary<uint, List<uint>>();
 
-        var assembly = Assembly.GetExecutingAssembly();
-        using var stream = assembly.GetManifestResourceStream(EmbeddedDesynthReductionResourceName);
-        if (stream is null)
-        {
-            return;
-        }
+        using var stream = OpenBuiltInData(EmbeddedDesynthReductionResourceName);
 
         using var reader = new StreamReader(stream);
         while (reader.ReadLine() is { } line)
         {
-            var trimmed = line.Trim();
-            if (trimmed.Length == 0 || trimmed.StartsWith('#') || trimmed.StartsWith("ItemId", StringComparison.Ordinal))
+            token.ThrowIfCancellationRequested();
+            if (!KnowledgeCsv.TryReadItemFields(line, out var itemId, out var kind, out var source)
+                || itemId > MaxValidGameItemId
+                || !uint.TryParse(source, NumberStyles.Integer, CultureInfo.InvariantCulture, out var sampleSrcId))
             {
                 continue;
             }
 
-            var parts = trimmed.Split(',');
-            if (parts.Length < 3
-                || !uint.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out var itemId)
-                || !uint.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out var sampleSrcId)
-                || itemId == 0
-                || itemId > MaxValidGameItemId)
-            {
-                continue;
-            }
-
-            var targetDict = parts[1] == "R" ? reductionSamples : desynthSamples;
+            var targetDict = kind.SequenceEqual("R") ? reductionSamples : desynthSamples;
             if (!targetDict.TryGetValue(itemId, out var list))
             {
                 list = [];
@@ -376,33 +345,46 @@ public sealed partial class ItemKnowledgeService
             }
         }
 
+        var names = new List<string>(3);
+        void ReadSampleNames(List<uint> samples)
+        {
+            names.Clear();
+            for (var i = 0; i < Math.Min(3, samples.Count); i++)
+            {
+                var name = this.GetItemDisplayName(samples[i]);
+                if (!names.Contains(name))
+                {
+                    names.Add(name);
+                }
+            }
+        }
+
         foreach (var (itemId, samples) in reductionSamples)
         {
-            var names = samples.Take(3).Select(this.GetItemDisplayName).Distinct(StringComparer.Ordinal).ToList();
+            token.ThrowIfCancellationRequested();
+            ReadSampleNames(samples);
             var detail = names.Count > 0 ? $"精选以下物品可获得：{string.Join("、", names)}" : "精选获得";
             GetCollector(collectors, itemId).AddDesynthOrReduction(detail, EvidenceOrigin.BuiltInRulePack);
         }
 
         foreach (var (itemId, samples) in desynthSamples)
         {
-            var names = samples.Take(3).Select(this.GetItemDisplayName).Distinct(StringComparer.Ordinal).ToList();
+            token.ThrowIfCancellationRequested();
+            ReadSampleNames(samples);
             var detail = names.Count > 0 ? $"分解以下物品可获得：{string.Join("、", names)}" : "分解获得";
             GetCollector(collectors, itemId).AddDesynthOrReduction(detail, EvidenceOrigin.BuiltInRulePack);
         }
     }
 
-    private void IndexGardening(Dictionary<uint, RawItemEvidenceCollector> collectors)
+    private void IndexGardening(Dictionary<uint, RawItemEvidenceCollector> collectors, CancellationToken token)
     {
-        var assembly = Assembly.GetExecutingAssembly();
-        using var stream = assembly.GetManifestResourceStream(EmbeddedGardeningResourceName);
-        if (stream is null)
-        {
-            return;
-        }
+        token.ThrowIfCancellationRequested();
+        using var stream = OpenBuiltInData(EmbeddedGardeningResourceName);
 
         using var reader = new StreamReader(stream);
         while (reader.ReadLine() is { } line)
         {
+            token.ThrowIfCancellationRequested();
             var trimmed = line.Trim();
             if (trimmed.Length == 0 || trimmed.StartsWith('#') || trimmed.StartsWith("ItemId", StringComparison.Ordinal))
             {
@@ -418,40 +400,26 @@ public sealed partial class ItemKnowledgeService
         }
     }
 
-    private void IndexGreyHints(KnowledgeIndexState target)
+    private void IndexGreyHints(KnowledgeIndexState target, CancellationToken token)
     {
-        var fateSheet = this.dataManager.GetExcelSheet<Fate>();
+        token.ThrowIfCancellationRequested();
+        var fateSheet = this.excel.GetSheet<Fate>();
         var fateNamesByItem = new Dictionary<uint, List<string>>();
         var fieldOpTagsByItem = new Dictionary<uint, List<string>>();
 
-        var assembly = Assembly.GetExecutingAssembly();
-        using var stream = assembly.GetManifestResourceStream(EmbeddedGreyHintsResourceName);
-        if (stream is null)
-        {
-            return;
-        }
+        using var stream = OpenBuiltInData(EmbeddedGreyHintsResourceName);
 
         using var reader = new StreamReader(stream);
         while (reader.ReadLine() is { } line)
         {
-            var trimmed = line.Trim();
-            if (trimmed.Length == 0 || trimmed.StartsWith('#') || trimmed.StartsWith("ItemId", StringComparison.Ordinal))
-            {
-                continue;
-            }
-
-            var parts = trimmed.Split(',', 3);
-            if (parts.Length < 3
-                || !uint.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out var itemId)
-                || itemId == 0
+            token.ThrowIfCancellationRequested();
+            if (!KnowledgeCsv.TryReadItemFields(line, out var itemId, out var kind, out var value, keepRemainder: true)
                 || itemId > MaxValidGameItemId)
             {
                 continue;
             }
 
-            var kind = parts[1];
-            var refVal = parts[2].Trim();
-
+            var refVal = value.Trim();
             switch (kind)
             {
                 case "U":
@@ -471,7 +439,7 @@ public sealed partial class ItemKnowledgeService
                             fateNamesByItem[itemId] = list;
                         }
 
-                        if (fateName.Length > 0 && !list.Contains(fateName, StringComparer.Ordinal))
+                        if (fateName.Length > 0 && !list.Contains(fateName))
                         {
                             list.Add(fateName);
                         }
@@ -499,6 +467,7 @@ public sealed partial class ItemKnowledgeService
 
         foreach (var (itemId, fates) in fateNamesByItem)
         {
+            token.ThrowIfCancellationRequested();
             var detail = fates.Count switch
             {
                 0 => "危命任务奖励",
@@ -511,6 +480,7 @@ public sealed partial class ItemKnowledgeService
 
         foreach (var (itemId, tags) in fieldOpTagsByItem)
         {
+            token.ThrowIfCancellationRequested();
             var detail = tags.Count <= 3
                 ? $"玩法奖励：{string.Join("、", tags)}"
                 : $"玩法奖励：{string.Join("、", tags.Take(3))} 等";
@@ -527,7 +497,7 @@ public sealed partial class ItemKnowledgeService
             target.SupplementalNotesByItem[itemId] = list;
         }
 
-        if (!list.Contains(note, StringComparer.Ordinal))
+        if (!list.Contains(note))
         {
             list.Add(note);
         }
@@ -546,13 +516,13 @@ public sealed partial class ItemKnowledgeService
             map[itemId] = list;
         }
 
-        if (!list.Contains(tag, StringComparer.Ordinal))
+        if (!list.Contains(tag))
         {
             list.Add(tag);
         }
     }
 
-    private static string MapFieldOpLabel(string raw) => raw switch
+    private static string MapFieldOpLabel(ReadOnlySpan<char> raw) => raw switch
     {
         "Anemos" => "优雷卡常风宝箱",
         "Pagos" => "优雷卡恒冰宝箱",
@@ -579,60 +549,16 @@ public sealed partial class ItemKnowledgeService
         _ => string.Empty,
     };
 
+    private static Stream OpenBuiltInData(string resourceName) =>
+        Assembly.GetExecutingAssembly().GetManifestResourceStream(resourceName)
+        ?? throw new InvalidDataException($"缺少内置知识数据 {resourceName}");
+
     private static Dictionary<uint, List<uint>> LoadTwoUintCsvFromEmbeddedResource(
         string resourceName,
+        CancellationToken token,
         bool allowZeroSecond = false)
     {
-        var assembly = Assembly.GetExecutingAssembly();
-        using var stream = assembly.GetManifestResourceStream(resourceName);
-        return stream is null ? [] : ParseMobDropCsv(stream, allowZeroSecond);
-    }
-
-    private static Dictionary<uint, List<uint>> LoadMobDropCsvFromEmbeddedResource()
-    {
-        var assembly = Assembly.GetExecutingAssembly();
-        using var stream = assembly.GetManifestResourceStream(EmbeddedMobDropResourceName);
-        return stream is null ? [] : ParseMobDropCsv(stream);
-    }
-
-    private static Dictionary<uint, List<uint>> ParseMobDropCsv(Stream stream, bool allowZeroSecond = false)
-    {
-        var result = new Dictionary<uint, List<uint>>();
-        using var reader = new StreamReader(stream);
-        while (reader.ReadLine() is { } line)
-        {
-            var trimmed = line.Trim();
-            if (trimmed.Length == 0 || trimmed.StartsWith('#'))
-            {
-                continue;
-            }
-
-            var comma = trimmed.IndexOf(',');
-            if (comma <= 0)
-            {
-                continue;
-            }
-
-            if (!uint.TryParse(trimmed.AsSpan(0, comma).Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var itemId)
-                || !uint.TryParse(trimmed.AsSpan(comma + 1).Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var bnpcId)
-                || itemId == 0
-                || (!allowZeroSecond && bnpcId == 0))
-            {
-                continue;
-            }
-
-            if (!result.TryGetValue(itemId, out var list))
-            {
-                list = [];
-                result[itemId] = list;
-            }
-
-            if (!list.Contains(bnpcId))
-            {
-                list.Add(bnpcId);
-            }
-        }
-
-        return result;
+        using var stream = OpenBuiltInData(resourceName);
+        return KnowledgeCsv.ReadPairs(stream, token, allowZeroSecond);
     }
 }

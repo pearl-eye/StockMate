@@ -421,7 +421,7 @@ public sealed partial class StackMergeService
             return false;
         }
 
-        // 仅降质背包中未受保护且未满组的 HQ 槽位（满组 999 HQ 降质不省格，始终保持不动）。
+        // 仅降质背包中未受保护且未满组的 HQ 槽位（满组 HQ 降质不节省格位，保持不动）。
         var hqSlots = RetainerAddonHelper.FindLiveItemSlots(InventoryScope.PlayerBag, item.Request.ItemId, isHq: true)
             .Where(s => s.Quantity > 0
                 && s.Quantity < item.Request.StackSize

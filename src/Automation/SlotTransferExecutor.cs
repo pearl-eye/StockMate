@@ -82,8 +82,7 @@ internal static class SlotTransferExecutor
             return false;
         }
 
-        var dstDetail = dst.Quantity > 0 ? $"页{dst.Page}×{dst.Quantity}" : $"页{dst.Page}空格";
-        var desc = $"{srcLabel} → {dstLabel}：{label}（页{src.Page}×{src.Quantity} → {dstDetail}）";
+        var desc = $"{label}（{srcLabel}第 {src.Page} 页 → {dstLabel}第 {dst.Page} 页）";
         move = new ActiveSlotMove<TItem, TKind>(item, moveIsHq, kind,
             srcInv, src.Slot, src.Page, dstInv, dst.Slot, dst.Page, src.Quantity, dst.Quantity, desc);
         return true;

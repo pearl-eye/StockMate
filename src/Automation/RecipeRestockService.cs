@@ -508,6 +508,13 @@ public sealed class RecipeRestockService : IDisposable
         this.LastSummaryMessage = $"{this.recipe}：{reason}";
         this.taskLog.AppendLog(this.LastSummaryMessage);
         if (!this.disposed)
+        {
+            if (this.CompletedMoves > 0)
+            {
+                this.inventory.RequestImmediateRefresh();
+            }
+
             this.chatGui.Print($"[StockMate] {this.LastSummaryMessage}");
+        }
     }
 }

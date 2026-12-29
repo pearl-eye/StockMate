@@ -17,7 +17,6 @@ internal sealed partial class SpecialWeaponsView
         var series = seriesProgress.Series;
         var stageCount = series.Stages.Count;
 
-        // 按状态筛选可见职业行
         var visibleJobIndices = new List<int>(series.JobIds.Count);
         for (var j = 0; j < series.JobIds.Count; j++)
         {
@@ -35,7 +34,7 @@ internal sealed partial class SpecialWeaponsView
 
         if (visibleJobIndices.Count == 0)
         {
-            UiFormat.DrawColoredTextWrapped(UiFormat.ColorMuted, "当前筛选状态下没有匹配的特殊武器。");
+            UiFormat.DrawColoredTextWrapped(UiFormat.ColorMuted, "没有符合筛选条件的特殊武器。");
             return;
         }
 
@@ -212,7 +211,7 @@ internal sealed partial class SpecialWeaponsView
 
         if (entries.Count == 0)
         {
-            UiFormat.DrawColoredTextWrapped(UiFormat.ColorMuted, "当前筛选状态下没有匹配的特殊武器。");
+            UiFormat.DrawColoredTextWrapped(UiFormat.ColorMuted, "没有符合筛选条件的特殊武器。");
             return;
         }
 
@@ -395,7 +394,7 @@ internal sealed partial class SpecialWeaponsView
             SpecialWeaponCollectMethod.OwnedDirectly => "持有",
             SpecialWeaponCollectMethod.OwnedReplica => "复刻",
             SpecialWeaponCollectMethod.AchievementUnlocked => "成就",
-            SpecialWeaponCollectMethod.InferredFromLaterStage => "推演",
+            SpecialWeaponCollectMethod.InferredFromLaterStage => "推断",
             _ => null,
         };
         var (statusText, showShieldTag) = SpecialWeaponUiLayout.ComputeSubLabel(
@@ -444,7 +443,7 @@ internal sealed partial class SpecialWeaponsView
     {
         var lines = new List<string>
         {
-            $"{itemName}（物品编号：{slot.ItemId}）",
+            itemName,
             $"武器系列：{series.Name} · {stage.FullName}",
             $"适用职业：{jobInfo.Name}",
         };
@@ -454,16 +453,16 @@ internal sealed partial class SpecialWeaponsView
             var shieldName = UiFormat.ResolveItemDisplayName(
                 slot.ShieldItemId,
                 this.plugin.Inventory.GetItemMetadata(slot.ShieldItemId).Name);
-            lines.Add($"配套盾牌：{shieldName}（编号：{slot.ShieldItemId}）");
+            lines.Add($"配套盾牌：{shieldName}");
         }
 
         var statusLine = slot.Method switch
         {
-            SpecialWeaponCollectMethod.OwnedDirectly => "收录状态：已收录（实际持有）",
-            SpecialWeaponCollectMethod.OwnedReplica => "收录状态：已收录（持有复刻品）",
-            SpecialWeaponCollectMethod.AchievementUnlocked => "收录状态：已收录（已达成关联成就）",
-            SpecialWeaponCollectMethod.InferredFromLaterStage => $"收录状态：根据「{slot.InferredByStageName}」的进度推演为已收录",
-            _ => "收录状态：未收录",
+            SpecialWeaponCollectMethod.OwnedDirectly => "已收录（实际持有）",
+            SpecialWeaponCollectMethod.OwnedReplica => "已收录（持有复刻品）",
+            SpecialWeaponCollectMethod.AchievementUnlocked => "已收录（已达成关联成就）",
+            SpecialWeaponCollectMethod.InferredFromLaterStage => $"已收录（根据「{slot.InferredByStageName}」的进度推断）",
+            _ => "未收录",
         };
         lines.Add(statusLine);
 
@@ -488,20 +487,20 @@ internal sealed partial class SpecialWeaponsView
 
         if (slot.MatchedAchievementId != 0)
         {
-            lines.Add($"已达成的成就：{service.GetAchievementName(slot.MatchedAchievementId)}（编号：{slot.MatchedAchievementId}）");
+            lines.Add($"已达成的成就：{service.GetAchievementName(slot.MatchedAchievementId)}");
         }
         else if (slot.RelatedAchievementIds.Count > 0)
         {
             var firstAchId = slot.RelatedAchievementIds[0];
-            lines.Add($"关联成就：{service.GetAchievementName(firstAchId)}（编号：{firstAchId}）");
+            lines.Add($"关联成就：{service.GetAchievementName(firstAchId)}");
         }
 
         if (this.plugin.IsItemProtected(slot.ItemId))
         {
-            lines.Add("此武器已受保护，库存页面已禁用勾选、npc商店售卖和丢弃操作。");
+            lines.Add("此武器已受保护，无法在库存页勾选、npc商店售卖或丢弃。");
         }
 
-        lines.Add("左键点击可复制武器全称，右键点击可查看成就或管理永久白名单。");
+        lines.Add("左键点击复制武器名称，右键点击打开操作菜单。");
         return string.Join("\n", lines);
     }
 
@@ -539,7 +538,7 @@ internal sealed partial class SpecialWeaponsView
             return;
         }
 
-        UiFormat.DrawColoredText(UiFormat.ColorGold, $"{ctx.ItemName}（编号：{ctx.ItemId}）");
+        UiFormat.DrawColoredText(UiFormat.ColorGold, ctx.ItemName);
         UiFormat.DrawColoredText(UiFormat.ColorMuted, $"{ctx.SeriesName} · {ctx.StageFullName}");
         ImGui.Separator();
 
@@ -561,7 +560,7 @@ internal sealed partial class SpecialWeaponsView
             {
                 if (!service.OpenAchievementById(achId))
                 {
-                    this.ShowToast("请登录角色后打开成就页面。");
+                    this.ShowToast($"请打开「角色 → 成就」，查找「{achName}」。");
                 }
             }
         }
@@ -570,21 +569,22 @@ internal sealed partial class SpecialWeaponsView
 
         var store = this.plugin.ManualOverrides;
         var isManuallyProtected = store.IsProtected(ctx.ItemId);
-        var label = isManuallyProtected ? "移出个人永久白名单" : "加入个人永久白名单";
+        var target = ctx.ShieldItemId != 0 ? "武器和配套盾牌" : "武器";
+        var label = isManuallyProtected ? $"将{target}移出所有个人白名单分组" : $"将{target}加入白名单「{store.DefaultGroup.Name}」";
         if (ImGui.MenuItem(label))
         {
-            var changed = store.SetProtected(ctx.ItemId, !isManuallyProtected);
-            if (ctx.ShieldItemId != 0)
+            uint[] itemIds = ctx.ShieldItemId == 0 ? [ctx.ItemId] : [ctx.ItemId, ctx.ShieldItemId];
+            if (isManuallyProtected)
             {
-                changed |= store.SetProtected(ctx.ShieldItemId, !isManuallyProtected);
+                if (store.RemoveProtectionRange(itemIds) > 0)
+                {
+                    this.plugin.SaveConfiguration();
+                    this.ShowToast($"已将{target}移出所有个人白名单分组。");
+                }
             }
-
-            if (changed)
+            else if (this.plugin.AddToWhitelist(itemIds).Changed)
             {
-                this.plugin.SaveConfiguration();
-                this.ShowToast(isManuallyProtected
-                    ? $"已将【{ctx.ItemName}】移出个人永久白名单。"
-                    : $"已将【{ctx.ItemName}】加入个人永久白名单。");
+                this.ShowToast($"已将{target}加入「{store.DefaultGroup.Name}」。");
             }
         }
 
@@ -601,9 +601,9 @@ internal sealed partial class SpecialWeaponsView
     private static (string Label, Vector4 Color) GetMethodBadge(SpecialWeaponCollectMethod method) => method switch
     {
         SpecialWeaponCollectMethod.OwnedDirectly => ("实际持有", UiFormat.ColorSuccess),
-        SpecialWeaponCollectMethod.OwnedReplica => ("持有复刻", UiFormat.ColorGold),
-        SpecialWeaponCollectMethod.AchievementUnlocked => ("成就已得", UiFormat.ColorAccent),
-        SpecialWeaponCollectMethod.InferredFromLaterStage => ("前置推演", UiFormat.ColorWarning),
+        SpecialWeaponCollectMethod.OwnedReplica => ("复刻品", UiFormat.ColorGold),
+        SpecialWeaponCollectMethod.AchievementUnlocked => ("成就达成", UiFormat.ColorAccent),
+        SpecialWeaponCollectMethod.InferredFromLaterStage => ("进度推断", UiFormat.ColorWarning),
         _ => ("未收录", UiFormat.ColorMuted),
     };
 }

@@ -115,7 +115,6 @@ public sealed class SpecialWeaponCatalog
                 };
                 stages.Add(stageDef);
 
-                // 1) 主武器条目
                 uint paladinMainWeaponId = 0;
                 for (var jobIdx = 0; jobIdx < itemIds.Length && jobIdx < jobIds.Length; jobIdx++)
                 {
@@ -146,7 +145,6 @@ public sealed class SpecialWeaponCatalog
                         PrimaryWeaponItemId: itemId));
                 }
 
-                // 2) 骑士副手盾
                 if (rawStage.ShieldItemId != 0)
                 {
                     allIds.Add(rawStage.ShieldItemId);
@@ -164,7 +162,6 @@ public sealed class SpecialWeaponCatalog
                         PrimaryWeaponItemId: paladinMainWeaponId != 0 ? paladinMainWeaponId : rawStage.ShieldItemId));
                 }
 
-                // 3) 绝本低保图腾
                 if (rawStage.TotemItemId != 0)
                 {
                     allIds.Add(rawStage.TotemItemId);
@@ -196,7 +193,6 @@ public sealed class SpecialWeaponCatalog
             });
         }
 
-        // 4) 同源版本物品归属回填
         var additionalGroups = ConvertUintArrayMap(raw.AdditionalItemGroups);
         foreach (var (origId, variants) in additionalGroups)
         {
@@ -222,7 +218,6 @@ public sealed class SpecialWeaponCatalog
             }
         }
 
-        // 5) 复刻品归属回填
         var replicaGroups = ConvertUintArrayMap(raw.ReplicaGroups);
         foreach (var (origId, replicas) in replicaGroups)
         {

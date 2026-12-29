@@ -90,10 +90,10 @@ internal static unsafe partial class RetainerAddonHelper
         (InventoryType.ArmoryWrist, "兵装库"),
         (InventoryType.ArmoryRings, "兵装库"),
         (InventoryType.ArmorySoulCrystal, "兵装库"),
-        (InventoryType.SaddleBag1, "陆行鸟包"),
-        (InventoryType.SaddleBag2, "陆行鸟包"),
-        (InventoryType.PremiumSaddleBag1, "高级陆行鸟包"),
-        (InventoryType.PremiumSaddleBag2, "高级陆行鸟包"),
+        (InventoryType.SaddleBag1, "陆行鸟鞍囊"),
+        (InventoryType.SaddleBag2, "陆行鸟鞍囊"),
+        (InventoryType.PremiumSaddleBag1, "高级陆行鸟鞍囊"),
+        (InventoryType.PremiumSaddleBag2, "高级陆行鸟鞍囊"),
     ];
 
     /// <summary>读取游戏原生雇员备注。</summary>
@@ -172,7 +172,7 @@ internal static unsafe partial class RetainerAddonHelper
     }
 
     /// <summary>
-    /// 读取游戏内存里当前槽位的实时状态，用于执行前核验及执行后确认槽位已清空。
+    /// 读取游戏内存里指定槽位的实时状态，用于执行前后的槽位核验。
     /// </summary>
     public static bool TryReadLiveSlot(
         InventoryType inventoryType,
@@ -193,7 +193,7 @@ internal static unsafe partial class RetainerAddonHelper
     }
 
     /// <summary>
-    /// 读取游戏内存里当前槽位的完整实时状态（含是否收藏品标志），用于安全合并移动前后的严格核验。
+    /// 读取游戏内存里指定槽位的完整实时状态（含收藏品标志）。
     /// </summary>
     public static bool TryReadLiveSlotDetailed(
         InventoryType inventoryType,

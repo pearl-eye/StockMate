@@ -104,7 +104,7 @@ public sealed partial class RetainerSwapService
 
     private bool ScanBeforeMoving(DateTime now, int bagEmpty)
     {
-        // 两边都实读后才开始搬运，避免旧缓存漏掉两仓同时持有的唯一物品。
+        // 两名雇员的仓库都实时读取完成后才开始搬运，避免旧缓存漏掉两个仓库同时持有的唯一物品。
         this.current.InitialItems = RetainerAddonHelper.ReadAllLiveNonEmptySlots(InventoryScope.Retainer, this.inventory.GetItemMetadata);
         if (this.current.InitialItems.Count + this.current.KnownEmpty != RetainerSwapPlanner.RetainerTotalSlots)
         {
