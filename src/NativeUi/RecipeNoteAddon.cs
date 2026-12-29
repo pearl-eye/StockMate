@@ -104,6 +104,7 @@ internal sealed partial class RecipeNoteAddon : AttachedAddon
 
     protected override bool CanOpen
         => this.isActive
+            && this.lifecycle.IsReady
             && this.plugin.Configuration.EnableRecipeNotePanel
             && this.plugin.Configuration.RecipeNoteDockMode != RecipeNoteDockMode.Free
             && this.plugin.Inventory.IsLoggedIn
@@ -165,6 +166,11 @@ internal sealed partial class RecipeNoteAddon : AttachedAddon
 
     protected override unsafe void OnUpdate(AtkUnitBase* addon)
     {
+        if (!this.lifecycle.IsReady)
+        {
+            return;
+        }
+
         if (!this.CanOpen)
         {
             this.lifecycle.EnqueueDeferred(this.Close);

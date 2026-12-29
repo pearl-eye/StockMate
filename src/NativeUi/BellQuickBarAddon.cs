@@ -65,6 +65,7 @@ internal sealed class BellQuickBarAddon : AttachedAddon
 
     protected override bool CanOpen
         => this.isActive
+            && this.lifecycle.IsReady
             && this.plugin.Configuration.EnableRetainerListQuickBar
             && this.plugin.Inventory.IsLoggedIn;
 
@@ -214,6 +215,11 @@ internal sealed class BellQuickBarAddon : AttachedAddon
 
     protected override unsafe void OnUpdate(AtkUnitBase* addon)
     {
+        if (!this.lifecycle.IsReady)
+        {
+            return;
+        }
+
         if (!this.CanOpen)
         {
             this.lifecycle.EnqueueDeferred(this.Close);
