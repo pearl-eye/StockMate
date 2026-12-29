@@ -162,13 +162,6 @@ internal sealed class InventoryLiveContextCache
         }
 
         this.FullRebuilds++;
-        liveFingerprints[..count].CopyTo(this.cachedFingerprints);
-        this.cachedFingerprintCount = count;
-        this.cachedSessionStartUtc = sessionStartedAtUtc;
-        this.cachedRetainerListReady = retainerReady;
-        this.cachedRetainerListComplete = retainerComplete;
-        this.cachedPremiumSaddleBagAvailable = premiumAvailable;
-
         IReadOnlyDictionary<string, LiveRetainerState>? readOnlyRetainers = null;
         IReadOnlyList<AutoScanRetainerTarget> builtTargets = EmptyTargets;
         if (retainerReady)
@@ -184,22 +177,29 @@ internal sealed class InventoryLiveContextCache
                     var name = probe.ReadRetainerName(fp.SortOrder, fp.RetainerId);
                     if (string.IsNullOrWhiteSpace(name))
                     {
+                        retainerComplete = false;
                         name = $"雇员 {key[..Math.Min(4, key.Length)]}";
                     }
 
-                    targetArray[i] = new AutoScanRetainerTarget(
+                    // 排序槽位可能暂时重复指向同一名雇员，此时不能据此判断其他雇员已解雇。
+                    if (!dict.TryAdd(key, new LiveRetainerState(key, name, fp.SortOrder, fp.IsAvailable, fp.ExpectedItemCount)))
+                    {
+                        retainerComplete = false;
+                        continue;
+                    }
+
+                    targetArray[dict.Count - 1] = new AutoScanRetainerTarget(
                         fp.SortOrder,
                         fp.RetainerId,
                         key,
                         name,
                         fp.IsAvailable,
                         fp.ExpectedItemCount);
-                    dict[key] = new LiveRetainerState(
-                        key,
-                        name,
-                        fp.SortOrder,
-                        fp.IsAvailable,
-                        fp.ExpectedItemCount);
+                }
+
+                if (dict.Count != targetArray.Length)
+                {
+                    Array.Resize(ref targetArray, dict.Count);
                 }
 
                 builtTargets = Array.AsReadOnly(targetArray);
@@ -226,6 +226,13 @@ internal sealed class InventoryLiveContextCache
             PrecomputedSignature = signature,
         };
 
+        // 记录最终校验结果。名称读取失败时，即使下一帧原始指纹不变，也会重试读取。
+        liveFingerprints[..count].CopyTo(this.cachedFingerprints);
+        this.cachedFingerprintCount = count;
+        this.cachedSessionStartUtc = sessionStartedAtUtc;
+        this.cachedRetainerListReady = retainerReady;
+        this.cachedRetainerListComplete = retainerComplete;
+        this.cachedPremiumSaddleBagAvailable = premiumAvailable;
         this.cachedContext = context;
         this.cachedTargets = builtTargets;
         this.cachedFrameToken = this.frameToken;

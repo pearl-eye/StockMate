@@ -188,7 +188,7 @@ internal sealed partial class SettingsView
         {
             var retainer = detail.Retainers[i];
             ImGui.TableNextRow();
-            ImGui.PushID(i);
+            ImGui.PushID(retainer.RetainerKey);
 
             ImGui.TableNextColumn();
             ImGui.AlignTextToFramePadding();
@@ -281,6 +281,7 @@ internal sealed partial class SettingsView
 
     private void RequestDeleteConfirmation(PendingCacheDeleteRequest request)
     {
+        this.confirmationSession = (this.plugin.Inventory.ActiveCharacterKey, this.plugin.Inventory.SessionStartedAtUtc);
         this.pendingDelete = request;
         this.requestOpenConfirmModal = true;
         this.confirmModalOpen = true;
@@ -366,6 +367,10 @@ internal sealed partial class SettingsView
         if (service.IsOperationBlocked(out var serviceBlock))
         {
             dynamicBlockReason = serviceBlock;
+        }
+        else if (this.confirmationSession != (service.ActiveCharacterKey, this.plugin.Inventory.SessionStartedAtUtc))
+        {
+            dynamicBlockReason = "登录状态已变化，请取消后重新选择要删除的记录。";
         }
         else if (req.Kind == PendingCacheDeleteKind.Character
             && string.Equals(service.ActiveCharacterKey, req.CharacterKey, StringComparison.Ordinal))

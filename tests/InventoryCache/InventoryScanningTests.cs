@@ -510,6 +510,15 @@ public sealed partial class InventoryScanningTests : IDisposable
         var liveCtx = liveCache.GetOrRefresh(coordinator.SessionStartedAtUtc, probe, out _);
         var hasFreshRetainerScan = StockMateIpcPlanner.ComputeHasFreshRetainerScan(coordinator.CurrentSnapshot, liveCtx);
         Assert.True(hasFreshRetainerScan);
+        // 可见的雇员仓库全部扫描完毕，名单本身仍可能只加载了一部分。
+        var partialRoster = new InventoryLiveContext
+        {
+            SessionStartedAtUtc = liveCtx.SessionStartedAtUtc,
+            RetainerListReady = true,
+            RetainerListComplete = false,
+            LiveRetainers = liveCtx.LiveRetainers,
+        };
+        Assert.False(StockMateIpcPlanner.ComputeHasFreshRetainerScan(coordinator.CurrentSnapshot, partialRoster));
 
         var wardrobe = new WardrobePresenceSnapshot(
             cabinetDataLive: true,

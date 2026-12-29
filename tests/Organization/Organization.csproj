@@ -11,6 +11,17 @@
     <PackageReference Include="xunit" Version="2.9.3" PrivateAssets="all" />
     <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" PrivateAssets="all" />
     <Compile Include="../../src/Inventory/InventoryScope.cs" />
+    <Compile Include="../../src/Inventory/InventoryCache.cs" />
+    <Compile Include="../../src/Inventory/InventoryCacheStore.cs" />
+    <Compile Include="../../src/Inventory/InventoryCacheStore.Writer.cs" />
+    <Compile Include="../../src/Inventory/InventoryCacheStore.Reader.cs" />
+    <Compile Include="../../src/Inventory/InventoryLifecycleCoordinator.cs" />
+    <Compile Include="../../src/Inventory/InventoryLifecycleCoordinator.*.cs" />
+    <Compile Include="../../src/Automation/RecipeRestockPlanner.cs" />
+    <Compile Include="../../src/Market/MarketConfiguration.cs" />
+    <Compile Include="../../src/Market/MarketPriceSnapshot.cs" />
+    <Compile Include="../../src/Ipc/StockMateIpcModels.cs" />
+    <Compile Include="../../src/Ipc/StockMateIpcPlanner.cs" />
     <Compile Include="../../src/Inventory/ItemMetadata.cs" />
     <Compile Include="../../src/Inventory/ItemStackSnapshot.cs" />
     <Compile Include="../../src/Inventory/ContainerSnapshot.cs" />
@@ -38,6 +49,8 @@
     <Compile Include="../../src/Rules/RetainerOrganizationStore.cs" />
     <Compile Include="../../src/Automation/RetainerOrganizationModels.cs" />
     <Compile Include="../../src/Automation/RetainerOrganizationPlanner.cs" />
+    <Compile Include="../../src/Automation/InventoryTransferPlanner.cs" />
+    <Compile Include="../../src/Automation/InventoryTransferPlan.cs" />
     <Compile Include="../../src/Automation/AutomationTaskLog.cs" />
     <Compile Include="../../src/Automation/StackMergePlanner.cs" />
     <Compile Include="../../src/Automation/RetainerSwapPlanner.cs" />

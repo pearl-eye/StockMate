@@ -161,6 +161,81 @@ internal sealed partial class InventoryPageModel
         }
     }
 
+    public IReadOnlySet<uint> SelectedCategories => this.selectedCategories;
+
+    // 受保护的行只在明确选择转存用途后可勾选。退出时移除这些勾选。
+    public bool TransferOnly { get; private set; }
+
+    public void SetTransferOnly(bool enabled)
+    {
+        this.TransferOnly = enabled;
+        if (!enabled)
+        {
+            this.RemoveSelectionKeys(this.allRows.Where(r => r.IsProtected).Select(r => r.SelectionKey));
+        }
+    }
+
+    public bool CanSelect(InventoryRowViewModel row) =>
+        !row.IsUnavailableHistorical && (this.TransferOnly || !row.IsProtected);
+
+    public static IReadOnlyList<(uint Id, string Name)> SearchCategories(
+        IReadOnlyList<(uint Id, string Name)> categories, string text)
+    {
+        var term = text.Trim();
+        return term.Length == 0 ? categories
+            : categories.Where(c => c.Name.Contains(term, StringComparison.OrdinalIgnoreCase)).ToArray();
+    }
+
+    public void SelectCategories(IReadOnlyList<(uint Id, string Name)> categories)
+    {
+        var count = this.selectedCategories.Count;
+        foreach (var category in categories)
+        {
+            this.selectedCategories.Add(category.Id);
+        }
+
+        if (this.selectedCategories.Count != count)
+        {
+            this.InvalidateVisibleCache();
+        }
+    }
+
+    public void SetCategorySelected(uint id, bool selected)
+    {
+        if (selected ? this.selectedCategories.Add(id) : this.selectedCategories.Remove(id))
+        {
+            this.InvalidateVisibleCache();
+        }
+    }
+
+    public void ClearCategories()
+    {
+        this.selectedCategories.Clear();
+        this.InvalidateVisibleCache();
+    }
+
+    public int GetHiddenSelectionCount()
+    {
+        var visible = this.GetVisibleRows();
+        if (this.countedSelectionRevision != this.selectionRevision)
+        {
+            this.hiddenSelectionCount = this.SelectedCount == 0 ? 0
+                : this.SelectedCount - visible.Count(row => this.IsSelected(row.SelectionKey));
+            this.countedSelectionRevision = this.selectionRevision;
+        }
+
+        return this.hiddenSelectionCount;
+    }
+
+    public void UnselectHidden()
+    {
+        var visible = this.GetVisibleRows().Select(r => r.SelectionKey).ToHashSet(StringComparer.Ordinal);
+        if (this.selectedKeys.RemoveWhere(key => !visible.Contains(key)) > 0)
+        {
+            this.selectionRevision++;
+        }
+    }
+
     public int UnselectDisposalHighValueWarningItems()
     {
         var before = this.SelectedCount;
@@ -193,6 +268,11 @@ internal sealed partial class InventoryPageModel
     private List<InventoryRowViewModel> ApplyFilterAndSort(IReadOnlyList<InventoryRowViewModel> rows)
     {
         IEnumerable<InventoryRowViewModel> query = rows;
+
+        if (this.selectedCategories.Count != 0)
+        {
+            query = query.Where(row => this.selectedCategories.Contains(row.UiCategoryId));
+        }
 
         if (this.onlyCraftingMaterials)
         {

@@ -7,7 +7,7 @@ using static StockMate.Inventory.OrganizationStorageKeys;
 
 namespace StockMate.OrganizationTests;
 
-public sealed class OrganizationExecutionTests
+public sealed partial class OrganizationExecutionTests
 {
     private const string Bag = "";
     private const string Normal = SaddleBagKey;
@@ -428,6 +428,7 @@ public sealed class OrganizationExecutionTests
     {
         var game = new Game { Reject = true };
         var result = game.Run(game.Plan(Bag, Premium, [12]));
+        Assert.Equal(OrganizationExecStatus.Completed, result.Status);
         Assert.Single(game.Moves);
         Assert.Equal(0, result.Completed);
         Assert.Equal(1, result.Skipped);
@@ -488,7 +489,7 @@ public sealed class OrganizationExecutionTests
         Assert.False(OrganizationTransfer.Validate([plan, plan], out _));
     }
 
-    private sealed class Game : IOrganizationRuntime
+    private sealed partial class Game : IOrganizationRuntime
     {
         private readonly Dictionary<string, OrganizationSlot[]> live = [];
         private readonly Dictionary<string, OrganizationSlot[]> cache = [];
@@ -584,7 +585,11 @@ public sealed class OrganizationExecutionTests
         internal int Query(string key, uint item = Fish, bool hq = false) =>
             this.cache[key].Where(s => s.ItemId == item && s.Hq == hq).Sum(s => s.Spec.Quantity);
 
-        internal OrganizationExecution Run(params OrganizationMoveEntry[] plans)
+        internal OrganizationExecution Run(params OrganizationMoveEntry[] plans) => this.RunCore(plans, null);
+
+        internal OrganizationExecution RunTransfer(InventoryTransferPlan plan) => this.RunCore(plan.Moves, plan);
+
+        private OrganizationExecution RunCore(IReadOnlyList<OrganizationMoveEntry> plans, InventoryTransferPlan? transfer)
         {
             Assert.True(OrganizationTransfer.Validate(plans, out var reason), reason);
             this.Access = OrganizationAccess.For(plans.SelectMany(p => new[] { p.SourceRetainerKey ?? Bag, p.TargetRetainerKey! }));
@@ -594,7 +599,7 @@ public sealed class OrganizationExecutionTests
             }
 
             var now = DateTime.UnixEpoch;
-            this.execution = new OrganizationExecution(this, plans, this.AutoSort, now);
+            this.execution = new OrganizationExecution(this, plans, this.AutoSort, now, transfer);
             for (var i = 0; i < 3000 && this.execution.Status == OrganizationExecStatus.Running; i++)
             {
                 this.pendingTicks--;

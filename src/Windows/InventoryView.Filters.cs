@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using Dalamud.Bindings.ImGui;
 using StockMate.Inventory;
@@ -11,6 +12,8 @@ namespace StockMate.Windows;
 internal sealed partial class InventoryView
 {
     private static readonly string[] MarketLabels = ["全部", "高价建议保留", "市场低价", "售卖或丢弃前高价提醒", "无在售或尚未查询"];
+    private string categorySearch = string.Empty;
+    private IReadOnlyList<(uint Id, string Name)>? categoryMatches;
 
     private void DrawFilterAndSortBar()
     {
@@ -27,6 +30,7 @@ internal sealed partial class InventoryView
         }
 
         this.DrawQualityFilter(ref firstInRow, rowRightEdge, itemGap);
+        this.DrawCategoryFilter(ref firstInRow, rowRightEdge, itemGap);
         this.DrawSourceFilter(ref firstInRow, rowRightEdge, itemGap);
         this.DrawVerdictFilter(ref firstInRow, rowRightEdge, itemGap);
         this.DrawImportanceScoreFilter(ref firstInRow, rowRightEdge, itemGap);
@@ -47,6 +51,11 @@ internal sealed partial class InventoryView
         firstInRow = true;
         this.DrawSortControls(ref firstInRow, rowRightEdge, itemGap);
         this.DrawFilterSwitches(ref firstInRow, rowRightEdge);
+
+        if (this.model.OnlyCraftingMaterials && this.model.SelectedCategories.Count > 0)
+        {
+            UiFormat.DrawColoredTextWrapped(UiFormat.ColorWarning, "当前分类只显示制作材料。查看鱼饵、餐食等物品时，请取消勾选“仅显示制作材料”。");
+        }
 
         ImGui.EndGroup();
         ImGui.Spacing();
@@ -87,6 +96,69 @@ internal sealed partial class InventoryView
         {
             this.model.SearchText = search;
         }
+    }
+
+    private void DrawCategoryFilter(ref bool firstInRow, float rowRightEdge, float gap)
+    {
+        var width = UiTheme.Scaled(120f);
+        BeginFlowGroup(ref firstInRow, MeasureLabeledControl("物品分类", width), rowRightEdge, gap);
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextUnformatted("物品分类");
+        ImGui.SameLine(0f, UiTheme.Scaled(4f));
+        ImGui.SetNextItemWidth(width);
+        var selected = this.model.SelectedCategories;
+        var preview = selected.Count switch
+        {
+            0 => "全部分类",
+            1 => this.plugin.Knowledge.GetUiCategoryName(selected.First()),
+            _ => $"已选 {selected.Count} 类",
+        };
+        if (!ImGui.BeginCombo("##inventoryCategory"u8, preview, ImGuiComboFlags.HeightLarge))
+        {
+            return;
+        }
+
+        var categories = this.plugin.Knowledge.GetSelectableUiCategories();
+        ImGui.SetNextItemWidth(UiTheme.Scaled(220f));
+        if (ImGui.InputTextWithHint("##categorySearch"u8, "搜索分类"u8, ref this.categorySearch, 80)
+            || this.categoryMatches is null)
+        {
+            this.categoryMatches = InventoryPageModel.SearchCategories(categories, this.categorySearch);
+        }
+
+        var matches = this.categoryMatches;
+        if (ImGui.SmallButton(matches == categories ? "全选分类" : "全选搜索结果"))
+        {
+            this.model.SelectCategories(matches);
+        }
+
+        ImGui.SameLine();
+        if (ImGui.SmallButton("清除筛选##category"u8))
+        {
+            this.model.ClearCategories();
+            this.categorySearch = string.Empty;
+            this.categoryMatches = categories;
+        }
+
+        if (matches.Count == 0)
+        {
+            ImGui.TextUnformatted("没有找到分类");
+        }
+
+        if (ImGui.BeginChild("CategoryList"u8, new(UiTheme.Scaled(230f), ImGui.GetFrameHeightWithSpacing() * 8)))
+        {
+            foreach (var (id, name) in matches)
+            {
+                var check = selected.Contains(id);
+                if (ImGui.Checkbox($"{name}###category{id}", ref check))
+                {
+                    this.model.SetCategorySelected(id, check);
+                }
+            }
+        }
+
+        ImGui.EndChild();
+        ImGui.EndCombo();
     }
 
     private void DrawRetainerFilter(ref bool firstInRow, float rowRightEdge, float gap)
@@ -566,7 +638,7 @@ internal sealed partial class InventoryView
 
         if (ImGui.IsItemHovered())
         {
-            ImGui.SetTooltip("其他筛选条件仍然生效。隐藏的已选物品也会列入售卖或丢弃清单。");
+            ImGui.SetTooltip("其他筛选条件仍然生效。隐藏的已选物品也会参与转存等批量操作。");
         }
 
         var resetWidth = ImGui.CalcTextSize("重置筛选").X + (ImGui.GetStyle().FramePadding.X * 2f);
@@ -574,6 +646,8 @@ internal sealed partial class InventoryView
         if (ImGui.Button("重置筛选"u8))
         {
             this.model.ResetAllFilters();
+            this.categorySearch = string.Empty;
+            this.categoryMatches = null;
         }
     }
 

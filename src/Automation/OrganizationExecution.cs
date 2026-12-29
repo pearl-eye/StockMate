@@ -37,6 +37,7 @@ internal sealed class OrganizationExecution
     private readonly bool autoSort;
     private readonly Dictionary<string, OrganizationSlot[]> known = new(StringComparer.Ordinal);
     private readonly HashSet<string> changed = new(StringComparer.Ordinal);
+    private readonly HashSet<string> checkedTransferSources = new(StringComparer.Ordinal);
     private readonly DateTime started;
     private readonly List<string> transitNotes = [];
     private OrganizationTransfer? route;
@@ -54,15 +55,17 @@ internal sealed class OrganizationExecution
     private int sortFailures;
 
     internal OrganizationExecution(IOrganizationRuntime game, IReadOnlyList<OrganizationMoveEntry> selected,
-        bool autoSort, DateTime now)
+        bool autoSort, DateTime now, InventoryTransferPlan? transfer = null)
     {
         this.game = game;
         this.autoSort = autoSort;
         this.routes = selected.Select(e => new OrganizationTransfer(e)).ToList();
         this.Total = selected.Sum(e => (long)e.TotalQuantity);
         this.started = now;
+        this.TransferPlan = transfer;
     }
 
+    internal InventoryTransferPlan? TransferPlan { get; }
     internal OrganizationExecStatus Status { get; private set; } = OrganizationExecStatus.Running;
     internal string Step { get; private set; } = "正在准备分仓";
     internal AutomationTaskLog Log { get; } = new();
@@ -119,7 +122,7 @@ internal sealed class OrganizationExecution
         {
             if (this.stop)
             {
-                this.End(OrganizationExecStatus.Stopped, "已停止整理", now);
+                this.End(OrganizationExecStatus.Stopped, this.TransferPlan == null ? "已停止整理" : "已停止转存", now);
             }
             else if ((now - this.started).TotalMinutes >= 45)
             {
@@ -198,6 +201,11 @@ internal sealed class OrganizationExecution
             return;
         }
 
+        if (this.operation == Operation.Inspect && !this.CheckTransferTarget(this.key, live, now))
+        {
+            return;
+        }
+
         this.known[this.key] = live;
         if (this.operation == Operation.Sort)
         {
@@ -265,9 +273,13 @@ internal sealed class OrganizationExecution
         {
             this.Visit(null, Operation.Sort, this.changed.OrderByDescending(this.SameWindow).First());
         }
+        else if (this.TransferPlan != null && this.Completed != this.Total)
+        {
+            this.End(OrganizationExecStatus.Aborted, this.Completed == 0 ? "转存失败" : "部分物品未转存", now);
+        }
         else
         {
-            this.End(OrganizationExecStatus.Completed, "整理完成", now);
+            this.End(OrganizationExecStatus.Completed, this.TransferPlan == null ? "整理完成" : "转存完成", now);
         }
     }
 
@@ -276,6 +288,20 @@ internal sealed class OrganizationExecution
         this.route = route;
         this.operation = operation;
         this.key = key;
+    }
+
+    // 快捷转存只允许一个已确认的目标。首次打开比对预览，后续比对上次已核验的移动结果。
+    private bool CheckTransferTarget(string target, OrganizationSlot[] slots, DateTime now)
+    {
+        if (this.TransferPlan is not { } plan || (plan.Target.StorageKey == target
+            && (this.known.TryGetValue(target, out var last) ? last.SequenceEqual(slots) : plan.MatchesLiveTarget(slots))))
+        {
+            return true;
+        }
+
+        this.game.Capture(target);
+        this.End(OrganizationExecStatus.Aborted, "目标库存已变化，请重新预览", now);
+        return false;
     }
 
     private void Transfer(OrganizationTransfer task, DateTime now)
@@ -293,6 +319,11 @@ internal sealed class OrganizationExecution
         }
 
         this.entered = default;
+        if (!withdraw && !this.CheckTransferTarget(to, dst, now))
+        {
+            return;
+        }
+
         if (from != Bag)
         {
             this.known[from] = src;
@@ -302,6 +333,15 @@ internal sealed class OrganizationExecution
         {
             this.known[to] = dst;
         }
+        // 首次打开每个转存来源时，核对该仓库内所有将执行的格子。其他勾选行已变化时也不发出首条移动。
+        if (!deposit && this.TransferPlan != null && this.checkedTransferSources.Add(from)
+            && this.routes.Any(r => r.Source == from && !r.MatchesSlots(src, false)))
+        {
+            this.game.Capture(from);
+            this.End(OrganizationExecStatus.Aborted, $"{task.Item.SourceName}的物品已变化，请重新预览", now);
+            return;
+        }
+
         if (!task.MatchesSlots(src, deposit) || (withdraw && !task.MatchesSlots(dst, true)))
         {
             this.game.Capture(from);

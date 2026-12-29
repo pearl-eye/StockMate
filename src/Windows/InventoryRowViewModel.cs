@@ -112,6 +112,8 @@ internal sealed class InventoryRowViewModel
 
     public required uint ItemId { get; init; }
 
+    public uint UiCategoryId { get; init; }
+
     public string ItemName { get; set; } = string.Empty;
 
     public uint IconId { get; set; }
@@ -169,6 +171,43 @@ internal sealed class InventoryRowViewModel
     public Dictionary<int, int> QuantityByPage { get; } = [];
 
     public List<InventorySlotRef> Slots { get; } = [];
+
+    public IReadOnlyList<(int Page, int Slot, int Quantity)> GetTransferSlots()
+    {
+        if (this.Slots.Exists(s => s.Scope != this.Scope || s.RetainerKey != this.RetainerKey
+            || s.ItemId != this.ItemId || s.IsHq != this.IsHq))
+        {
+            return [];
+        }
+
+        return this.Slots.Select(static s => (s.Page, s.Slot, s.Quantity)).ToArray();
+    }
+
+    public bool HasOnlyOriginalSlots(InventoryRowViewModel original)
+    {
+        if (this.TotalQuantity > original.TotalQuantity || this.Slots.Count > original.Slots.Count)
+        {
+            return false;
+        }
+
+        if (this.Slots.SequenceEqual(original.Slots))
+        {
+            return true;
+        }
+
+        // 一个来源格可能要分几次填入目标堆叠。只保留原格中尚未搬走的部分。
+        var slots = new Dictionary<(int, int), int>();
+        foreach (var slot in original.Slots)
+        {
+            if (!slots.TryAdd((slot.Page, slot.Slot), slot.Quantity))
+            {
+                return false;
+            }
+        }
+
+        return this.Slots.TrueForAll(s => slots.Remove((s.Page, s.Slot), out var quantity)
+            && s.Quantity > 0 && s.Quantity <= quantity);
+    }
 
     public bool IsMaterialInScope { get; set; }
 

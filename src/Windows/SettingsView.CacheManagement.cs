@@ -49,6 +49,7 @@ internal sealed partial class SettingsView
     private CacheOverviewModel? cachedOverview;
     private CachedCharacterDetailModel? cachedDetail;
     private PendingCacheDeleteRequest? pendingDelete;
+    private (string? Character, DateTime Session) confirmationSession;
     private string? cacheFeedbackMessage;
     private bool cacheFeedbackIsError;
 
@@ -175,6 +176,7 @@ internal sealed partial class SettingsView
 
         var overviewNeedsRebuild = this.forceRefreshCacheView
             || this.cachedOverview is null
+            || this.cachedOverview.HasUnsavedChanges != inventory.HasUnsavedChanges
             || this.cachedCatalogRevision != catalogRev
             || this.cachedSnapshotRevision != snapRev
             || this.cachedLiveContextSignature != liveSig
@@ -333,7 +335,7 @@ internal sealed partial class SettingsView
                 ImGui.TableSetBgColor(ImGuiTableBgTarget.RowBg0, UiTheme.RgbU32(UiTheme.Current.Accent, 0.14f));
             }
 
-            ImGui.PushID(i);
+            ImGui.PushID(row.CharacterKey);
 
             ImGui.TableNextColumn();
             ImGui.AlignTextToFramePadding();

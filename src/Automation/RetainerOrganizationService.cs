@@ -60,6 +60,7 @@ public sealed partial class RetainerOrganizationService : IDisposable
 
     public OrganizationExecStatus Status => this.execution?.Status ?? OrganizationExecStatus.Idle;
     public bool IsRunning => this.Status == OrganizationExecStatus.Running;
+    internal InventoryTransferPlan? TransferPlan => this.execution?.TransferPlan;
     public OrganizationPlanMode ActiveMode { get; private set; }
     public int TotalPlannedEntries { get; private set; }
     public int CompletedMoves => this.execution?.CompletedMoves ?? 0;
@@ -134,6 +135,24 @@ public sealed partial class RetainerOrganizationService : IDisposable
 
     public bool TryStart(OrganizationPlanMode mode, IReadOnlyList<OrganizationMoveEntry> selectedEntries,
         out string message, bool autoSortRetainers = true)
+        => this.TryStartCore(mode, selectedEntries, out message, autoSortRetainers, null);
+
+    internal bool TryStart(InventoryTransferPlan transfer, out string message)
+    {
+        if (this.inventory.CurrentSnapshot?.CharacterKey != transfer.CharacterKey
+            || this.inventory.SessionStartedAtUtc != transfer.Session)
+        {
+            message = "角色已切换，请重新勾选物品。";
+            return false;
+        }
+
+        var mode = transfer.Moves.All(e => e.SourceScope == InventoryScope.PlayerBag)
+            ? OrganizationPlanMode.BagToRetainers : OrganizationPlanMode.CrossRetainerReorganize;
+        return this.TryStartCore(mode, transfer.Moves, out message, false, transfer);
+    }
+
+    private bool TryStartCore(OrganizationPlanMode mode, IReadOnlyList<OrganizationMoveEntry> selectedEntries,
+        out string message, bool autoSortRetainers, InventoryTransferPlan? transfer)
     {
         if (!this.Validate(selectedEntries, out var access, out message))
         {
@@ -144,7 +163,7 @@ public sealed partial class RetainerOrganizationService : IDisposable
         this.TotalPlannedEntries = selectedEntries.Count;
         this.windows.Begin(access.Bell, access.Saddle, access.Premium);
         this.runtime = new Runtime(this, access, selectedEntries);
-        this.execution = new OrganizationExecution(this.runtime, selectedEntries, autoSortRetainers, DateTime.UtcNow);
+        this.execution = new OrganizationExecution(this.runtime, selectedEntries, autoSortRetainers, DateTime.UtcNow, transfer);
         this.inventory.SuspendPassiveRetainerScan = true;
         this.inventory.SuspendPassiveLocalScan = true;
         this.framework.Update += this.OnFrameworkUpdate;

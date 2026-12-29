@@ -208,7 +208,7 @@ public static class StockMateIpcPlanner
         CharacterInventorySnapshot? snapshot,
         InventoryLiveContext? liveContext)
     {
-        if (snapshot is null || liveContext is null || !liveContext.RetainerListReady || liveContext.LiveRetainers is null)
+        if (snapshot is null || liveContext is not { RetainerListReady: true, RetainerListComplete: true, LiveRetainers: not null })
         {
             return false;
         }

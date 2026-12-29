@@ -469,76 +469,61 @@ public sealed partial class InventoryCacheStore
         CancellationToken cancellationToken)
     {
         var hasMeaningful = HasMeaningfulData(snapshot);
-        backupTempPath = $"{this.backupPath}.{token}.cleanup.tmp";
-        File.Copy(primaryTempPath, backupTempPath, overwrite: true);
+        var primary = (Path: this.filePath, Temp: primaryTempPath, BeforeReplace: this.BeforePrimaryReplaceHook);
+        var backup = (Path: this.backupPath, Temp: $"{this.backupPath}.{token}.cleanup.tmp", BeforeReplace: this.BeforeBackupReplaceHook);
+        backupTempPath = backup.Temp;
+        File.Copy(primary.Temp, backup.Temp);
         cancellationToken.ThrowIfCancellationRequested();
 
-        if (this.primaryOnDiskVerifiedValid && this.HasNonEmptyFile(this.filePath))
+        // 最后替换当前可信的一份。先保留另一份的原状，回滚时不能依赖可能已被锁定的文件。
+        var (first, second) = this.primaryOnDiskVerifiedValid && this.HasNonEmptyFile(this.filePath)
+            ? (backup, primary)
+            : (primary, backup);
+        string? rollbackPath = File.Exists(first.Path) ? $"{first.Path}.{token}.rollback.tmp" : null;
+        var firstReplaced = false;
+        try
         {
-            // 当前主文件已验证健康：先替换 .bak，再替换主文件；若主文件替换失败，再从原主文件尽力还原 .bak。
-            this.BeforeBackupReplaceHook?.Invoke();
-            MoveWithRetry(backupTempPath, this.backupPath);
+            if (rollbackPath is not null)
+            {
+                File.Copy(first.Path, rollbackPath);
+            }
+
+            first.BeforeReplace?.Invoke();
+            MoveWithRetry(first.Temp, first.Path);
+            firstReplaced = true;
+            second.BeforeReplace?.Invoke();
+            MoveWithRetry(second.Temp, second.Path);
             backupTempPath = null;
-
-            try
-            {
-                this.BeforePrimaryReplaceHook?.Invoke();
-                MoveWithRetry(primaryTempPath, this.filePath);
-            }
-            catch
-            {
-                this.TryRestoreFileBestEffort(this.filePath, this.backupPath, $"{this.backupPath}.{token}.rollback.tmp");
-                throw;
-            }
         }
-        else
+        catch when (firstReplaced)
         {
-            // 恢复态（尚无已验证健康主文件，仅依赖 .bak）：先替换主文件，再替换 .bak；若 .bak 失败则还原主文件。
-            this.BeforePrimaryReplaceHook?.Invoke();
-            MoveWithRetry(primaryTempPath, this.filePath);
-
             try
             {
-                this.BeforeBackupReplaceHook?.Invoke();
-                MoveWithRetry(backupTempPath, this.backupPath);
-                backupTempPath = null;
-            }
-            catch
-            {
-                if (this.HasNonEmptyFile(this.backupPath))
+                if (rollbackPath is null)
                 {
-                    this.TryRestoreFileBestEffort(this.backupPath, this.filePath, $"{this.filePath}.{token}.rollback.tmp");
+                    File.Delete(first.Path);
                 }
                 else
                 {
-                    TryDeleteSilent(this.filePath);
+                    MoveWithRetry(rollbackPath, first.Path);
                 }
-
-                throw;
             }
+            catch (Exception ex)
+            {
+                var recovery = rollbackPath is null ? string.Empty : $" 原文件副本：{rollbackPath}";
+                rollbackPath = null;
+                this.logWarning?.Invoke($"[StockMate] 清理失败后未能还原 {first.Path}：{ex.Message}{recovery}");
+            }
+
+            throw;
+        }
+        finally
+        {
+            TryDeleteSilent(rollbackPath);
         }
 
         this.primaryOnDiskVerifiedValid = hasMeaningful;
         this.backupOnDiskVerifiedValid = hasMeaningful;
-    }
-
-    private void TryRestoreFileBestEffort(string sourcePath, string destinationPath, string tempPath)
-    {
-        try
-        {
-            if (!this.HasNonEmptyFile(sourcePath))
-            {
-                return;
-            }
-
-            File.Copy(sourcePath, tempPath, overwrite: true);
-            MoveWithRetry(tempPath, destinationPath);
-        }
-        catch (Exception ex)
-        {
-            this.logWarning?.Invoke($"[StockMate] 清理落盘失败后还原备份状态未完全成功：{ex.Message}");
-            TryDeleteSilent(tempPath);
-        }
     }
 
     private bool HasNonEmptyFile(string path)

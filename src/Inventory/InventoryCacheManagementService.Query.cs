@@ -530,6 +530,12 @@ public sealed partial class InventoryCacheManagementService
             return (cachedOrder, CacheContainerCategoryStatus.Unconfirmed, "雇员列表未同步", false, "雇员列表尚未加载完成，暂无法确认状态。");
         }
 
+        if (!liveContext.RetainerListComplete)
+        {
+            return (cachedOrder, CacheContainerCategoryStatus.Unconfirmed, "雇员列表未完整加载", false,
+                "雇员列表仅加载了一部分，已保留记录以防误删。");
+        }
+
         if (liveContext.LiveRetainers.TryGetValue(key, out var liveState))
         {
             if (!liveState.IsAvailable)
@@ -551,12 +557,6 @@ public sealed partial class InventoryCacheManagementService
                 eqFresh ? "本次登录已扫描装备" : (isEquipmentOnly ? "历史装备记录" : "历史记录"),
                 false,
                 "当前角色在用雇员无需在此清理。");
-        }
-
-        if (!liveContext.RetainerListComplete)
-        {
-            return (cachedOrder, CacheContainerCategoryStatus.Unconfirmed, "雇员列表未完整加载", false,
-                "雇员列表仅加载了一部分，已保留记录以防误删。");
         }
 
         if (liveContext.LiveRetainers.Count == 0)

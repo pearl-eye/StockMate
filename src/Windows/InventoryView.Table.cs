@@ -156,16 +156,16 @@ internal sealed partial class InventoryView
                     ImGui.PushID(row.SelectionKey);
 
                     ImGui.TableNextColumn();
-                    if (row.IsProtected)
+                    if (row.IsProtected && !this.model.TransferOnly)
                     {
                         ImGui.AlignTextToFramePadding();
                         UiFormat.DrawColoredText(UiFormat.ColorGold, "保护");
                         if (ImGui.IsItemHovered())
                         {
-                            var protTip = row.IsAutoProtectedBySpecialWeapon
-                                ? $"特殊武器（{row.SpecialWeaponClassificationText}）已自动保护，无法勾选、售卖或丢弃。\n右键选择「强制可精简」可单独解除自动保护。"
-                                : "已加入白名单，无法勾选、售卖或丢弃。\n右键选择「移出所有白名单分组」可解除白名单保护。";
-                            ImGui.SetTooltip(protTip);
+                            var protection = row.IsAutoProtectedBySpecialWeapon
+                                ? $"特殊武器（{row.SpecialWeaponClassificationText}）已自动保护"
+                                : "物品已加入白名单";
+                            ImGui.SetTooltip($"{protection}，无法售卖或丢弃。\n开启“仅转存”可勾选此物品。");
                         }
 
                         if (ImGui.IsItemClicked(ImGuiMouseButton.Right))
@@ -193,6 +193,11 @@ internal sealed partial class InventoryView
                             {
                                 this.RequestSelected();
                             }
+                        }
+
+                        if (row.IsProtected && ImGui.IsItemHovered())
+                        {
+                            ImGui.SetTooltip("转存后仍受保护。");
                         }
                     }
 
