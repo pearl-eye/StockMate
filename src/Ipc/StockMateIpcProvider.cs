@@ -29,6 +29,9 @@ public sealed class StockMateIpcProvider : IDisposable
     public const string IpcStopWithdraw = "StockMate.StopWithdraw";
     public const string IpcEnsureLocalInventory = "StockMate.EnsureLocalInventory";
     public const string IpcCancelLocalInventory = "StockMate.CancelLocalInventory";
+    public const string IpcStartLocalInventoryRefresh = "StockMate.StartLocalInventoryRefresh";
+    public const string IpcGetLocalInventoryRefreshStatus = "StockMate.GetLocalInventoryRefreshStatus";
+    public const string IpcCancelLocalInventoryRefresh = "StockMate.CancelLocalInventoryRefresh";
     public const string IpcInventoryRevision = "StockMate.InventoryRevision";
 
     private static readonly GameInventoryType[] BagTypes =
@@ -99,6 +102,9 @@ public sealed class StockMateIpcProvider : IDisposable
     private readonly ICallGateProvider<object> stopWithdrawProvider;
     private readonly ICallGateProvider<string> ensureLocalInventoryProvider;
     private readonly ICallGateProvider<object> cancelLocalInventoryProvider;
+    private readonly ICallGateProvider<string> startLocalRefreshProvider;
+    private readonly ICallGateProvider<string, string> localRefreshStatusProvider;
+    private readonly ICallGateProvider<string, bool> cancelLocalRefreshProvider;
     private readonly ICallGateProvider<long> inventoryRevisionProvider;
 
     private bool disposed;
@@ -131,6 +137,9 @@ public sealed class StockMateIpcProvider : IDisposable
         this.stopWithdrawProvider = pluginInterface.GetIpcProvider<object>(IpcStopWithdraw);
         this.ensureLocalInventoryProvider = pluginInterface.GetIpcProvider<string>(IpcEnsureLocalInventory);
         this.cancelLocalInventoryProvider = pluginInterface.GetIpcProvider<object>(IpcCancelLocalInventory);
+        this.startLocalRefreshProvider = pluginInterface.GetIpcProvider<string>(IpcStartLocalInventoryRefresh);
+        this.localRefreshStatusProvider = pluginInterface.GetIpcProvider<string, string>(IpcGetLocalInventoryRefreshStatus);
+        this.cancelLocalRefreshProvider = pluginInterface.GetIpcProvider<string, bool>(IpcCancelLocalInventoryRefresh);
         this.inventoryRevisionProvider = pluginInterface.GetIpcProvider<long>(IpcInventoryRevision);
 
         this.apiVersionProvider.RegisterFunc(GetApiVersion);
@@ -145,6 +154,9 @@ public sealed class StockMateIpcProvider : IDisposable
         this.stopWithdrawProvider.RegisterAction(this.HandleStopWithdraw);
         this.ensureLocalInventoryProvider.RegisterFunc(this.HandleEnsureLocalInventory);
         this.cancelLocalInventoryProvider.RegisterAction(this.HandleCancelLocalInventory);
+        this.startLocalRefreshProvider.RegisterFunc(this.HandleStartLocalRefresh);
+        this.localRefreshStatusProvider.RegisterFunc(this.HandleLocalRefreshStatus);
+        this.cancelLocalRefreshProvider.RegisterFunc(this.HandleCancelLocalRefresh);
         this.inventoryRevisionProvider.RegisterFunc(this.HandleInventoryRevision);
     }
 
@@ -168,6 +180,9 @@ public sealed class StockMateIpcProvider : IDisposable
         this.stopWithdrawProvider.UnregisterAction();
         this.ensureLocalInventoryProvider.UnregisterFunc();
         this.cancelLocalInventoryProvider.UnregisterAction();
+        this.startLocalRefreshProvider.UnregisterFunc();
+        this.localRefreshStatusProvider.UnregisterFunc();
+        this.cancelLocalRefreshProvider.UnregisterFunc();
         this.inventoryRevisionProvider.UnregisterFunc();
     }
 
@@ -254,6 +269,17 @@ public sealed class StockMateIpcProvider : IDisposable
     private string HandleEnsureLocalInventory() =>
         this.RunOnMainThreadSafe(this.plugin.LocalInventory.Ensure, () => "Failed");
 
+    private string HandleStartLocalRefresh() => this.RunOnMainThreadSafe(
+        () => StockMateIpcJson.Serialize(this.plugin.LocalInventory.StartRefresh()),
+        () => StockMateIpcJson.Serialize(new IpcLocalInventoryStart(false, "", "Failed", "启动库存刷新失败。")));
+
+    private string HandleLocalRefreshStatus(string? id) => this.RunOnMainThreadSafe(
+        () => StockMateIpcJson.Serialize(this.plugin.LocalInventory.GetRefreshStatus(id)),
+        () => StockMateIpcJson.Serialize(IpcLocalInventoryStatus.Empty(id ?? "", "Failed", "读取刷新状态失败。")));
+
+    private bool HandleCancelLocalRefresh(string? id) => this.RunOnMainThreadSafe(
+        () => this.plugin.LocalInventory.CancelRefresh(id), () => false);
+
     private void HandleCancelLocalInventory()
     {
         this.RunOnMainThreadSafe(() =>
@@ -293,7 +319,7 @@ public sealed class StockMateIpcProvider : IDisposable
         }
 
         var liveBag = new Dictionary<uint, (int Nq, int Hq)>();
-        var hasLiveBag = this.TryReadLiveScopedCounts(InventoryScope.PlayerBag, BagTypes, wantedSet, liveBag);
+        var hasLiveBag = this.TryReadLiveScopedCounts(BagTypes, wantedSet, liveBag);
 
         var liveArmory = new Dictionary<uint, int>();
         var hasLiveArmory = InventoryScanService.AreAllArmoryAndEquippedLoaded();
@@ -314,9 +340,10 @@ public sealed class StockMateIpcProvider : IDisposable
         }
 
         var liveSaddle = new Dictionary<uint, (int Nq, int Hq)>();
-        var hasLiveSaddle = this.TryReadLiveScopedCounts(InventoryScope.SaddleBag, SaddleTypes, wantedSet, liveSaddle);
-        var hasLivePremiumSaddle = liveContext.PremiumSaddleBagAvailable != false
-            && this.TryReadLiveScopedCounts(InventoryScope.PremiumSaddleBag, PremiumSaddleTypes, wantedSet, liveSaddle);
+        var unlocked = this.plugin.LocalInventory.SaddleBagUnlocked != false;
+        var hasLiveSaddle = unlocked && this.TryReadLiveScopedCounts(SaddleTypes, wantedSet, liveSaddle);
+        var hasLivePremiumSaddle = unlocked && liveContext.PremiumSaddleBagAvailable != false
+            && this.TryReadLiveScopedCounts(PremiumSaddleTypes, wantedSet, liveSaddle);
 
         var liveRetainerEquipped = new HashSet<uint>();
         var hasLiveRetainerEquipped = false;
@@ -416,37 +443,45 @@ public sealed class StockMateIpcProvider : IDisposable
             },
             liveRetainerMap,
             liveActiveRetainer,
-            liveContext);
+            liveContext,
+            unlocked);
 
         return StockMateIpcJson.Serialize(response);
     }
 
     private bool TryReadLiveScopedCounts(
-        InventoryScope scope,
         GameInventoryType[] types,
         HashSet<uint> wantedSet,
         Dictionary<uint, (int Nq, int Hq)> accumulator)
     {
-        RetainerAddonHelper.CountEmptySlotsInScope(scope, out var ready);
-        if (!ready)
-        {
-            return false;
-        }
-
+        // 普通和高级鞍囊共用合计结果，任一类别读取失败时只回退该类别的完整快照。
+        var counts = new Dictionary<uint, (int Nq, int Hq)>();
         foreach (var type in types)
         {
-            foreach (var item in this.gameInventory.GetInventoryItems(type))
+            var page = this.plugin.Inventory.ReadLocalPage(type);
+            if (page.IsEmpty)
             {
-                if (item.IsEmpty || item.Quantity <= 0 || !wantedSet.Contains(item.BaseItemId))
+                return false;
+            }
+
+            foreach (var item in page)
+            {
+                if (item.IsEmpty || !wantedSet.Contains(item.BaseItemId))
                 {
                     continue;
                 }
 
-                accumulator.TryGetValue(item.BaseItemId, out var cur);
-                accumulator[item.BaseItemId] = item.IsHq
+                counts.TryGetValue(item.BaseItemId, out var cur);
+                counts[item.BaseItemId] = item.IsHq
                     ? (cur.Nq, cur.Hq + item.Quantity)
                     : (cur.Nq + item.Quantity, cur.Hq);
             }
+        }
+
+        foreach (var (id, count) in counts)
+        {
+            var previous = accumulator.GetValueOrDefault(id);
+            accumulator[id] = (previous.Nq + count.Nq, previous.Hq + count.Hq);
         }
 
         return true;

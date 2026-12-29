@@ -212,12 +212,48 @@ public sealed partial class InventoryScanService
         return new RetainerEquippedCapture(isLoaded, sortedIds);
     }
 
+    private bool TryCaptureLocalScope(InventoryScope scope, GameInventoryType[] types, out string reason)
+    {
+        if (!this.IsCurrentCharacterReady)
+        {
+            reason = "角色库存尚未就绪。";
+            return false;
+        }
+
+        if (HasPendingInventoryOperations())
+        {
+            reason = "正在等待游戏完成库存操作。";
+            return false;
+        }
+
+        if (scope == InventoryScope.PremiumSaddleBag && TryGetPremiumSaddleBagAvailability() is not true)
+        {
+            reason = "无法确认高级陆行鸟鞍囊已开通。";
+            return false;
+        }
+
+        var captured = this.TryRefreshPlayerScopeAtomic(scope, types, DateTime.UtcNow, out var failedPage);
+        reason = captured ? string.Empty : failedPage > 0
+            ? $"{InventoryKeys.GetScopeTitle(scope)}第 {failedPage} 页尚未完整加载。"
+            : $"无法更新{InventoryKeys.GetScopeTitle(scope)}缓存。";
+        return captured;
+    }
+
     private bool TryRefreshPlayerScopeAtomic(
         InventoryScope scope,
         GameInventoryType[] types,
         DateTime now,
+        bool? forceTimestampOverride = null) =>
+        this.TryRefreshPlayerScopeAtomic(scope, types, now, out _, forceTimestampOverride);
+
+    private bool TryRefreshPlayerScopeAtomic(
+        InventoryScope scope,
+        GameInventoryType[] types,
+        DateTime now,
+        out int failedPage,
         bool? forceTimestampOverride = null)
     {
+        failedPage = 0;
         if (this.CurrentSnapshot is null)
         {
             return false;
@@ -227,8 +263,9 @@ public sealed partial class InventoryScanService
         var pageItems = new List<ItemStackSnapshot>[types.Length];
         for (var i = 0; i < types.Length; i++)
         {
-            if (!this.TryReadContainer(types[i], out var items, requireLoadedFlag: true))
+            if (!this.TryReadContainer(types[i], out var items, localPage: true))
             {
+                failedPage = i + 1;
                 this.lifecycle.RecordScopeRefreshFailed(scope, now);
                 return false;
             }
@@ -307,16 +344,19 @@ public sealed partial class InventoryScanService
         }
     }
 
-    private bool TryReadContainer(GameInventoryType type, out List<ItemStackSnapshot> items, bool requireLoadedFlag = true)
+    private bool TryReadContainer(
+        GameInventoryType type,
+        out List<ItemStackSnapshot> items,
+        bool requireLoadedFlag = true,
+        bool localPage = false)
     {
         items = [];
-        var readable = requireLoadedFlag ? IsContainerLoaded(type) : IsContainerAvailable(type);
-        if (!readable)
+        if (!localPage && !(requireLoadedFlag ? IsContainerLoaded(type) : IsContainerAvailable(type)))
         {
             return false;
         }
 
-        var inventoryItems = this.gameInventory.GetInventoryItems(type);
+        var inventoryItems = localPage ? this.ReadLocalPage(type) : this.gameInventory.GetInventoryItems(type);
         // 空仓库仍有物品格。没有任何格子表示容器尚不可读。
         if (inventoryItems.IsEmpty)
         {
@@ -539,6 +579,34 @@ public sealed partial class InventoryScanService
         }
 
         return state->HasPremiumSaddlebag;
+    }
+
+    // 采集和 IPC 查询采用同一套页面完整性检查。空 Span 表示读取失败。
+    internal unsafe ReadOnlySpan<GameInventoryItem> ReadLocalPage(GameInventoryType type)
+    {
+        var manager = InventoryManager.Instance();
+        var page = manager is null ? null : manager->GetInventoryContainer((InventoryType)type);
+        if (page is null || page->Type != (InventoryType)type
+            || !InventoryValidityEvaluator.IsLocalPageReady(page->IsLoaded, page->Items is not null, page->Size))
+        {
+            return default;
+        }
+
+        var items = this.gameInventory.GetInventoryItems(type);
+        if (items.Length != InventoryValidityEvaluator.LocalPageSize)
+        {
+            return default;
+        }
+
+        foreach (var item in items)
+        {
+            if (!item.IsEmpty && (item.Quantity <= 0 || item.BaseItemId == 0))
+            {
+                return default;
+            }
+        }
+
+        return items;
     }
 
     internal static unsafe bool IsContainerLoaded(GameInventoryType type)

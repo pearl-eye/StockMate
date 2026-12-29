@@ -209,8 +209,9 @@ public sealed class Plugin : IAsyncDalamudPlugin
             this.BellInteract,
             () => this.IsAnyOtherAutomationRunning(this.IpcWithdraw));
         this.LocalInventory = new LocalInventoryService(
-            framework, clientState, playerState, condition, gameGui, this.Inventory,
-            () => this.IsAnyOtherAutomationRunning(this.LocalInventory), log);
+            new LocalInventoryRuntime(framework, clientState, playerState, condition, gameGui, this.Inventory,
+                () => this.IsAnyOtherAutomationRunning(this.LocalInventory)),
+            this.PrintNotice, ex => log.Error(ex, "[StockMate] 刷新背包和鞍囊时出现异常。"));
         this.ipcProvider = new StockMateIpcProvider(
             pluginInterface,
             this,
@@ -419,7 +420,7 @@ public sealed class Plugin : IAsyncDalamudPlugin
         this.pluginInterface.UiBuilder.OpenMainUi -= this.OpenMainWindow;
         this.commandManager.RemoveHandler(CommandName);
         this.ipcProvider.Dispose();
-        this.LocalInventory.Dispose();
+        await this.LocalInventory.DisposeAsync().ConfigureAwait(false);
         this.IpcWithdraw.Dispose();
         this.bagContextMenu.Dispose();
         this.UiFont.Dispose();
