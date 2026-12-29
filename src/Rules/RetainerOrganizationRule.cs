@@ -65,6 +65,13 @@ public enum OrganizationVerdictFilter
     KeepAndPriorityOnly = 4,
 }
 
+internal enum WhitelistMatchMode
+{
+    All,
+    Selected,
+    None,
+}
+
 /// <summary>
 /// 单条分仓规则：支持按五大物品分类、通用筛选条件与指定物品列表匹配，并可分配一个或多个仓库（雇员仓库或陆行鸟鞍囊）组成容量池。
 /// </summary>
@@ -129,6 +136,14 @@ public sealed partial class RetainerOrganizationRule
 
     public List<string> WhitelistGroupIds { get; set; } = [];
 
+    // 旧规则未指定分组时包含全部白名单与特殊武器。清空已有选择后，保留空条件，防止扩大范围。
+    public bool RequireWhitelistSelection { get; set; }
+
+    internal WhitelistMatchMode WhitelistMode =>
+        this.IncludeSpecialWeapons || this.WhitelistGroupIds.Count > 0
+            ? WhitelistMatchMode.Selected
+            : this.RequireWhitelistSelection ? WhitelistMatchMode.None : WhitelistMatchMode.All;
+
     public List<uint> UiCategoryIds { get; set; } = [];
 
     public string NameKeywords { get; set; } = string.Empty;
@@ -150,6 +165,24 @@ public sealed partial class RetainerOrganizationRule
     public double? MaxDifficultyScore { get; set; }
 
     public string WhitelistNoteKeyword { get; set; } = string.Empty;
+
+    internal void RemoveWhitelistGroups(string? groupId = null)
+    {
+        if (this.WhitelistGroupIds.RemoveAll(id => groupId is null || id == groupId) > 0)
+        {
+            this.RequireWhitelistSelection = true;
+        }
+    }
+
+    internal void SetSpecialWeaponSelection(bool selected)
+    {
+        if (this.IncludeSpecialWeapons && !selected)
+        {
+            this.RequireWhitelistSelection = true;
+        }
+
+        this.IncludeSpecialWeapons = selected;
+    }
 
     public static bool IsCraftingMaterialCategoryGroup(MaterialCategoryGroup group) => (int)group is >= 1 and <= 6;
 
@@ -292,12 +325,14 @@ public sealed partial class RetainerOrganizationRule
             ? (IsCollectibleUiCategoryId(uiCategoryId) && this.CollectibleSubCategoryIds.Contains(uiCategoryId))
                 || (ItemCategoryTaxonomy.IsCollectibleSpecialSubtype(specialSubtype) && this.CollectibleSpecialSubtypes.Contains(specialSubtype))
             : IsCollectibleUiCategoryId(uiCategoryId) || ItemCategoryTaxonomy.IsCollectibleSpecialSubtype(specialSubtype),
-        MaterialCategoryGroup.WhitelistBundle => this.IncludeSpecialWeapons || this.WhitelistGroupIds.Count > 0
-            ? (this.IncludeSpecialWeapons && this.MatchesSpecialWeapon(swGroup, swRole))
-                || (this.WhitelistGroupIds.Count > 0
-                    && itemWhitelistGroupIds is { Count: > 0 }
-                    && itemWhitelistGroupIds.Any(id => this.WhitelistGroupIds.Contains(id, StringComparer.Ordinal)))
-            : isWhitelisted || swGroup.HasValue,
+        MaterialCategoryGroup.WhitelistBundle => this.WhitelistMode switch
+        {
+            WhitelistMatchMode.All => isWhitelisted || swGroup.HasValue,
+            WhitelistMatchMode.Selected => (this.IncludeSpecialWeapons && this.MatchesSpecialWeapon(swGroup, swRole))
+                || (isWhitelisted && itemWhitelistGroupIds is { Count: > 0 }
+                    && itemWhitelistGroupIds.Any(this.WhitelistGroupIds.Contains)),
+            _ => false,
+        },
         MaterialCategoryGroup.Remaining => this.RemainingSubCategoryIds.Count > 0 || this.RemainingSpecialSubtypes.Count > 0
             ? (ItemCategoryTaxonomy.IsRemainingNativeUiCategoryId(uiCategoryId) && this.RemainingSubCategoryIds.Contains(uiCategoryId))
                 || (ItemCategoryTaxonomy.IsRemainingSpecialSubtype(specialSubtype) && this.RemainingSpecialSubtypes.Contains(specialSubtype))
@@ -365,6 +400,38 @@ public sealed partial class RetainerOrganizationRule
     {
         var trimmed = (this.Name ?? string.Empty).Trim();
         return trimmed.Length > 0 ? trimmed : this.FormatConditionSummary(resolveUiCategoryName, resolveItemName, resolveWhitelistGroupName);
+    }
+
+    internal string FormatWhitelistSelection(Func<string, string>? resolveGroupName)
+    {
+        if (this.WhitelistMode == WhitelistMatchMode.All)
+        {
+            return "全部白名单与特殊武器";
+        }
+
+        if (this.WhitelistMode == WhitelistMatchMode.None)
+        {
+            return "白名单与保护组（未选择，暂不匹配）";
+        }
+
+        var parts = new List<string>();
+        if (this.IncludeSpecialWeapons)
+        {
+            var filters = new List<string>();
+            if (this.SpecialWeaponGroups.Count > 0)
+                filters.Add(string.Join("、", this.SpecialWeaponGroups.Distinct().Select(SpecialWeaponClassification.GetGroupDisplayName)));
+            if (this.SpecialWeaponRoles.Count > 0)
+                filters.Add(string.Join("、", this.SpecialWeaponRoles.Distinct().Select(ItemCategoryTaxonomy.GetSpecialWeaponRoleDisplayName)));
+            parts.Add(filters.Count > 0 ? $"特殊武器（{string.Join(" · ", filters)}）" : "特殊武器");
+        }
+
+        foreach (var groupId in this.WhitelistGroupIds.Distinct(StringComparer.Ordinal))
+        {
+            parts.Add(resolveGroupName?.Invoke(groupId)
+                ?? (groupId == BuiltInWhitelistGroups.DefaultGroupId ? BuiltInWhitelistGroups.DefaultGroupName : "白名单分组"));
+        }
+
+        return FormatTruncatedList(parts, 6);
     }
 
     public string FormatConditionSummary(
@@ -458,33 +525,7 @@ public sealed partial class RetainerOrganizationRule
             }
             else if (group == MaterialCategoryGroup.WhitelistBundle)
             {
-                if (!this.IncludeSpecialWeapons && this.WhitelistGroupIds.Count == 0)
-                {
-                    otherCategories.Add("全部白名单与特殊武器");
-                }
-                else
-                {
-                    var wlParts = new List<string>();
-                    if (this.IncludeSpecialWeapons)
-                    {
-                        var swParts = new List<string>();
-                        if (this.SpecialWeaponGroups.Count > 0)
-                            swParts.Add(string.Join("、", this.SpecialWeaponGroups.Distinct().Select(SpecialWeaponClassification.GetGroupDisplayName)));
-                        if (this.SpecialWeaponRoles.Count > 0)
-                            swParts.Add(string.Join("、", this.SpecialWeaponRoles.Distinct().Select(ItemCategoryTaxonomy.GetSpecialWeaponRoleDisplayName)));
-                        wlParts.Add(swParts.Count > 0 ? $"特殊武器（{string.Join(" · ", swParts)}）" : "特殊武器");
-                    }
-
-                    foreach (var gid in this.WhitelistGroupIds.Where(static g => !string.IsNullOrWhiteSpace(g)).Distinct(StringComparer.Ordinal))
-                    {
-                        var gName = resolveWhitelistGroupName?.Invoke(gid);
-                        wlParts.Add(string.IsNullOrWhiteSpace(gName)
-                            ? (gid == BuiltInWhitelistGroups.DefaultGroupId ? BuiltInWhitelistGroups.DefaultGroupName : gid)
-                            : gName);
-                    }
-
-                    otherCategories.Add(wlParts.Count > 0 ? FormatTruncatedList(wlParts, 6) : "白名单与保护组");
-                }
+                otherCategories.Add(this.FormatWhitelistSelection(resolveWhitelistGroupName));
             }
             else if (group == MaterialCategoryGroup.Remaining)
             {
@@ -562,6 +603,7 @@ public sealed partial class RetainerOrganizationRule
         SpecialWeaponGroups = [.. this.SpecialWeaponGroups],
         SpecialWeaponRoles = [.. this.SpecialWeaponRoles],
         WhitelistGroupIds = [.. this.WhitelistGroupIds],
+        RequireWhitelistSelection = this.RequireWhitelistSelection,
         UiCategoryIds = [.. this.UiCategoryIds],
         NameKeywords = this.NameKeywords,
         TargetItemIds = [.. this.TargetItemIds],

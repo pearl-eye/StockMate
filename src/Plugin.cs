@@ -1,5 +1,6 @@
 using StockMate.Market;
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Dalamud.Game.Command;
@@ -68,8 +69,8 @@ public sealed class Plugin : IAsyncDalamudPlugin
         this.Configuration = this.configStore.Load(() => pluginInterface.GetPluginConfig() as Configuration);
         this.Market = new MarketPriceService(pluginInterface.ConfigDirectory.FullName, this.Configuration.Market, this.VersionText);
         this.Policy = this.Configuration.CreatePolicy();
-        this.ManualOverrides = this.Configuration.CreateManualOverrides();
         this.OrganizationRules = this.Configuration.CreateOrganizationStore();
+        this.ManualOverrides = this.Configuration.CreateManualOverrides(this.OrganizationRules);
         this.SaveConfiguration(userInitiated: false);
 
         var store = new InventoryCacheStore(pluginInterface.ConfigDirectory.FullName, log);
@@ -280,15 +281,9 @@ public sealed class Plugin : IAsyncDalamudPlugin
     /// </summary>
     public bool IsItemProtected(uint itemId)
     {
-        var manual = this.ManualOverrides.Get(itemId);
-        if (manual?.IsProtected == true)
-        {
-            return true;
-        }
-
-        return this.Configuration.AutoProtectSpecialWeapons
-            && manual?.VerdictOverride != ManualVerdictOverride.ForceLowDifficulty
-            && this.SpecialWeapons.IsSpecialWeapon(itemId);
+        return ManualOverrideEvaluator.IsProtected(
+            this.ManualOverrides.Get(itemId),
+            this.Configuration.AutoProtectSpecialWeapons && this.SpecialWeapons.IsSpecialWeapon(itemId));
     }
 
     public RetainerAutoScanService RetainerAutoScan { get; }
@@ -352,6 +347,20 @@ public sealed class Plugin : IAsyncDalamudPlugin
     public void PrintNotice(string message)
     {
         this.chatGui.Print($"[StockMate] {message}");
+    }
+
+    internal WhitelistAddResult AddToWhitelist(
+        IEnumerable<uint> itemIds,
+        string groupId = BuiltInWhitelistGroups.DefaultGroupId,
+        string? note = null)
+    {
+        var result = this.ManualOverrides.AddRangeToGroup(itemIds, groupId, note);
+        if (result.Changed)
+        {
+            this.SaveConfiguration();
+        }
+
+        return result;
     }
 
     public void SaveConfiguration() => this.SaveConfiguration(userInitiated: true);

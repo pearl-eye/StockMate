@@ -586,7 +586,10 @@ internal sealed partial class WhitelistView
         }
 
         var before = this.selectedItemIds.Count;
-        var validIds = allRows.Select(static r => r.Entry.ItemId).ToHashSet();
+        var validIds = allRows
+            .Where(r => !this.IsViewingCustomGroup || r.Entry.GroupIds.Contains(this.activeGroupFilterId, StringComparer.Ordinal))
+            .Select(static r => r.Entry.ItemId)
+            .ToHashSet();
         this.selectedItemIds.IntersectWith(validIds);
         if (this.selectedItemIds.Count != before)
         {

@@ -81,8 +81,9 @@ public sealed class BagContextMenuService : IDisposable
             IsSubmenu = true,
             OnClicked = click => Invoke(() =>
             {
-                var isProtected = this.plugin.ManualOverrides.IsProtected(itemId);
-                var label = isProtected ? "移出所有白名单分组" : "加入默认白名单";
+                var store = this.plugin.ManualOverrides;
+                var isProtected = store.IsProtected(itemId);
+                var label = isProtected ? "移出所有白名单分组" : $"加入白名单「{store.DefaultGroup.Name}」";
                 List<IMenuItem> choices =
                 [
                     new MenuItem
@@ -90,7 +91,11 @@ public sealed class BagContextMenuService : IDisposable
                         Name = label,
                         OnClicked = _ => Invoke(() =>
                         {
-                            this.plugin.ManualOverrides.SetProtected(itemId, !isProtected);
+                            if (!store.SetProtected(itemId, !isProtected))
+                            {
+                                return;
+                            }
+
                             this.plugin.SaveConfiguration();
                             var name = this.plugin.Inventory.GetItemMetadata(itemId).Name;
                             this.plugin.PrintNotice(string.IsNullOrWhiteSpace(name) ? $"已{label}。" : $"「{name}」已{label}。");

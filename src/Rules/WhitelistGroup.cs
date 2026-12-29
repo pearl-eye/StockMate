@@ -35,11 +35,35 @@ public sealed class WhitelistGroupDefinition
     };
 }
 
+public readonly record struct WhitelistAddResult(
+    int AddedToGroupCount,
+    int AlreadyInGroupCount,
+    int NewlyProtectedCount,
+    int NotesUpdatedCount)
+{
+    public bool Changed => this.AddedToGroupCount > 0 || this.NotesUpdatedCount > 0;
+
+    public string FormatSummary(string groupName)
+    {
+        if (this.AddedToGroupCount == 0)
+        {
+            return this.NotesUpdatedCount > 0
+                ? $"已更新 {this.NotesUpdatedCount} 条备注。"
+                : $"所选物品均已在「{groupName}」中。";
+        }
+
+        var existing = this.AlreadyInGroupCount > 0 ? $"，另有 {this.AlreadyInGroupCount} 种已在该组" : string.Empty;
+        return $"已将 {this.AddedToGroupCount} 种物品加入「{groupName}」{existing}。";
+    }
+}
+
 public sealed partial class ManualOverrideStore
 {
     private readonly List<WhitelistGroupDefinition> groups = [];
 
     public IReadOnlyList<WhitelistGroupDefinition> Groups => this.groups;
+
+    public WhitelistGroupDefinition DefaultGroup => this.groups.First(static group => group.IsDefault);
 
     public WhitelistGroupDefinition? FindGroup(string? groupId)
     {
@@ -58,12 +82,28 @@ public sealed partial class ManualOverrideStore
             return BuiltInWhitelistGroups.SpecialWeaponsGroupName;
         }
 
-        return this.FindGroup(groupId)?.Name ?? BuiltInWhitelistGroups.DefaultGroupName;
+        return this.FindGroup(groupId)?.Name ?? "分组已失效";
+    }
+
+    public WhitelistGroupDefinition? FindGroupByName(string name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return null;
+        }
+
+        var cleaned = NormalizeGroupName(name);
+        return this.groups.FirstOrDefault(g => string.Equals(g.Name, cleaned, StringComparison.OrdinalIgnoreCase));
     }
 
     public WhitelistGroupDefinition CreateGroup(string name)
     {
         var cleaned = NormalizeGroupName(name);
+        if (this.FindGroupByName(cleaned) is { } existing)
+        {
+            return existing.Clone();
+        }
+
         var id = BuiltInWhitelistGroups.NewGroupId();
         while (this.groups.Any(g => string.Equals(g.GroupId, id, StringComparison.Ordinal)))
         {
@@ -80,12 +120,7 @@ public sealed partial class ManualOverrideStore
         return created.Clone();
     }
 
-    public WhitelistGroupDefinition GetOrCreateGroupByName(string name)
-    {
-        var cleaned = NormalizeGroupName(name);
-        var existing = this.groups.FirstOrDefault(g => string.Equals(g.Name, cleaned, StringComparison.OrdinalIgnoreCase));
-        return existing is not null ? existing.Clone() : this.CreateGroup(cleaned);
-    }
+    public WhitelistGroupDefinition GetOrCreateGroupByName(string name) => this.CreateGroup(name);
 
     public bool RenameGroup(string groupId, string newName)
     {
@@ -96,7 +131,8 @@ public sealed partial class ManualOverrideStore
         }
 
         var cleaned = NormalizeGroupName(newName);
-        if (string.Equals(target.Name, cleaned, StringComparison.Ordinal))
+        if (string.Equals(target.Name, cleaned, StringComparison.Ordinal)
+            || this.groups.Any(g => g != target && string.Equals(g.Name, cleaned, StringComparison.OrdinalIgnoreCase)))
         {
             return false;
         }
@@ -141,18 +177,8 @@ public sealed partial class ManualOverrideStore
         }
 
         this.groups.RemoveAt(idx);
-        var now = DateTime.UtcNow;
-        foreach (var itemId in this.entries.Keys.ToList())
-        {
-            var entry = this.entries[itemId];
-            if (entry.GroupIds.RemoveAll(g => string.Equals(g, groupId, StringComparison.Ordinal)) > 0)
-            {
-                entry.IsProtected = entry.GroupIds.Count > 0;
-                entry.UpdatedAtUtc = now;
-                this.CleanupIfEmpty(itemId, entry);
-            }
-        }
-
+        this.RemoveGroupMemberships(this.entries.Keys.ToList(), groupId);
+        this.organizationRules?.RemoveWhitelistGroupReferences(groupId);
         this.Revision++;
         return true;
     }
@@ -218,14 +244,11 @@ public sealed partial class ManualOverrideStore
             return false;
         }
 
-        var validSet = this.groups.Select(static g => g.GroupId).ToHashSet(StringComparer.Ordinal);
-        var normalized = new List<string>();
-        foreach (var raw in groupIds ?? [])
+        var requested = (groupIds ?? []).Select(static id => id?.Trim() ?? string.Empty).Distinct(StringComparer.Ordinal).ToList();
+        var normalized = requested.Where(id => this.FindGroup(id) is not null).ToList();
+        if (requested.Count > 0 && normalized.Count == 0)
         {
-            if (!string.IsNullOrWhiteSpace(raw) && validSet.Contains(raw) && !normalized.Contains(raw, StringComparer.Ordinal))
-            {
-                normalized.Add(raw);
-            }
+            return false;
         }
 
         if (!this.entries.TryGetValue(itemId, out var entry))
@@ -253,7 +276,8 @@ public sealed partial class ManualOverrideStore
 
         if (entry.IsProtected == nextProtected
             && entry.VerdictOverride == nextOverride
-            && entry.GroupIds.SequenceEqual(normalized, StringComparer.Ordinal))
+            && entry.GroupIds.Count == normalized.Count
+            && entry.GroupIds.All(normalized.Contains))
         {
             return false;
         }
@@ -267,22 +291,22 @@ public sealed partial class ManualOverrideStore
         return true;
     }
 
-    public (int AddedToGroupCount, int AlreadyInGroupCount, int NotesUpdatedCount) AddRangeToGroup(
+    public WhitelistAddResult AddRangeToGroup(
         IEnumerable<uint> itemIds,
-        string? groupId,
+        string groupId = BuiltInWhitelistGroups.DefaultGroupId,
         string? appendTagNote = null)
     {
-        var resolvedGroupId = this.ResolveValidGroupId(groupId);
-        var cleanedTag = (appendTagNote ?? string.Empty).Trim();
-        if (cleanedTag.Length > 64)
+        if (this.FindGroup(groupId) is null)
         {
-            cleanedTag = cleanedTag[..64];
+            return default;
         }
+
+        var cleanedTag = NormalizeNoteTag(appendTagNote);
 
         var addedToGroup = 0;
         var alreadyInGroup = 0;
         var notesUpdated = 0;
-        var anyMutated = false;
+        var newlyProtected = 0;
         var now = DateTime.UtcNow;
         var seen = new HashSet<uint>();
 
@@ -295,28 +319,25 @@ public sealed partial class ManualOverrideStore
 
             if (!this.entries.TryGetValue(itemId, out var entry))
             {
-                this.entries[itemId] = new ManualItemOverrideEntry
-                {
-                    ItemId = itemId,
-                    IsProtected = true,
-                    GroupIds = [resolvedGroupId],
-                    Note = cleanedTag,
-                    UpdatedAtUtc = now,
-                };
-                addedToGroup++;
-                if (cleanedTag.Length > 0)
-                {
-                    notesUpdated++;
-                }
-
-                anyMutated = true;
-                continue;
+                entry = new ManualItemOverrideEntry { ItemId = itemId };
+                this.entries[itemId] = entry;
             }
 
             var entryChanged = false;
-            if (!entry.GroupIds.Contains(resolvedGroupId, StringComparer.Ordinal))
+            if (!entry.GroupIds.Contains(groupId, StringComparer.Ordinal))
             {
-                entry.GroupIds.Add(resolvedGroupId);
+                entry.GroupIds.Add(groupId);
+                if (!entry.IsProtected)
+                {
+                    newlyProtected++;
+                }
+
+                entry.IsProtected = true;
+                if (entry.VerdictOverride == ManualVerdictOverride.ForceLowDifficulty)
+                {
+                    entry.VerdictOverride = ManualVerdictOverride.None;
+                }
+
                 addedToGroup++;
                 entryChanged = true;
             }
@@ -325,49 +346,40 @@ public sealed partial class ManualOverrideStore
                 alreadyInGroup++;
             }
 
-            if (!entry.IsProtected)
+            if (CanAppendNote(entry.Note, cleanedTag))
             {
-                entry.IsProtected = true;
-                entryChanged = true;
-            }
-
-            if (entry.VerdictOverride == ManualVerdictOverride.ForceLowDifficulty)
-            {
-                entry.VerdictOverride = ManualVerdictOverride.None;
-                entryChanged = true;
-            }
-
-            if (cleanedTag.Length > 0 && !entry.Note.Contains(cleanedTag, StringComparison.Ordinal))
-            {
-                var combined = string.IsNullOrWhiteSpace(entry.Note)
+                entry.Note = entry.Note.Length == 0
                     ? cleanedTag
                     : $"{entry.Note}；{cleanedTag}";
-                if (combined.Length > 120)
-                {
-                    combined = combined[..120];
-                }
-
-                if (!string.Equals(entry.Note, combined, StringComparison.Ordinal))
-                {
-                    entry.Note = combined;
-                    notesUpdated++;
-                    entryChanged = true;
-                }
+                notesUpdated++;
+                entryChanged = true;
             }
 
             if (entryChanged)
             {
                 entry.UpdatedAtUtc = now;
-                anyMutated = true;
             }
         }
 
-        if (anyMutated)
+        var result = new WhitelistAddResult(addedToGroup, alreadyInGroup, newlyProtected, notesUpdated);
+        if (result.Changed)
         {
             this.Revision++;
         }
 
-        return (addedToGroup, alreadyInGroup, notesUpdated);
+        return result;
+    }
+
+    internal bool CanAppendNote(uint itemId, string note) =>
+        CanAppendNote(this.Get(itemId)?.Note ?? string.Empty, NormalizeNoteTag(note));
+
+    private static bool CanAppendNote(string existing, string tag) =>
+        tag.Length > 0 && existing.Length + 1 + tag.Length <= 120 && !existing.Contains(tag, StringComparison.Ordinal);
+
+    private static string NormalizeNoteTag(string? note)
+    {
+        var tag = note?.Trim() ?? string.Empty;
+        return tag.Length > 64 ? tag[..64] : tag;
     }
 
     public int RemoveRangeFromGroup(IEnumerable<uint> itemIds, string? groupId)
@@ -377,6 +389,17 @@ public sealed partial class ManualOverrideStore
             return 0;
         }
 
+        var removedCount = this.RemoveGroupMemberships(itemIds, groupId);
+        if (removedCount > 0)
+        {
+            this.Revision++;
+        }
+
+        return removedCount;
+    }
+
+    private int RemoveGroupMemberships(IEnumerable<uint> itemIds, string? groupId)
+    {
         var removedCount = 0;
         var now = DateTime.UtcNow;
         foreach (var itemId in itemIds)
@@ -386,7 +409,16 @@ public sealed partial class ManualOverrideStore
                 continue;
             }
 
-            if (entry.GroupIds.RemoveAll(g => string.Equals(g, groupId, StringComparison.Ordinal)) == 0)
+            if (groupId is null)
+            {
+                if (!entry.IsProtected && entry.GroupIds.Count == 0)
+                {
+                    continue;
+                }
+
+                entry.GroupIds.Clear();
+            }
+            else if (!entry.GroupIds.Remove(groupId))
             {
                 continue;
             }
@@ -395,11 +427,6 @@ public sealed partial class ManualOverrideStore
             entry.UpdatedAtUtc = now;
             this.CleanupIfEmpty(itemId, entry);
             removedCount++;
-        }
-
-        if (removedCount > 0)
-        {
-            this.Revision++;
         }
 
         return removedCount;
@@ -412,7 +439,6 @@ public sealed partial class ManualOverrideStore
     {
         var result = new List<WhitelistGroupDefinition>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        WhitelistGroupDefinition? defaultGroup = null;
 
         foreach (var raw in source ?? [])
         {
@@ -432,28 +458,22 @@ public sealed partial class ManualOverrideStore
                 continue;
             }
 
-            var norm = new WhitelistGroupDefinition
+            result.Add(new WhitelistGroupDefinition
             {
                 GroupId = id,
                 Name = NormalizeGroupName(raw.Name, id == BuiltInWhitelistGroups.DefaultGroupId ? BuiltInWhitelistGroups.DefaultGroupName : "未命名分组"),
-            };
-
-            if (norm.IsDefault)
-            {
-                defaultGroup = norm;
-            }
-            else
-            {
-                result.Add(norm);
-            }
+            });
         }
 
-        defaultGroup ??= new WhitelistGroupDefinition
+        if (!seen.Contains(BuiltInWhitelistGroups.DefaultGroupId))
         {
-            GroupId = BuiltInWhitelistGroups.DefaultGroupId,
-            Name = BuiltInWhitelistGroups.DefaultGroupName,
-        };
-        result.Insert(0, defaultGroup);
+            result.Insert(0, new WhitelistGroupDefinition
+            {
+                GroupId = BuiltInWhitelistGroups.DefaultGroupId,
+                Name = BuiltInWhitelistGroups.DefaultGroupName,
+            });
+        }
+
         return result;
     }
 
@@ -465,17 +485,6 @@ public sealed partial class ManualOverrideStore
         var validGroupIds = normGroups.Select(static g => g.GroupId).ToHashSet(StringComparer.Ordinal);
         var normEntries = NormalizeEntries(sourceEntries, validGroupIds);
         return (normEntries, normGroups);
-    }
-
-    private string ResolveValidGroupId(string? groupId)
-    {
-        if (!string.IsNullOrWhiteSpace(groupId)
-            && this.groups.Any(g => string.Equals(g.GroupId, groupId, StringComparison.Ordinal)))
-        {
-            return groupId;
-        }
-
-        return BuiltInWhitelistGroups.DefaultGroupId;
     }
 
     private static string NormalizeGroupName(string? rawName, string fallback = "未命名分组")

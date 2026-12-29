@@ -130,7 +130,7 @@ internal sealed class WhitelistItemSearchModal
         this.DrawCategoryPill("可制作成品", CatalogSearchCategory.CraftableOutputs);
 
         var store = this.plugin.ManualOverrides;
-        var activeTargetGroup = store.FindGroup(this.targetGroupId) ?? store.Groups[0];
+        var activeTargetGroup = store.FindGroup(this.targetGroupId) ?? store.DefaultGroup;
         this.targetGroupId = activeTargetGroup.GroupId;
         if (picker is null)
         {
@@ -145,6 +145,7 @@ internal sealed class WhitelistItemSearchModal
                     if (ImGui.Selectable($"{grp.Name} ({store.GetGroupItemCount(grp.GroupId)})##ctg_{grp.GroupId}", string.Equals(grp.GroupId, this.targetGroupId, StringComparison.Ordinal)))
                     {
                         this.targetGroupId = grp.GroupId;
+                        activeTargetGroup = grp;
                     }
                 }
 
@@ -308,16 +309,14 @@ internal sealed class WhitelistItemSearchModal
                 else
                 {
                     var inTargetGroup = store.IsInGroup(item.ItemId, activeTargetGroup.GroupId);
-                    ImGui.BeginDisabled(inTargetGroup);
-                    if (ImGui.SmallButton(inTargetGroup ? "已在本组##catAdd"u8 : "加入本组##catAdd"u8))
+                    var appendNote = inTargetGroup && store.CanAppendNote(item.ItemId, this.customNoteText);
+                    ImGui.BeginDisabled(inTargetGroup && !appendNote);
+                    if (ImGui.SmallButton(appendNote ? "追加备注##catAdd"u8 : inTargetGroup ? "已在本组##catAdd"u8 : "加入本组##catAdd"u8))
                     {
-                        var (added, _, notesUpd) = store.AddRangeToGroup([item.ItemId], activeTargetGroup.GroupId, this.customNoteText);
-                        if (added > 0 || notesUpd > 0)
-                        {
-                            this.plugin.SaveConfiguration();
-                        }
-
-                        this.SetToast($"已将「{item.Name}」加入「{activeTargetGroup.Name}」。");
+                        this.plugin.AddToWhitelist([item.ItemId], activeTargetGroup.GroupId, this.customNoteText);
+                        this.SetToast(appendNote
+                            ? $"已为「{item.Name}」追加备注。"
+                            : $"已将「{item.Name}」加入「{activeTargetGroup.Name}」。");
                     }
 
                     ImGui.EndDisabled();
@@ -372,16 +371,9 @@ internal sealed class WhitelistItemSearchModal
             }
             else
             {
-                var (added, already, notesUpd) = store.AddRangeToGroup(this.checkedItemIds.ToList(), activeTargetGroup.GroupId, this.customNoteText);
-                if (added > 0 || notesUpd > 0)
-                {
-                    this.plugin.SaveConfiguration();
-                }
-
+                var result = this.plugin.AddToWhitelist(this.checkedItemIds, activeTargetGroup.GroupId, this.customNoteText);
                 this.checkedItemIds.Clear();
-                this.SetToast(added > 0
-                    ? $"已将 {added} 种物品加入「{activeTargetGroup.Name}」{(already > 0 ? $"，另有 {already} 种已在该组" : string.Empty)}。"
-                    : $"所选 {already} 种物品均已在「{activeTargetGroup.Name}」中。");
+                this.SetToast(result.FormatSummary(activeTargetGroup.Name));
             }
         }
 
@@ -623,7 +615,7 @@ internal sealed class WhitelistItemSearchModal
             idsToApply.Add(target.ItemId);
         }
 
-        var expandTargetGroup = store.FindGroup(this.targetGroupId) ?? store.Groups[0];
+        var expandTargetGroup = store.FindGroup(this.targetGroupId) ?? store.DefaultGroup;
         this.targetGroupId = expandTargetGroup.GroupId;
         ImGui.BeginDisabled(idsToApply.Count == 0);
         UiFormat.PushGoldButtonStyle();
@@ -632,15 +624,8 @@ internal sealed class WhitelistItemSearchModal
             var noteTag = this.expandAppendNote
                 ? (string.IsNullOrWhiteSpace(this.customNoteText) ? $"配方：{target.Name}" : this.customNoteText.Trim())
                 : null;
-            var (added, already, notesUpd) = store.AddRangeToGroup(idsToApply, expandTargetGroup.GroupId, noteTag);
-            if (added > 0 || notesUpd > 0)
-            {
-                this.plugin.SaveConfiguration();
-            }
-
-            this.SetToast(added > 0
-                ? $"已将 {added} 种物品加入「{expandTargetGroup.Name}」{(already > 0 ? $"，另有 {already} 种已在该组" : string.Empty)}。"
-                : $"所选物品均已在「{expandTargetGroup.Name}」中。");
+            var result = this.plugin.AddToWhitelist(idsToApply, expandTargetGroup.GroupId, noteTag);
+            this.SetToast(result.FormatSummary(expandTargetGroup.Name));
         }
 
         UiFormat.PopButtonStyle();

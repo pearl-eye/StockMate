@@ -13,7 +13,10 @@ public sealed partial class RetainerOrganizationRule
         return text.Length > maxLength ? text[..maxLength] : text;
     }
 
-    public static RetainerOrganizationRule Normalize(RetainerOrganizationRule raw, HashSet<string> usedRetainerKeys)
+    public static RetainerOrganizationRule Normalize(
+        RetainerOrganizationRule raw,
+        HashSet<string> usedRetainerKeys,
+        IReadOnlySet<string>? validWhitelistGroupIds = null)
     {
         var id = string.IsNullOrWhiteSpace(raw.RuleId) ? NewRuleId() : raw.RuleId.Trim();
         var name = NormalizeText(raw.Name);
@@ -201,9 +204,10 @@ public sealed partial class RetainerOrganizationRule
                 .Distinct()
                 .OrderBy(static r => (int)r)
                 .ToList(),
+            RequireWhitelistSelection = raw.RequireWhitelistSelection || raw.WhitelistGroupIds is { Count: > 0 } || raw.IncludeSpecialWeapons,
             WhitelistGroupIds = (raw.WhitelistGroupIds ?? [])
                 .Select(static g => (g ?? string.Empty).Trim())
-                .Where(static g => g.Length > 0)
+                .Where(g => g.Length > 0 && (validWhitelistGroupIds is null || validWhitelistGroupIds.Contains(g)))
                 .Distinct(StringComparer.Ordinal)
                 .ToList(),
             UiCategoryIds = [],
@@ -232,9 +236,11 @@ public sealed class RetainerOrganizationStore
 {
     private readonly Dictionary<string, List<RetainerOrganizationRule>> rulesByCharacter = new(StringComparer.Ordinal);
 
-    public RetainerOrganizationStore(Dictionary<string, List<RetainerOrganizationRule>>? initial = null)
+    public RetainerOrganizationStore(
+        Dictionary<string, List<RetainerOrganizationRule>>? initial = null,
+        IEnumerable<WhitelistGroupDefinition>? whitelistGroups = null)
     {
-        this.LoadFrom(initial);
+        this.LoadFrom(initial, whitelistGroups);
     }
 
     public long Revision { get; private set; } = 1;
@@ -456,6 +462,35 @@ public sealed class RetainerOrganizationStore
         this.Revision++;
     }
 
+    internal IEnumerable<(string CharacterKey, int Index, RetainerOrganizationRule Rule)> GetWhitelistGroupReferences(string groupId)
+    {
+        foreach (var (characterKey, rules) in this.rulesByCharacter)
+        {
+            for (var i = 0; i < rules.Count; i++)
+            {
+                if (rules[i].WhitelistGroupIds.Contains(groupId, StringComparer.Ordinal))
+                {
+                    yield return (characterKey, i, rules[i]);
+                }
+            }
+        }
+    }
+
+    internal void RemoveWhitelistGroupReferences(string groupId)
+    {
+        var changed = false;
+        foreach (var (_, _, rule) in this.GetWhitelistGroupReferences(groupId))
+        {
+            rule.RemoveWhitelistGroups(groupId);
+            changed = true;
+        }
+
+        if (changed)
+        {
+            this.Revision++;
+        }
+    }
+
     public Dictionary<string, List<RetainerOrganizationRule>> ExportDictionary()
     {
         var result = new Dictionary<string, List<RetainerOrganizationRule>>(StringComparer.Ordinal);
@@ -470,10 +505,12 @@ public sealed class RetainerOrganizationStore
         return result;
     }
 
-    public void LoadFrom(Dictionary<string, List<RetainerOrganizationRule>>? source)
+    public void LoadFrom(
+        Dictionary<string, List<RetainerOrganizationRule>>? source,
+        IEnumerable<WhitelistGroupDefinition>? whitelistGroups = null)
     {
         this.rulesByCharacter.Clear();
-        foreach (var (charKey, rules) in NormalizeDictionary(source))
+        foreach (var (charKey, rules) in NormalizeDictionary(source, whitelistGroups))
         {
             this.rulesByCharacter[charKey] = rules;
         }
@@ -482,7 +519,8 @@ public sealed class RetainerOrganizationStore
     }
 
     public static Dictionary<string, List<RetainerOrganizationRule>> NormalizeDictionary(
-        Dictionary<string, List<RetainerOrganizationRule>>? source)
+        Dictionary<string, List<RetainerOrganizationRule>>? source,
+        IEnumerable<WhitelistGroupDefinition>? whitelistGroups = null)
     {
         var result = new Dictionary<string, List<RetainerOrganizationRule>>(StringComparer.Ordinal);
         if (source is null)
@@ -490,6 +528,8 @@ public sealed class RetainerOrganizationStore
             return result;
         }
 
+        var validGroupIds = whitelistGroups?.Select(static group => group.GroupId).ToHashSet(StringComparer.Ordinal);
+        validGroupIds?.Add(BuiltInWhitelistGroups.DefaultGroupId);
         foreach (var (rawCharKey, rawRules) in source)
         {
             var charKey = (rawCharKey ?? string.Empty).Trim();
@@ -509,7 +549,7 @@ public sealed class RetainerOrganizationStore
                     continue;
                 }
 
-                var norm = RetainerOrganizationRule.Normalize(raw, usedRetainers);
+                var norm = RetainerOrganizationRule.Normalize(raw, usedRetainers, validGroupIds);
                 while (!usedRuleIds.Add(norm.RuleId))
                 {
                     norm.RuleId = RetainerOrganizationRule.NewRuleId();

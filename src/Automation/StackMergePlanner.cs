@@ -256,7 +256,7 @@ public static class StackMergePlanner
     {
         if (isProtected)
         {
-            blockedReason = "物品已开启永久保护，无法降低品质。";
+            blockedReason = "物品受保护，无法降低品质。";
             return false;
         }
 
