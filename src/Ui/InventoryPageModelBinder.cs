@@ -78,7 +78,8 @@ internal static class InventoryPageModelBinder
             totalQuantity,
             freshContainers,
             autoProtectSpecialWeapons,
-            liveContextHash);
+            liveContextHash,
+            inventory.SessionStartedAtUtc);
         return true;
     }
 
@@ -240,6 +241,7 @@ internal static class InventoryPageModelBinder
                         RetainerName = retainerName,
                         RetainerOrder = retainerOrder,
                         ItemId = stack.ItemId,
+                        UiCategoryId = plugin.Knowledge.GetItemUiCategoryId(stack.ItemId),
                         IsKnowledgeReady = knowledgeReady,
                         ItemName = displayName,
                         IconId = meta.IconId,

@@ -44,6 +44,10 @@ internal sealed partial class InventoryPageModel
     public const int SourceFilterSpecialWeapon = 102;
 
     private readonly HashSet<string> selectedKeys = new(StringComparer.Ordinal);
+    private readonly HashSet<uint> selectedCategories = [];
+    private DateTime sessionStartedAt;
+    private long countedSelectionRevision = -1;
+    private int hiddenSelectionCount;
     private readonly HashSet<UsageExpansionBand> selectedExpansions = [];
 
     private string searchText = string.Empty;
@@ -347,8 +351,16 @@ internal sealed partial class InventoryPageModel
         int totalQuantity,
         int freshContainers,
         bool autoProtectSpecialWeapons = true,
-        int liveContextHash = 0)
+        int liveContextHash = 0,
+        DateTime sessionStartedAt = default)
     {
+        if (this.cachedCharKey != charKey || this.sessionStartedAt != sessionStartedAt)
+        {
+            this.ClearSelection();
+            this.sessionStartedAt = sessionStartedAt;
+        }
+
+        this.PruneSelection(rows);
         this.UpdateMarketCounts(rows);
         var matCount = 0;
         var matLow = 0;
@@ -434,8 +446,6 @@ internal sealed partial class InventoryPageModel
         this.allRowsVersion++;
         this.hasVisibleCache = false;
         this.cachedSummaryRowsVersion = -1;
-
-        this.PruneSelection(rows);
     }
 
     public void ClearSnapshot()
@@ -488,6 +498,7 @@ internal sealed partial class InventoryPageModel
         }
 
         this.visibleRows = this.ApplyFilterAndSort(this.allRows);
+        this.countedSelectionRevision = -1;
         this.cachedFilterSignature = signature;
         this.hasVisibleCache = true;
         return this.visibleRows;
@@ -700,6 +711,7 @@ internal sealed partial class InventoryPageModel
         this.MinDifficultyScoreText = this.MaxDifficultyScoreText = string.Empty;
         this.MarketFilter = MarketRowFilter.All;
         this.sourceFilterCode = -1;
+        this.selectedCategories.Clear();
         this.selectedExpansions.Clear();
         this.usageLevelMinText = string.Empty;
         this.usageLevelMaxText = string.Empty;
@@ -747,11 +759,21 @@ internal sealed partial class InventoryPageModel
         }
 
         var before = this.selectedKeys.Count;
-        var validKeys = rows
-            .Where(static row => !row.IsProtected && !row.IsUnavailableHistorical)
-            .Select(static row => row.SelectionKey)
-            .ToHashSet(StringComparer.Ordinal);
-        this.selectedKeys.IntersectWith(validKeys);
+        // 允许已搬走的整格消失。新格、换格或数量变化都需重新勾选，不能把新增物品带入操作。
+        var previous = this.GetSelectionSummary().Rows.ToDictionary(static row => row.SelectionKey);
+        this.selectedKeys.Clear();
+        foreach (var row in rows)
+        {
+            if (row.IsProtected || row.IsUnavailableHistorical || !previous.TryGetValue(row.SelectionKey, out var old))
+            {
+                continue;
+            }
+
+            if (row.HasOnlyOriginalSlots(old))
+            {
+                this.selectedKeys.Add(row.SelectionKey);
+            }
+        }
         if (this.selectedKeys.Count != before)
         {
             this.selectionRevision++;

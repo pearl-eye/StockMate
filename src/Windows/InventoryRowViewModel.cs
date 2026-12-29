@@ -112,6 +112,8 @@ internal sealed class InventoryRowViewModel
 
     public required uint ItemId { get; init; }
 
+    public uint UiCategoryId { get; init; }
+
     public string ItemName { get; set; } = string.Empty;
 
     public uint IconId { get; set; }
@@ -169,6 +171,23 @@ internal sealed class InventoryRowViewModel
     public Dictionary<int, int> QuantityByPage { get; } = [];
 
     public List<InventorySlotRef> Slots { get; } = [];
+
+    public bool HasOnlyOriginalSlots(InventoryRowViewModel original)
+    {
+        if (this.TotalQuantity > original.TotalQuantity || this.Slots.Count > original.Slots.Count)
+        {
+            return false;
+        }
+
+        if (this.Slots.SequenceEqual(original.Slots))
+        {
+            return true;
+        }
+
+        // 雇员更名或页内读取顺序改变时，仍按实际位置核对。
+        var slots = original.Slots.Select(static s => (s.Page, s.Slot, s.Quantity)).ToHashSet();
+        return this.Slots.TrueForAll(s => slots.Remove((s.Page, s.Slot, s.Quantity)));
+    }
 
     public bool IsMaterialInScope { get; set; }
 

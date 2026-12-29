@@ -161,6 +161,35 @@ internal sealed partial class InventoryPageModel
         }
     }
 
+    public IReadOnlySet<uint> SelectedCategories => this.selectedCategories;
+
+    public void SetCategorySelected(uint id, bool selected)
+    {
+        if (selected ? this.selectedCategories.Add(id) : this.selectedCategories.Remove(id))
+        {
+            this.InvalidateVisibleCache();
+        }
+    }
+
+    public void ClearCategories()
+    {
+        this.selectedCategories.Clear();
+        this.InvalidateVisibleCache();
+    }
+
+    public int GetHiddenSelectionCount()
+    {
+        var visible = this.GetVisibleRows();
+        if (this.countedSelectionRevision != this.selectionRevision)
+        {
+            this.hiddenSelectionCount = this.SelectedCount == 0 ? 0
+                : this.SelectedCount - visible.Count(row => this.IsSelected(row.SelectionKey));
+            this.countedSelectionRevision = this.selectionRevision;
+        }
+
+        return this.hiddenSelectionCount;
+    }
+
     public int UnselectDisposalHighValueWarningItems()
     {
         var before = this.SelectedCount;
@@ -193,6 +222,11 @@ internal sealed partial class InventoryPageModel
     private List<InventoryRowViewModel> ApplyFilterAndSort(IReadOnlyList<InventoryRowViewModel> rows)
     {
         IEnumerable<InventoryRowViewModel> query = rows;
+
+        if (this.selectedCategories.Count != 0)
+        {
+            query = query.Where(row => this.selectedCategories.Contains(row.UiCategoryId));
+        }
 
         if (this.onlyCraftingMaterials)
         {

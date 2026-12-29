@@ -436,18 +436,18 @@ internal sealed partial class InventoryView
         }
 
         var latestSelection = this.model.GetSelectionSummary();
-        ImGui.SameLine(0f, UiTheme.Scaled(16f));
-        if (this.scope == InventoryScope.Retainer)
+        var summary = $"已勾选 {InventoryUiHelpers.FormatCount(latestSelection.Rows.Count)} 项，共 {InventoryUiHelpers.FormatCount(latestSelection.TotalQuantity)} 件";
+        if (this.scope == InventoryScope.Retainer && latestSelection.Rows.Count > 0)
         {
-            UiFormat.DrawColoredText(
-                latestSelection.Rows.Count > 0 ? UiFormat.ColorAccent : UiFormat.ColorMuted,
-                $"已选 {InventoryUiHelpers.FormatCount(latestSelection.Rows.Count)} 项（共 {InventoryUiHelpers.FormatCount(latestSelection.TotalQuantity)} 件，涉及 {latestSelection.RetainerCount} 名雇员，npc商店售卖预计获得 {UiFormat.FormatGil(latestSelection.EstimatedNpcGil)}）");
+            summary += $"，涉及 {latestSelection.RetainerCount} 名雇员，NPC 商店预计获得 {UiFormat.FormatGil(latestSelection.EstimatedNpcGil)}";
         }
-        else
+
+        var hidden = this.model.GetHiddenSelectionCount();
+        if (hidden > 0)
         {
-            UiFormat.DrawColoredText(
-                latestSelection.Rows.Count > 0 ? UiFormat.ColorAccent : UiFormat.ColorMuted,
-                $"已选 {InventoryUiHelpers.FormatCount(latestSelection.Rows.Count)} 项（共 {InventoryUiHelpers.FormatCount(latestSelection.TotalQuantity)} 件）");
+            summary += $"。其中 {hidden} 项已隐藏，仍会参与批量操作。";
         }
+
+        UiFormat.DrawColoredTextWrapped(hidden > 0 ? UiFormat.ColorWarning : UiFormat.ColorAccent, summary);
     }
 }
