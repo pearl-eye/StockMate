@@ -21,6 +21,11 @@ public sealed partial class ConfigurationStore
     private const int LoadRetryCount = 4;
     private const int DefaultLoadRetryDelayMs = 80;
 
+    private static readonly HashSet<string> ConfigurationFields = typeof(Configuration).GetProperties()
+        .Where(static property => property.CanWrite)
+        .Select(static property => property.Name)
+        .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
     private static readonly JsonSerializerSettings ReadSettings = new()
     {
         ObjectCreationHandling = ObjectCreationHandling.Replace,
@@ -148,6 +153,9 @@ public sealed partial class ConfigurationStore
             if (cleanBackups.Count > 0)
             {
                 var winner = cleanBackups[0];
+                var preMigrationArchive = winner.IsMigrated
+                    ? this.ArchivePreMigrationFile(winner.Path, winner.RawEffectivePolicyVersion)
+                    : null;
                 string? corruptArchive = null;
                 if (primary.Kind == FileReadKind.Locked)
                 {
@@ -159,7 +167,8 @@ public sealed partial class ConfigurationStore
                         winner.Source,
                         winner.Path,
                         PartialErrorCount: primary.ErrorPaths.Count,
-                        ErrorPaths: primary.ErrorPaths);
+                        ErrorPaths: primary.ErrorPaths,
+                        PreMigrationBackupPath: preMigrationArchive);
                     this.logWarning?.Invoke($"[StockMate] 主配置文件被其他进程占用，已从最新完整备份只读恢复（自动保存已暂停以保护原件）：{winner.Path}");
                 }
                 else
@@ -175,7 +184,7 @@ public sealed partial class ConfigurationStore
                         this.PreserveCorruptFile(this.directoryBackupPath);
                     }
 
-                    this.blockAutomaticOverwrite = false;
+                    this.blockAutomaticOverwrite = winner.IsMigrated && preMigrationArchive is null;
                     this.primaryNeedsWrite = true;
                     this.directoryBackupNeedsWrite = winner.Source != ConfigurationLoadSource.DirectoryBackup || winner.IsMigrated;
                     this.LastLoadResult = new ConfigurationLoadResult(
@@ -184,7 +193,8 @@ public sealed partial class ConfigurationStore
                         winner.Path,
                         PartialErrorCount: primary.ErrorPaths.Count,
                         ErrorPaths: primary.ErrorPaths,
-                        ArchivedCorruptPath: corruptArchive);
+                        ArchivedCorruptPath: corruptArchive,
+                        PreMigrationBackupPath: preMigrationArchive);
                     this.logWarning?.Invoke($"[StockMate] 主配置文件{(primary.Kind == FileReadKind.Partial ? "存在损坏字段" : "不可用")}，已优先从最新完整备份恢复：{winner.Path}");
                 }
 
@@ -440,7 +450,8 @@ public sealed partial class ConfigurationStore
                 JObject rootObj;
                 try
                 {
-                    if (JToken.Parse(json) is not JObject parsedObj)
+                    if (JToken.Parse(json) is not JObject parsedObj
+                        || !parsedObj.Properties().Any(static property => ConfigurationFields.Contains(property.Name)))
                     {
                         return FileInspectionResult.Corrupt(path, source, lastWriteUtc);
                     }

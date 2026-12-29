@@ -37,16 +37,15 @@ internal static class InventoryPageModelBinder
 
         var config = plugin.Configuration.Market;
         var now = DateTimeOffset.UtcNow;
-        var world = config.Enabled ? inventory.CurrentHomeWorldId : 0;
-        var settings = HashCode.Combine(
-            HashCode.Combine(config.Enabled, config.PrimaryScope, config.CacheTtlHours, config.EmptyListingCacheMinutes),
-            HashCode.Combine(config.EnableHighMarketPromote, config.HighMarketPromoteMinUnitPrice, config.HighMarketPromoteMinTotalValue),
-            HashCode.Combine(config.EnableCheapMarketBadge, config.CheapMarketMaxUnitPrice),
-            HashCode.Combine(config.EnableDisposalHighValueWarning, config.DisposalWarningMinUnitPrice, config.DisposalWarningMinProfitDiff));
-        var signature = (config.Enabled ? plugin.Market.CacheRevision : 0, settings, world);
-        if (model.MarketSignature == signature && now < model.MarketExpiresAt
-            && model.IsSourceCacheFresh(charKey, snapRev, policyRev, overrideRev, knowledgeRev, autoProtectSpecialWeapons, liveContextHash))
+        var world = config.Enabled ? inventory.CurrentHomeWorldId : 0u;
+        var signature = InventoryMarketRefresher.BuildSignature(config, plugin.Market.CacheRevision, world);
+        if (model.IsSourceCacheFresh(charKey, snapRev, policyRev, overrideRev, knowledgeRev, autoProtectSpecialWeapons, liveContextHash))
         {
+            if (model.MarketSignature != signature || now >= model.MarketExpiresAt)
+            {
+                InventoryMarketRefresher.RefreshExistingRows(model, plugin.Market, config, world, signature, now);
+            }
+
             return true;
         }
 
@@ -61,45 +60,7 @@ internal static class InventoryPageModelBinder
 
         var logicalStatuses = InventoryValidityEvaluator.EvaluateAllLogicalContainers(snapshot, liveContext);
         var allRows = BuildRows(model.Scope, scopeContainers, liveContext, logicalStatuses, plugin, out var totalStacks, out var totalQuantity);
-        model.MarketSignature = signature;
-        model.MarketExpiresAt = DateTimeOffset.MaxValue;
-        if (!config.Enabled)
-        {
-            model.MarketFilter = MarketRowFilter.All;
-            if (model.SortField >= InventorySortField.MarketUnitPrice)
-            {
-                model.SelectSortField(InventorySortField.RetainerOrPageOrder);
-            }
-        }
-
-        foreach (var row in allRows)
-        {
-            MarketPriceSnapshot? price = null;
-            if (config.Enabled && row.IsMarketable && plugin.Market.TryGetPrice(row.ItemId, world, out price)
-                && price != null && !price.IsExpired(now, config))
-            {
-                var expiry = price.FetchedAtUtc + (price.HasAnyListing
-                    ? TimeSpan.FromHours(config.CacheTtlHours)
-                    : TimeSpan.FromMinutes(config.EmptyListingCacheMinutes));
-                if (expiry < model.MarketExpiresAt)
-                {
-                    model.MarketExpiresAt = expiry;
-                }
-            }
-
-            row.Market = MarketValueEvaluator.Evaluate(new MarketValueInput(
-                row.Verdict.Verdict, row.Verdict.DifficultyScore, row.IsProtected,
-                row.ManualVerdict != ManualVerdictOverride.None, row.IsSpecialWeapon, row.IsMarketable,
-                row.IsHq, row.TotalQuantity, row.NpcSellPrice, row.NpcBuyUnitPrice, row.NpcBuyHasGate,
-                price, config, now));
-            if (row.IsPromotedByHighMarketPrice)
-            {
-                row.Verdict = row.Verdict with { Verdict = row.Market.EffectiveVerdict };
-                row.CompactVerdictLabel = row.Market.PrimaryMinUnitPrice >= config.HighMarketPromoteMinUnitPrice
-                    ? "建议保留 · 市场高价"
-                    : "建议保留 · 市场总值高";
-            }
-        }
+        InventoryMarketRefresher.ApplyInitialMarket(allRows, model, plugin.Market, config, world, signature, now);
 
         var freshContainers = scopeContainers.Count(c =>
             InventoryValidityEvaluator.IsPageFresh(c, inventory.SessionStartedAtUtc)
@@ -283,6 +244,8 @@ internal static class InventoryPageModelBinder
                         ResolvedViaSubRecipe = evaluation.ResolvedViaSubRecipe,
                         ExclusionReason = profile.ExclusionReason,
                         Evidences = profile.Evidences,
+                        BaseVerdict = applied.EffectiveVerdict,
+                        BaseCompactVerdictLabel = applied.CompactVerdictLabel,
                         Verdict = applied.EffectiveVerdict,
                         CompactVerdictLabel = applied.CompactVerdictLabel,
                         SourceSummary = applied.DetailedTooltip,

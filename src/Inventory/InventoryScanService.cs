@@ -203,9 +203,8 @@ public sealed partial class InventoryScanService : IDisposable
 
     public ulong ActiveRetainerId => GetActiveRetainerId();
 
-    public string? ActiveRetainerKey => this.activeRetainerId == 0
-        ? null
-        : InventoryKeys.AnonymizeId(this.activeRetainerId);
+    public string? ActiveRetainerKey =>
+        InventoryLifecycleCoordinator.ResolveActiveRetainerKey(this.activeRetainerId, GetActiveRetainerId());
 
     public bool IsRetainerListOpen
     {
@@ -392,6 +391,7 @@ public sealed partial class InventoryScanService : IDisposable
     {
         var result = new List<RetainerScanInfo>();
         var liveContext = this.GetLiveContext();
+        var activeKey = this.ActiveRetainerKey;
         foreach (var retainer in EnumerateRetainers())
         {
             var key = retainer.RetainerKey;
@@ -406,7 +406,7 @@ public sealed partial class InventoryScanService : IDisposable
                 key,
                 retainer.Name,
                 retainer.IsAvailable,
-                string.Equals(this.ActiveRetainerKey, key, StringComparison.Ordinal),
+                string.Equals(activeKey, key, StringComparison.Ordinal),
                 status.IsScannedThisSession,
                 status.LatestScannedAtUtc,
                 status.CachedItemCount,

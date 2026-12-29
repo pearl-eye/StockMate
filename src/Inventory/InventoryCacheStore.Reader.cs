@@ -123,6 +123,7 @@ public sealed partial class InventoryCacheStore
         ref int auxScore)
     {
         var snapshot = new CharacterInventorySnapshot { CharacterKey = dictKey };
+        var hasContainersArray = false;
 
         foreach (var prop in element.EnumerateObject())
         {
@@ -151,6 +152,7 @@ public sealed partial class InventoryCacheStore
             {
                 if (val.ValueKind == JsonValueKind.Array)
                 {
+                    hasContainersArray = true;
                     foreach (var containerEl in val.EnumerateArray())
                     {
                         var parsed = ParseContainer(containerEl, fileVersion, ref corruptionCount);
@@ -248,6 +250,12 @@ public sealed partial class InventoryCacheStore
             }
         }
 
+        // 版本 2 始终写出数组。保留其他可读数据，同时让完整备份优先于残缺记录。
+        if (fileVersion >= 2 && !hasContainersArray)
+        {
+            corruptionCount++;
+        }
+
         return snapshot;
     }
 
@@ -293,6 +301,7 @@ public sealed partial class InventoryCacheStore
         DateTime lastScanned = default;
         bool? explicitCollectableMetadata = null;
         var items = new List<ItemStackSnapshot>();
+        var hasItemsArray = false;
         var sawMissingIsCollectable = false;
 
         foreach (var prop in element.EnumerateObject())
@@ -340,6 +349,7 @@ public sealed partial class InventoryCacheStore
             {
                 if (val.ValueKind == JsonValueKind.Array)
                 {
+                    hasItemsArray = true;
                     foreach (var itemEl in val.EnumerateArray())
                     {
                         var stack = ParseItemStack(itemEl, ref corruptionCount, out var hasCollectableProperty);
@@ -360,7 +370,8 @@ public sealed partial class InventoryCacheStore
             }
         }
 
-        if (string.IsNullOrWhiteSpace(containerKey) || !scope.HasValue || !page.HasValue)
+        if (string.IsNullOrWhiteSpace(containerKey) || !scope.HasValue || !page.HasValue
+            || (fileVersion >= 2 && !hasItemsArray))
         {
             corruptionCount++;
             return null;

@@ -424,7 +424,7 @@ public sealed class Plugin : IAsyncDalamudPlugin
         this.BatchDisposal.Dispose();
         this.RetainerAutoScan.Dispose();
         this.SaveConfiguration(userInitiated: false);
-        this.Market.Dispose();
+        await this.Market.DisposeAsync().ConfigureAwait(false);
         this.Inventory.Dispose();
         this.Knowledge.Dispose();
         this.log.Information("[StockMate] 已卸载。");

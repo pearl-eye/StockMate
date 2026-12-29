@@ -6,7 +6,6 @@ using Dalamud.Game.Inventory;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Ipc;
 using Dalamud.Plugin.Services;
-using FFXIVClientStructs.FFXIV.Client.Game;
 using StockMate.Automation;
 using StockMate.Inventory;
 using StockMate.Market;
@@ -242,7 +241,7 @@ public sealed class StockMateIpcProvider : IDisposable
         }, () => false);
     }
 
-    private unsafe string QueryItemsCore(uint[] requestedIds)
+    private string QueryItemsCore(uint[] requestedIds)
     {
         var inventory = this.plugin.Inventory;
         var snapshot = inventory.CurrentSnapshot;
@@ -293,16 +292,11 @@ public sealed class StockMateIpcProvider : IDisposable
         var hasLiveRetainerEquipped = false;
         string? liveRetainerEquippedKey = null;
         IpcLiveRetainerOverride? liveActiveRetainer = null;
-        if (inventory.ActiveRetainerId != 0 && !string.IsNullOrEmpty(inventory.ActiveRetainerKey))
+        if (inventory.ActiveRetainerKey is { } activeKey)
         {
-            var invManager = InventoryManager.Instance();
-            var retEq = invManager != null
-                ? invManager->GetInventoryContainer((InventoryType)GameInventoryType.RetainerEquippedItems)
-                : null;
-            var retEqLoaded = retEq != null && retEq->IsLoaded;
-            if (retEqLoaded || (retEq != null && retEq->Items != null && retEq->Size > 0))
+            if (inventory.ReadConfirmedRetainerEquipment(activeKey) is { } equipped)
             {
-                foreach (var item in this.gameInventory.GetInventoryItems(GameInventoryType.RetainerEquippedItems))
+                foreach (var item in equipped)
                 {
                     if (!item.IsEmpty && item.Quantity > 0 && wantedSet.Contains(item.BaseItemId))
                     {
@@ -310,11 +304,8 @@ public sealed class StockMateIpcProvider : IDisposable
                     }
                 }
 
-                if (retEqLoaded || liveRetainerEquipped.Count > 0)
-                {
-                    hasLiveRetainerEquipped = true;
-                    liveRetainerEquippedKey = inventory.ActiveRetainerKey;
-                }
+                hasLiveRetainerEquipped = true;
+                liveRetainerEquippedKey = activeKey;
             }
 
             RetainerAddonHelper.CountEmptySlotsInScope(InventoryScope.Retainer, out var retainerReady);
@@ -323,7 +314,14 @@ public sealed class StockMateIpcProvider : IDisposable
                 var activeCounts = new Dictionary<uint, (int Nq, int Hq)>();
                 foreach (var type in RetainerPageTypes)
                 {
-                    foreach (var item in this.gameInventory.GetInventoryItems(type))
+                    var page = this.gameInventory.GetInventoryItems(type);
+                    if (page.IsEmpty)
+                    {
+                        retainerReady = false;
+                        break;
+                    }
+
+                    foreach (var item in page)
                     {
                         if (item.IsEmpty || item.Quantity <= 0 || !wantedSet.Contains(item.BaseItemId))
                         {
@@ -337,15 +335,17 @@ public sealed class StockMateIpcProvider : IDisposable
                     }
                 }
 
-                var activeInfo = liveRetainers.FirstOrDefault(
-                    r => string.Equals(r.RetainerKey, inventory.ActiveRetainerKey, StringComparison.Ordinal));
-                liveActiveRetainer = new IpcLiveRetainerOverride(
-                    inventory.ActiveRetainerKey,
-                    !string.IsNullOrWhiteSpace(activeInfo?.Name)
-                        ? activeInfo.Name
-                        : inventory.ActiveRetainerName ?? inventory.ActiveRetainerKey,
-                    activeInfo?.SortOrder ?? 0,
-                    activeCounts);
+                if (retainerReady && inventory.ActiveRetainerKey == activeKey)
+                {
+                    var activeInfo = liveRetainers.FirstOrDefault(r => r.RetainerKey == activeKey);
+                    liveActiveRetainer = new IpcLiveRetainerOverride(
+                        activeKey,
+                        !string.IsNullOrWhiteSpace(activeInfo?.Name)
+                            ? activeInfo.Name
+                            : inventory.ActiveRetainerName ?? activeKey,
+                        activeInfo?.SortOrder ?? 0,
+                        activeCounts);
+                }
             }
         }
 

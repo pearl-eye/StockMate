@@ -175,6 +175,47 @@ public sealed class InventoryLifecycleTests : IDisposable
     }
 
     [Fact]
+    public void ActiveRetainerKey_IsUnavailableDuringRetainerSwitch()
+    {
+        Assert.Equal(InventoryKeys.AnonymizeId(11), InventoryLifecycleCoordinator.ResolveActiveRetainerKey(11, 11));
+        Assert.Null(InventoryLifecycleCoordinator.ResolveActiveRetainerKey(11, 0));
+        Assert.Null(InventoryLifecycleCoordinator.ResolveActiveRetainerKey(11, 22));
+        Assert.Null(InventoryLifecycleCoordinator.ResolveActiveRetainerKey(0, 22));
+        Assert.Equal(InventoryKeys.AnonymizeId(22), InventoryLifecycleCoordinator.ResolveActiveRetainerKey(22, 22));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public void RetainerMutation_EmptyFallbackPreservesPreviousCaptureUntilAllPagesLoad(int expectedCount)
+    {
+        var now = DateTime.UtcNow;
+        var coordinator = new InventoryLifecycleCoordinator(new InventoryCacheStore(this.tempDir), DefaultMeta, now);
+        coordinator.SwitchCharacter("charA", "角色甲", now);
+        List<ItemStackSnapshot>[] pages = [[new() { ItemId = 4002, Quantity = 12 }], [], [], [], [], [], []];
+        Assert.True(coordinator.TryCommitRetainerCapture(
+            "ret1", "雇员甲", 0, pages, true, 1, false, true, now, new RetainerEquippedCapture(true, [9901]), out _));
+        var revision = coordinator.SnapshotRevision;
+        var snapshot = coordinator.CurrentSnapshot!;
+        pages[0] = [];
+
+        Assert.False(coordinator.TryCommitRetainerCapture(
+            "ret1", "雇员甲", 0, pages, allPagesLoaded: false, expectedCount,
+            allowEmptyOverwrite: true, retainerListConfirmed: true, now.AddSeconds(1),
+            new RetainerEquippedCapture(true, []), out _));
+        Assert.Equal(revision, coordinator.SnapshotRevision);
+        Assert.Equal(12, Assert.Single(snapshot.Containers[0].Items).Quantity);
+        Assert.Equal([9901u], snapshot.RetainerEquippedByKey["ret1"].ItemIds);
+
+        Assert.True(coordinator.TryCommitRetainerCapture(
+            "ret1", "雇员甲", 0, pages, allPagesLoaded: true, expectedCount,
+            allowEmptyOverwrite: true, retainerListConfirmed: true, now.AddSeconds(2),
+            new RetainerEquippedCapture(true, []), out _));
+        Assert.All(snapshot.Containers, page => Assert.Empty(page.Items));
+        Assert.Empty(snapshot.RetainerEquippedByKey["ret1"].ItemIds);
+    }
+
+    [Fact]
     public void TemporaryReadFailurePreservesHistory_WhileLegitimateEmptyReadClearsContainer()
     {
         var t0 = new DateTime(2026, 12, 29, 4, 0, 0, DateTimeKind.Utc);

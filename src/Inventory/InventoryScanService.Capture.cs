@@ -89,8 +89,6 @@ public sealed partial class InventoryScanService
         this.ActiveRetainerName = retainerName;
 
         var effectiveExpected = expectedItemCount > 0 ? expectedItemCount : (liveItemCount ?? 0);
-        // 仅在全部页面明确置位 IsLoaded 时允许非变更回退路径以外的空覆写；回退模式下只有明确突变才允许覆写非空缓存。
-        var effectiveAllowEmpty = allowEmptyOverwrite && (allPagesLoaded || !HasPendingInventoryOperations());
 
         var captured = this.CaptureRetainerPagesCore(
             retainerKey,
@@ -99,7 +97,7 @@ public sealed partial class InventoryScanService
             now,
             allPagesLoaded,
             effectiveExpected,
-            effectiveAllowEmpty,
+            allowEmptyOverwrite,
             confirmedInLiveList,
             out capturedStacks);
 
@@ -142,6 +140,11 @@ public sealed partial class InventoryScanService
         }
 
         var equippedCapture = this.TryReadActiveRetainerEquipped(allPagesLoaded);
+        if (this.ActiveRetainerKey != retainerKey)
+        {
+            return false;
+        }
+
         if (!this.lifecycle.TryCommitRetainerCapture(
                 retainerKey,
                 retainerName,
@@ -162,6 +165,18 @@ public sealed partial class InventoryScanService
         return true;
     }
 
+    internal GameInventoryItem[]? ReadConfirmedRetainerEquipment(string expectedKey)
+    {
+        const GameInventoryType type = GameInventoryType.RetainerEquippedItems;
+        if (!IsContainerLoaded(type))
+        {
+            return null;
+        }
+
+        var items = this.gameInventory.GetInventoryItems(type).ToArray();
+        return items.Length > 0 && this.ActiveRetainerKey == expectedKey ? items : null;
+    }
+
     private RetainerEquippedCapture? TryReadActiveRetainerEquipped(bool requireLoadedFlag)
     {
         var isLoaded = IsContainerLoaded(GameInventoryType.RetainerEquippedItems);
@@ -173,6 +188,11 @@ public sealed partial class InventoryScanService
 
         var uniqueIds = new HashSet<uint>();
         var items = this.gameInventory.GetInventoryItems(GameInventoryType.RetainerEquippedItems);
+        if (items.IsEmpty)
+        {
+            return null;
+        }
+
         foreach (var item in items)
         {
             if (item.IsEmpty || item.Quantity <= 0)
@@ -297,6 +317,12 @@ public sealed partial class InventoryScanService
         }
 
         var inventoryItems = this.gameInventory.GetInventoryItems(type);
+        // 空仓库仍有物品格。没有任何格子表示容器尚不可读。
+        if (inventoryItems.IsEmpty)
+        {
+            return false;
+        }
+
         foreach (var item in inventoryItems)
         {
             if (item.IsEmpty || item.Quantity <= 0)

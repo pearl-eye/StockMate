@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Text.Json.Nodes;
 using System.Threading.Tasks;
 using StockMate.Inventory;
 using Xunit;
@@ -89,6 +90,54 @@ public sealed class InventoryCacheStoreTests : IDisposable
         File.Copy(reloadStore.BackupPath, Path.Combine(bakCheckDir, "inventory-cache.json"), overwrite: true);
         var rotatedBak = new InventoryCacheStore(bakCheckDir).Load();
         Assert.Equal(120, rotatedBak.Characters["charA"].Containers[0].Items[0].Quantity);
+    }
+
+    [Theory]
+    [InlineData("Containers", true)]
+    [InlineData("Containers", false)]
+    [InlineData("Items", true)]
+    [InlineData("Items", false)]
+    public async Task Load_MissingOrNullArray_DoesNotDiscardInventory(string field, bool missing)
+    {
+        var store = new InventoryCacheStore(this.tempDir);
+        var cache = BuildSampleCache("charA", "角色甲", 5001, 99);
+        cache.Characters["charA"].CompletedAchievementIds = [1];
+        Assert.True(await store.SaveAsync(cache));
+        var originalBackup = await File.ReadAllTextAsync(store.BackupPath);
+        var damaged = JsonNode.Parse(await File.ReadAllTextAsync(store.FilePath))!;
+        var character = damaged["Characters"]!["charA"]!;
+        var parent = field == "Containers" ? character : character["Containers"]![0]!;
+        if (missing)
+        {
+            Assert.True(parent.AsObject().Remove(field));
+        }
+        else
+        {
+            parent[field] = null;
+        }
+
+        await File.WriteAllTextAsync(store.FilePath, damaged.ToJsonString());
+        var reader = new InventoryCacheStore(this.tempDir);
+        var restored = reader.Load();
+        Assert.Equal(InventoryCacheLoadOutcome.RecoveredFromBackup, reader.LastLoadOutcome);
+        Assert.Equal(99, restored.Characters["charA"].Containers[0].Items[0].Quantity);
+        Assert.True(await reader.SaveAsync(restored));
+        Assert.Equal(originalBackup, await File.ReadAllTextAsync(store.BackupPath));
+    }
+
+    [Fact]
+    public async Task Load_ExplicitlyEmptiedPage_DoesNotRestoreOldItems()
+    {
+        var store = new InventoryCacheStore(this.tempDir);
+        var cache = BuildSampleCache("charA", "角色甲", 5001, 99);
+        Assert.True(await store.SaveAsync(cache));
+        cache.Characters["charA"].Containers[0].Items.Clear();
+        Assert.True(await store.SaveAsync(cache));
+
+        var reader = new InventoryCacheStore(this.tempDir);
+        var loaded = reader.Load();
+        Assert.Equal(InventoryCacheLoadOutcome.CleanPrimary, reader.LastLoadOutcome);
+        Assert.Empty(loaded.Characters["charA"].Containers[0].Items);
     }
 
     [Fact]

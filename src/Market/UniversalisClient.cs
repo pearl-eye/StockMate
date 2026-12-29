@@ -23,7 +23,7 @@ public sealed class UniversalisClient : IDisposable
         this.clock = clock ?? TimeProvider.System;
         this.http = handler == null ? new HttpClient() : new HttpClient(handler);
         this.http.BaseAddress = new Uri(config.ApiBaseUrl + "/api/v2/");
-        this.http.Timeout = TimeSpan.FromSeconds(15);
+        this.http.Timeout = Timeout.InfiniteTimeSpan;
         this.http.DefaultRequestHeaders.UserAgent.ParseAdd(
             $"StockMate/{version ?? typeof(UniversalisClient).Assembly.GetName().Version?.ToString() ?? "1.0"}");
     }
@@ -31,16 +31,38 @@ public sealed class UniversalisClient : IDisposable
     public Task<MarketFetchResult<MarketAggregatedResult>> FetchAggregatedAsync(
         uint? homeWorldId, IReadOnlyList<uint> itemIds, CancellationToken ct)
     {
-        var ids = itemIds.Distinct().ToArray();
-        if (ids.Length is 0 or > 100 || ids.Contains(0u))
+        if (itemIds.Count == 0)
         {
             return Task.FromResult(new MarketFetchResult<MarketAggregatedResult>(
                 MarketFetchStatus.ClientError, Error: "无法查询所选物品的市价，请刷新库存后重试。"));
         }
 
+        var unique = new List<uint>(Math.Min(itemIds.Count, 100));
+        var seen = new HashSet<uint>(Math.Min(itemIds.Count, 100));
+        for (var i = 0; i < itemIds.Count; i++)
+        {
+            var id = itemIds[i];
+            if (id == 0)
+            {
+                return Task.FromResult(new MarketFetchResult<MarketAggregatedResult>(
+                    MarketFetchStatus.ClientError, Error: "无法查询所选物品的市价，请刷新库存后重试。"));
+            }
+
+            if (seen.Add(id))
+            {
+                if (unique.Count >= 100)
+                {
+                    return Task.FromResult(new MarketFetchResult<MarketAggregatedResult>(
+                        MarketFetchStatus.ClientError, Error: "无法查询所选物品的市价，请刷新库存后重试。"));
+                }
+
+                unique.Add(id);
+            }
+        }
+
         var world = MarketWorldCatalog.Normalize(homeWorldId);
         return this.GetAsync<AggregateResponse, MarketAggregatedResult>(
-            $"aggregated/{world?.ToString() ?? "China"}/{string.Join(",", ids)}", response =>
+            $"aggregated/{world?.ToString() ?? "China"}/{string.Join(",", unique)}", response =>
             {
                 if (response.Results == null)
                 {
@@ -48,11 +70,11 @@ public sealed class UniversalisClient : IDisposable
                 }
 
                 var now = this.clock.GetUtcNow();
-                var missing = ids.ToHashSet();
-                var snapshots = new List<MarketPriceSnapshot>();
-                foreach (var item in response.Results)
+                var snapshots = new List<MarketPriceSnapshot>(response.Results.Length);
+                for (var i = 0; i < response.Results.Length; i++)
                 {
-                    if (item?.Nq == null || item.Hq == null || !missing.Remove(item.ItemId))
+                    var item = response.Results[i];
+                    if (item?.Nq == null || item.Hq == null || !seen.Remove(item.ItemId))
                     {
                         continue;
                     }
@@ -64,7 +86,26 @@ public sealed class UniversalisClient : IDisposable
                         hq.World?.MinPrice > 0 || hq.Region?.MinPrice > 0));
                 }
 
-                return new(snapshots, missing.Union(response.FailedItems ?? []).ToArray());
+                uint[] failed;
+                if (seen.Count == 0 && (response.FailedItems is null || response.FailedItems.Length == 0))
+                {
+                    failed = [];
+                }
+                else
+                {
+                    if (response.FailedItems != null)
+                    {
+                        for (var i = 0; i < response.FailedItems.Length; i++)
+                        {
+                            seen.Add(response.FailedItems[i]);
+                        }
+                    }
+
+                    failed = new uint[seen.Count];
+                    seen.CopyTo(failed);
+                }
+
+                return new(snapshots, failed);
             }, ct);
     }
 
@@ -86,18 +127,50 @@ public sealed class UniversalisClient : IDisposable
                     var id = group.Key;
                     MarketWorldCatalog.TryGetTraditionalDataCenter(id, out var center);
                     var name = worldNameResolver?.Invoke(id);
-                    var nq = group.Where(x => !x.Hq).ToArray();
-                    var hq = group.Where(x => x.Hq).ToArray();
+                    long? minNq = null;
+                    var nqQty = 0;
+                    long? minHq = null;
+                    var hqQty = 0;
+                    foreach (var listing in group)
+                    {
+                        if (listing.Hq)
+                        {
+                            hqQty += listing.Quantity;
+                            if (!minHq.HasValue || listing.PricePerUnit < minHq.Value)
+                            {
+                                minHq = listing.PricePerUnit;
+                            }
+                        }
+                        else
+                        {
+                            nqQty += listing.Quantity;
+                            if (!minNq.HasValue || listing.PricePerUnit < minNq.Value)
+                            {
+                                minNq = listing.PricePerUnit;
+                            }
+                        }
+                    }
+
                     offers.Add(new(id, string.IsNullOrWhiteSpace(name) ? MarketWorldCatalog.GetFallbackWorldName(id) : name,
-                        center, nq.Min(x => (long?)x.PricePerUnit), nq.Sum(x => x.Quantity),
-                        hq.Min(x => (long?)x.PricePerUnit), hq.Sum(x => x.Quantity),
+                        center, minNq, nqQty, minHq, hqQty,
                         Timestamp(response.WorldUploadTimes?.GetValueOrDefault(id))));
                 }
 
-                var sorted = offers.OrderBy(x => MarketWorldCatalog.Order(x.WorldId))
-                    .ThenBy(x => Math.Min(x.MinNqPrice ?? long.MaxValue, x.MinHqPrice ?? long.MaxValue))
-                    .ThenBy(x => x.WorldId).ToArray();
-                return new(itemId, sorted, this.clock.GetUtcNow(),
+                offers.Sort(static (a, b) =>
+                {
+                    var cmp = MarketWorldCatalog.Order(a.WorldId).CompareTo(MarketWorldCatalog.Order(b.WorldId));
+                    if (cmp != 0)
+                    {
+                        return cmp;
+                    }
+
+                    var aMin = Math.Min(a.MinNqPrice ?? long.MaxValue, a.MinHqPrice ?? long.MaxValue);
+                    var bMin = Math.Min(b.MinNqPrice ?? long.MaxValue, b.MinHqPrice ?? long.MaxValue);
+                    cmp = aMin.CompareTo(bMin);
+                    return cmp != 0 ? cmp : a.WorldId.CompareTo(b.WorldId);
+                });
+
+                return new(itemId, offers, this.clock.GetUtcNow(),
                     response.ListingsCount is int count ? count > response.Listings.Length : response.Listings.Length >= 100);
             }, ct);
     }
@@ -107,28 +180,48 @@ public sealed class UniversalisClient : IDisposable
     private static DateTimeOffset? Timestamp(long? value) => value is > 0 and <= 253402300799999
         ? DateTimeOffset.FromUnixTimeMilliseconds(value.Value) : null;
 
+    private static long? FindUploadTime(Upload[]? uploads, uint? worldId)
+    {
+        if (uploads is null || worldId is not > 0)
+        {
+            return null;
+        }
+
+        var target = worldId.Value;
+
+        for (var i = 0; i < uploads.Length; i++)
+        {
+            var entry = uploads[i];
+            if (entry != null && entry.WorldId == target)
+            {
+                return entry.Timestamp;
+            }
+        }
+
+        return null;
+    }
+
     private static MarketQualityScopeData ConvertQuality(Quality quality, uint? home, Upload[]? uploads)
     {
-        MarketQualityMetrics? Read(bool local)
+        static MarketQualityMetrics? Read(Quality q, bool local, uint? homeWorld, Upload[]? uploadTimes)
         {
-            Entry? Select(Scopes? scopes) => local ? scopes?.World : scopes?.Region;
-            var listing = Select(quality.MinListing);
-            var sale = Select(quality.RecentPurchase);
-            var average = Select(quality.AverageSalePrice)?.Price;
-            var velocity = Select(quality.DailySaleVelocity)?.Quantity;
+            var listing = local ? q.MinListing?.World : q.MinListing?.Region;
+            var sale = local ? q.RecentPurchase?.World : q.RecentPurchase?.Region;
+            var average = (local ? q.AverageSalePrice?.World : q.AverageSalePrice?.Region)?.Price;
+            var velocity = (local ? q.DailySaleVelocity?.World : q.DailySaleVelocity?.Region)?.Quantity;
             if (listing == null && sale == null && average == null && velocity == null)
             {
                 return null;
             }
 
-            var id = local ? home : listing?.WorldId;
-            var time = uploads?.FirstOrDefault(x => x?.WorldId == id && id > 0)?.Timestamp;
+            var id = local ? homeWorld : listing?.WorldId;
+            var time = FindUploadTime(uploadTimes, id);
             return new(listing?.Price is > 0 ? (long)listing.Price : null,
                 listing?.Price > 0 ? id : null, average > 0 ? average : null, velocity >= 0 ? velocity : null,
                 sale?.Price is > 0 ? (long)sale.Price : null, Timestamp(sale?.Timestamp), Timestamp(time));
         }
 
-        return new(home.HasValue ? Read(true) : null, Read(false));
+        return new(home.HasValue ? Read(quality, true, home, uploads) : null, Read(quality, false, home, uploads));
     }
 
     private async Task<MarketFetchResult<T>> GetAsync<TResponse, T>(
@@ -136,7 +229,10 @@ public sealed class UniversalisClient : IDisposable
     {
         try
         {
-            using var response = await this.http.GetAsync(path, ct).ConfigureAwait(false);
+            // ResponseHeadersRead 在收到响应头后就返回，超时应覆盖正文读取。
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15), this.clock);
+            using var request = CancellationTokenSource.CreateLinkedTokenSource(ct, timeout.Token);
+            using var response = await this.http.GetAsync(path, HttpCompletionOption.ResponseHeadersRead, request.Token).ConfigureAwait(false);
             var code = response.StatusCode;
             if (code == HttpStatusCode.TooManyRequests)
             {
@@ -153,8 +249,9 @@ public sealed class UniversalisClient : IDisposable
                     StatusCode: code, Error: "暂时无法获取市价，请稍后重试。");
             }
 
-            var body = await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
-            var value = JsonSerializer.Deserialize<TResponse>(body, Json) ?? throw new JsonException();
+            await using var stream = await response.Content.ReadAsStreamAsync(request.Token).ConfigureAwait(false);
+            var value = await JsonSerializer.DeserializeAsync<TResponse>(stream, Json, request.Token).ConfigureAwait(false)
+                ?? throw new JsonException();
             return new(MarketFetchStatus.Success, convert(value), code);
         }
         catch (OperationCanceledException)
@@ -162,7 +259,7 @@ public sealed class UniversalisClient : IDisposable
             return ct.IsCancellationRequested ? new(MarketFetchStatus.Cancelled)
                 : new(MarketFetchStatus.TransientError, Error: "市价查询超时，请稍后重试。");
         }
-        catch (Exception ex) when (ex is HttpRequestException or JsonException or OverflowException)
+        catch (Exception ex) when (ex is HttpRequestException or JsonException or OverflowException or ObjectDisposedException)
         {
             return new(MarketFetchStatus.TransientError, Error: "暂时无法获取市价，请稍后重试。");
         }

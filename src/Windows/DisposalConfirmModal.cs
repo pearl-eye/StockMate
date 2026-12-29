@@ -20,12 +20,24 @@ internal sealed class DisposalConfirmModal
     private static Vector2 ModalButtonSize => new(UiTheme.Scaled(168f), 0f);
     private static Vector2 TableSize => new(UiTheme.Scaled(820f), UiTheme.Scaled(260f));
 
+    private readonly record struct ConfirmationRiskItem(
+        string SelectionKey,
+        int TotalQuantity,
+        bool IsProtected,
+        bool IsIndisposable,
+        RuleVerdict Verdict,
+        bool IsDisposalHighValueWarning,
+        long? MarketTotalValue,
+        long? MarketOverNpcDiff,
+        InventorySlotRef[] Slots);
+
     private readonly Plugin plugin;
     private bool requestOpen;
     private bool isOpen;
     private InventoryScope scope;
     private DisposalActionKind action;
     private IReadOnlyList<InventoryRowViewModel> rows = [];
+    private ConfirmationRiskItem[] lastRiskSnapshot = [];
     private Action? onStartedCallback;
     private Func<IReadOnlyList<InventoryRowViewModel>>? getRows;
     private Func<int>? unselectHighValue;
@@ -56,6 +68,7 @@ internal sealed class DisposalConfirmModal
         this.scope = targetScope;
         this.action = actionKind;
         this.rows = selectedRows.ToArray();
+        this.lastRiskSnapshot = BuildRiskSnapshot(this.rows);
         this.onStartedCallback = onStarted;
         this.startError = null;
         this.requestOpen = true;
@@ -78,15 +91,13 @@ internal sealed class DisposalConfirmModal
         if (this.getRows != null)
         {
             var current = this.getRows();
-            if (!ReferenceEquals(this.rows, current))
+            if (!MatchesRiskSnapshot(this.lastRiskSnapshot, current))
             {
-                if (!SameConfirmation(this.rows, current))
-                {
-                    this.riskRevision++;
-                }
-
-                this.rows = current;
+                this.riskRevision++;
+                this.lastRiskSnapshot = BuildRiskSnapshot(current);
             }
+
+            this.rows = current;
         }
 
         var isSell = this.action == DisposalActionKind.SellToNpcForGil;
@@ -264,10 +275,31 @@ internal sealed class DisposalConfirmModal
         ImGui.EndPopup();
     }
 
-    // 仅在所选物品或处置风险改变时重新要求长按确认。
-    private static bool SameConfirmation(IReadOnlyList<InventoryRowViewModel> previous, IReadOnlyList<InventoryRowViewModel> current)
+    // 仅在所选物品或处置风险改变时重新要求长按确认（按值快照比较，兼容市价就地增量刷新）。
+    private static ConfirmationRiskItem[] BuildRiskSnapshot(IReadOnlyList<InventoryRowViewModel> items)
     {
-        if (previous.Count != current.Count)
+        var snapshot = new ConfirmationRiskItem[items.Count];
+        for (var i = 0; i < items.Count; i++)
+        {
+            var row = items[i];
+            snapshot[i] = new ConfirmationRiskItem(
+                row.SelectionKey,
+                row.TotalQuantity,
+                row.IsProtected,
+                row.IsIndisposable,
+                row.Verdict.Verdict,
+                row.IsDisposalHighValueWarning,
+                row.MarketTotalValue,
+                row.MarketOverNpcDiff,
+                row.Slots.ToArray());
+        }
+
+        return snapshot;
+    }
+
+    private static bool MatchesRiskSnapshot(ConfirmationRiskItem[] previous, IReadOnlyList<InventoryRowViewModel> current)
+    {
+        if (previous.Length != current.Count)
         {
             return false;
         }
@@ -276,10 +308,14 @@ internal sealed class DisposalConfirmModal
         {
             var a = previous[i];
             var b = current[i];
-            if (a.SelectionKey != b.SelectionKey || a.TotalQuantity != b.TotalQuantity
-                || a.IsProtected != b.IsProtected || a.IsIndisposable != b.IsIndisposable
-                || a.Verdict.Verdict != b.Verdict.Verdict || a.IsDisposalHighValueWarning != b.IsDisposalHighValueWarning
-                || a.MarketTotalValue != b.MarketTotalValue || a.MarketOverNpcDiff != b.MarketOverNpcDiff
+            if (a.SelectionKey != b.SelectionKey
+                || a.TotalQuantity != b.TotalQuantity
+                || a.IsProtected != b.IsProtected
+                || a.IsIndisposable != b.IsIndisposable
+                || a.Verdict != b.Verdict.Verdict
+                || a.IsDisposalHighValueWarning != b.IsDisposalHighValueWarning
+                || a.MarketTotalValue != b.MarketTotalValue
+                || a.MarketOverNpcDiff != b.MarketOverNpcDiff
                 || !a.Slots.SequenceEqual(b.Slots))
             {
                 return false;
@@ -338,6 +374,7 @@ internal sealed class DisposalConfirmModal
         {
             var count = this.unselectHighValue();
             this.rows = this.getRows?.Invoke() ?? [];
+            this.lastRiskSnapshot = BuildRiskSnapshot(this.rows);
             this.riskRevision++;
             items = isSell
                 ? this.rows.Where(static row => !row.IsProtected && row.CanSellToNpc).ToList()

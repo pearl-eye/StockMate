@@ -114,6 +114,10 @@ public sealed partial class InventoryLifecycleCoordinator
 
     public bool IsPremiumSaddleBagRefreshPending => this.premiumSaddleBagState.Needed;
 
+    // 切换雇员时，游戏中的编号可能已经改变，仓库和装备仍属于上一名雇员。
+    internal static string? ResolveActiveRetainerKey(ulong observedId, ulong currentId) =>
+        currentId != 0 && currentId == observedId ? InventoryKeys.AnonymizeId(currentId) : null;
+
     public void SwitchCharacter(string characterKey, string characterName, DateTime nowUtc)
     {
         if (this.activeCharacterKey is not null)
@@ -430,14 +434,14 @@ public sealed partial class InventoryLifecycleCoordinator
             totalStacks += pageItems[i].Count;
         }
 
-        // 游戏元数据表明仓库非空但本次读出 0 格，继续等待数据同步，避免误覆盖为空仓库。
-        if (!allowEmptyOverwrite && expectedItemCount > 0 && totalStacks == 0)
+        // 操作后雇员列表的数量可能尚未更新。只有七页全部加载完成，才允许确认仓库已清空。
+        if (totalStacks == 0 && (allowEmptyOverwrite ? !allPagesLoaded : expectedItemCount > 0))
         {
             return false;
         }
 
         // 未置位 IsLoaded 的回退读取读到 0 格时，若已有非空历史缓存或雇员列表未确认 0 物品，则拒绝覆写。
-        if (!allowEmptyOverwrite && !allPagesLoaded && totalStacks == 0)
+        if (!allPagesLoaded && totalStacks == 0)
         {
             var hadItems = this.currentSnapshot.Containers.Any(
                 container => container.Scope == InventoryScope.Retainer

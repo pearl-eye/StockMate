@@ -41,6 +41,7 @@
     <Compile Include="../../src/Rules/ManualItemOverride.cs" />
     <Compile Include="../../src/Rules/ItemCategoryTaxonomy.cs" />
     <Compile Include="../../src/Rules/RetainerOrganizationRule.cs" />
+    <Compile Include="../../src/Rules/RetainerOrganizationStore.cs" />
     <Compile Include="../../src/Automation/RecipeRestockPlanner.cs" />
     <Compile Include="../../src/Automation/RetainerOrganizationModels.cs" />
     <Compile Include="../../src/Automation/RetainerOrganizationPlanner.cs" />

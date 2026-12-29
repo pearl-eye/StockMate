@@ -193,9 +193,30 @@ internal sealed class InventoryRowViewModel
 
     public IReadOnlyList<AcquisitionEvidence> Evidences { get; set; } = [];
 
+    private VerdictResult? baseVerdict;
+    private string? baseCompactVerdictLabel;
+
+    public VerdictResult BaseVerdict
+    {
+        get => this.baseVerdict ?? this.Verdict;
+        init => this.baseVerdict = value;
+    }
+
+    public string BaseCompactVerdictLabel
+    {
+        get => this.baseCompactVerdictLabel ?? this.CompactVerdictLabel;
+        init => this.baseCompactVerdictLabel = value;
+    }
+
     public VerdictResult Verdict { get; set; } = new(RuleVerdict.PendingReview, null, [], [], []);
 
     public string CompactVerdictLabel { get; set; } = "待确认";
+
+    internal void EnsureBaseVerdictCaptured()
+    {
+        this.baseVerdict ??= this.Verdict;
+        this.baseCompactVerdictLabel ??= this.CompactVerdictLabel;
+    }
 
     public string SourceSummary { get; set; } = string.Empty;
 

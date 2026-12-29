@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Linq;
 using Dalamud.Game.Inventory;
 using Dalamud.Plugin.Services;
-using FFXIVClientStructs.FFXIV.Client.Game;
 using CsUIState = FFXIVClientStructs.FFXIV.Client.Game.UI.UIState;
 using ExcelCabinet = Lumina.Excel.Sheets.Cabinet;
 
@@ -268,58 +267,36 @@ public sealed class CharacterItemOwnershipReader
 
             // 2) 实时当前打开雇员的装备栏（实时已加载时优先于本地缓存并同步写回）
             string? liveRetainerEquippedKey = null;
-            if (this.inventory.ActiveRetainerId != 0)
+            if (this.inventory.ActiveRetainerKey is { } activeRetKey
+                && this.inventory.ReadConfirmedRetainerEquipment(activeRetKey) is { } eqItems)
             {
-                var invManager = InventoryManager.Instance();
-                var retEqContainer = invManager != null
-                    ? invManager->GetInventoryContainer((InventoryType)GameInventoryType.RetainerEquippedItems)
-                    : null;
-                var retEqLoaded = retEqContainer != null && retEqContainer->IsLoaded;
-                var retEqAvailable = retEqLoaded || (retEqContainer != null && retEqContainer->Items != null && retEqContainer->Size > 0);
-                if (retEqAvailable)
+                liveRetainerEquippedKey = activeRetKey;
+                var activeRetName = this.inventory.ActiveRetainerName;
+                var eqLabel = string.IsNullOrWhiteSpace(activeRetName)
+                    ? "当前雇员装备中"
+                    : $"雇员「{activeRetName}」装备中";
+                var eqIds = new List<uint>();
+                foreach (var item in eqItems)
                 {
-                    var activeRetKey = this.inventory.ActiveRetainerKey;
-                    var activeRetName = this.inventory.ActiveRetainerName;
-                    var eqLabel = string.IsNullOrWhiteSpace(activeRetName)
-                        ? "当前雇员装备中"
-                        : $"雇员「{activeRetName}」装备中";
-                    var eqIds = new List<uint>();
-                    var eqItems = this.gameInventory.GetInventoryItems(GameInventoryType.RetainerEquippedItems);
-                    foreach (var item in eqItems)
+                    if (item.IsEmpty || item.Quantity <= 0 || item.BaseItemId == 0)
                     {
-                        if (item.IsEmpty || item.Quantity <= 0)
-                        {
-                            continue;
-                        }
-
-                        var itemId = item.BaseItemId;
-                        if (itemId == 0)
-                        {
-                            continue;
-                        }
-
-                        eqIds.Add(itemId);
-                        if (filterItemIds is null || filterItemIds.Contains(itemId))
-                        {
-                            AddLocation(locations, itemId, eqLabel);
-                            AddQuantity(quantities, itemId, item.Quantity);
-                        }
+                        continue;
                     }
 
-                    if (retEqLoaded || eqIds.Count > 0)
+                    var itemId = item.BaseItemId;
+                    eqIds.Add(itemId);
+                    if (filterItemIds is null || filterItemIds.Contains(itemId))
                     {
-                        liveRetainerEquippedKey = activeRetKey;
-                    }
-
-                    if (!string.IsNullOrEmpty(activeRetKey))
-                    {
-                        this.inventory.UpdateActiveRetainerEquipped(
-                            activeRetKey,
-                            activeRetName ?? activeRetKey,
-                            new RetainerEquippedCapture(retEqLoaded, eqIds),
-                            nowUtc);
+                        AddLocation(locations, itemId, eqLabel);
+                        AddQuantity(quantities, itemId, item.Quantity);
                     }
                 }
+
+                this.inventory.UpdateActiveRetainerEquipped(
+                    activeRetKey,
+                    activeRetName ?? activeRetKey,
+                    new RetainerEquippedCapture(true, eqIds),
+                    nowUtc);
             }
 
             // 3) 背包 / 陆行鸟包 / 已缓存雇员仓库与雇员装备栏（排除已解雇雇员，停用容器附加标记）

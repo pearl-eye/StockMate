@@ -117,6 +117,55 @@ public sealed class ConfigurationRecoveryTests : IDisposable
         Assert.DoesNotContain("corrupted primary", bakRaw);
     }
 
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("{\"Unknown\":{\"ManualOverrides\":[]}}")]
+    public void PrimaryWithoutConfigurationFields_RecoversAndKeepsValidBackup(string json)
+    {
+        var store = this.CreateStore();
+        Assert.True(store.Save(BuildSampleConfig("原分组", [1001u], "原规则", "retA")));
+        File.WriteAllText(this.primaryPath, json, Encoding.UTF8);
+
+        var reader = this.CreateStore();
+        var recovered = reader.Load();
+        Assert.Equal(ConfigurationLoadStatus.RecoveredFromBackup, reader.LastLoadResult.Status);
+        Assert.Equal(ConfigurationLoadSource.DirectoryBackup, reader.LastLoadResult.Source);
+        Assert.Equal("原规则", Assert.Single(recovered.OrganizationRulesByCharacter["char01"]).Name);
+        Assert.True(reader.Save(recovered, userInitiated: false));
+        Assert.False(File.Exists(reader.SiblingBackupPath));
+        Assert.Contains(this.CreateStore().Load().ManualOverrides, e => e.ItemId == 1001u && e.IsProtected);
+    }
+
+    [Fact]
+    public void KnownFieldWithDifferentCasingAndUnknownFields_StillLoadsPrimary()
+    {
+        File.WriteAllText(this.primaryPath, """{"unknown":true,"themeMode":2}""", Encoding.UTF8);
+        var store = this.CreateStore();
+        Assert.Equal(UiThemeMode.LightParchment, store.Load().ThemeMode);
+        Assert.Equal(ConfigurationLoadSource.Primary, store.LastLoadResult.Source);
+    }
+
+    [Theory]
+    [InlineData(ConfigurationLoadSource.DirectoryBackup)]
+    [InlineData(ConfigurationLoadSource.SiblingBackup)]
+    public void OnlyLegacyBackup_ArchivesOriginalBeforeSavingMigration(ConfigurationLoadSource source)
+    {
+        var store = this.CreateStore();
+        var path = source == ConfigurationLoadSource.DirectoryBackup ? store.DirectoryBackupPath : store.SiblingBackupPath;
+        File.WriteAllText(path, """{"Version":1,"ManualOverrides":[{"ItemId":1001,"IsProtected":true}]}""", Encoding.UTF8);
+        var original = File.ReadAllBytes(path);
+
+        var recovered = store.Load();
+        Assert.Equal(ConfigurationLoadStatus.RecoveredFromBackup, store.LastLoadResult.Status);
+        Assert.Equal(source, store.LastLoadResult.Source);
+        var archive = store.LastLoadResult.PreMigrationBackupPath;
+        Assert.NotNull(archive);
+        Assert.Equal(original, File.ReadAllBytes(archive));
+        Assert.True(store.Save(recovered, userInitiated: false));
+        Assert.Equal(original, File.ReadAllBytes(archive));
+        Assert.Contains(this.CreateStore().Load().ManualOverrides, e => e.ItemId == 1001u && e.IsProtected);
+    }
+
     [Fact]
     public void LegacyAThenBWithoutSaveSequence_SameTimestamp_PrimaryCorrupt_RecoversNewerB()
     {
@@ -614,11 +663,15 @@ public sealed class ConfigurationRecoveryTests : IDisposable
     {
         var store = this.CreateStore();
         var withGroup = BuildSampleConfig("临时组", [1001u], "固定规则", "retA");
+        var rule = Assert.Single(withGroup.OrganizationRulesByCharacter["char01"]);
+        rule.MaterialCategories = [MaterialCategoryGroup.WhitelistBundle];
+        rule.WhitelistGroupIds = [Assert.Single(withGroup.WhitelistGroups, g => !g.IsDefault).GroupId];
         Assert.True(store.Save(withGroup, userInitiated: true));
 
         // 用户主动删除自定义分组并把物品改入默认白名单，保存为新版本 B（此时 .bak 仍含旧的「临时组」）
         var afterDelete = CloneViaJson(withGroup);
-        var wl = afterDelete.CreateManualOverrides();
+        var organization = afterDelete.CreateOrganizationStore();
+        var wl = afterDelete.CreateManualOverrides(organization);
         foreach (var g in wl.Groups.Where(g => !g.IsDefault).ToList())
         {
             wl.DeleteGroup(g.GroupId);
@@ -626,6 +679,7 @@ public sealed class ConfigurationRecoveryTests : IDisposable
 
         wl.SetProtected(1001u, true);
         afterDelete.ApplyManualOverrides(wl);
+        afterDelete.ApplyOrganizationRules(organization);
         Assert.True(store.Save(afterDelete, userInitiated: true));
 
         // 主文件损坏，从较新的目录备份 B 恢复并自动自愈主文件时，不应被较旧 .bak 中的已删除分组误拦截
@@ -641,6 +695,10 @@ public sealed class ConfigurationRecoveryTests : IDisposable
         Assert.Equal(ConfigurationLoadStatus.LoadedPrimary, verifyStore.LastLoadResult.Status);
         Assert.Single(afterHeal.WhitelistGroups, g => g.IsDefault);
         Assert.Single(afterHeal.ManualOverrides, e => e.ItemId == 1001u && e.IsProtected);
+        var restored = Assert.Single(afterHeal.OrganizationRulesByCharacter["char01"]);
+        Assert.Empty(restored.WhitelistGroupIds);
+        Assert.Equal(WhitelistMatchMode.None, restored.WhitelistMode);
+        Assert.Equal(["retA"], restored.AssignedRetainerKeys);
     }
 
     [Fact]

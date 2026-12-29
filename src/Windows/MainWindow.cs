@@ -69,6 +69,7 @@ public sealed class MainWindow : Window
 
     public override void OnClose()
     {
+        this.DeactivateInventoryView(this.activePage);
         this.marketModal.Close();
         this.plugin.Market.CancelBackgroundQueue();
         base.OnClose();
@@ -92,7 +93,7 @@ public sealed class MainWindow : Window
 
     public void OpenPage(NavPage page)
     {
-        this.activePage = page;
+        this.SwitchActivePage(page);
         this.IsOpen = true;
         this.BringToFront();
     }
@@ -116,7 +117,7 @@ public sealed class MainWindow : Window
     {
         this.IsOpen = true;
         this.BringToFront();
-        this.activePage = NavPage.PlayerBag;
+        this.SwitchActivePage(NavPage.PlayerBag);
         this.playerBagView.FocusItem(itemId);
     }
 
@@ -124,7 +125,7 @@ public sealed class MainWindow : Window
     {
         this.IsOpen = true;
         this.BringToFront();
-        this.activePage = NavPage.Organization;
+        this.SwitchActivePage(NavPage.Organization);
         this.organizationView.SelectBagReturnTab();
     }
 
@@ -425,7 +426,7 @@ public sealed class MainWindow : Window
         var buttonSize = new Vector2(MathF.Max(1f, ImGui.GetContentRegionAvail().X), UiTheme.Scaled(27f));
         if (ImGui.InvisibleButton($"###nav_{(int)page}", buttonSize))
         {
-            this.activePage = page;
+            this.SwitchActivePage(page);
         }
 
         var hovered = ImGui.IsItemHovered();
@@ -471,6 +472,40 @@ public sealed class MainWindow : Window
         var textY = min.Y + MathF.Max(0f, (max.Y - min.Y - ImGui.GetTextLineHeight()) * 0.5f);
         draw.AddText(new Vector2(min.X + UiTheme.Scaled(30f), textY), fgCol, label);
         draw.PopClipRect();
+    }
+
+    private void SwitchActivePage(NavPage nextPage)
+    {
+        if (this.activePage == nextPage)
+        {
+            return;
+        }
+
+        this.DeactivateInventoryView(this.activePage);
+        this.activePage = nextPage;
+        this.plugin.Market.CancelVisibleQueue();
+    }
+
+    private void DeactivateInventoryView(NavPage page)
+    {
+        switch (page)
+        {
+            case NavPage.RetainerInventory:
+                this.retainerView.OnDeactivated();
+                break;
+
+            case NavPage.PlayerBag:
+                this.playerBagView.OnDeactivated();
+                break;
+
+            case NavPage.SaddleBag:
+                this.saddleBagView.OnDeactivated();
+                break;
+
+            case NavPage.PremiumSaddleBag:
+                this.premiumSaddleBagView.OnDeactivated();
+                break;
+        }
     }
 
     private void DrawContentPane()
