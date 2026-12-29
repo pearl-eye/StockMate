@@ -45,13 +45,8 @@ internal sealed partial class OrganizationView
 
             ImGui.Separator();
 
-            if (this.cachedWhitelistConflicts.Count > 0)
-            {
-                UiFormat.DrawColoredTextWrapped(
-                    UiFormat.ColorWarning,
-                    $"有 {this.cachedWhitelistConflicts.Count} 处白名单物品重复，请检查规则顺序。");
-                ImGui.Spacing();
-            }
+            DrawConflictSummary(this.cachedDashConflicts,
+                this.cachedDashMode == OrganizationPlanMode.BagToRetainers ? "背包" : "全部可用来源");
 
             if (rules.Count == 0)
             {
@@ -131,12 +126,10 @@ internal sealed partial class OrganizationView
             }
 
             var ruleSummary = this.FormatRuleSummary(rule);
-            var ruleTitle = string.IsNullOrWhiteSpace(rule.Name) ? ruleSummary : rule.Name.Trim();
-
             if (ImGui.BeginDragDropSource())
             {
                 ImGuiDragDrop.SetOrgRulePayload(i);
-                ImGui.TextUnformatted($"调整优先级：#{i + 1} {ruleTitle}");
+                ImGui.TextUnformatted($"调整优先级：#{i + 1} {this.FormatRuleTitle(rule)}");
                 ImGui.EndDragDropSource();
             }
 
@@ -248,22 +241,16 @@ internal sealed partial class OrganizationView
                 ImGui.SetTooltip(isCollapsed ? "展开规则" : "收起规则");
             }
 
-            var emptyWhitelist = rule.MaterialCategories.Contains(MaterialCategoryGroup.WhitelistBundle)
-                && rule.WhitelistMode == WhitelistMatchMode.None;
-            var summaryColor = rule.HasAnyCondition && !emptyWhitelist ? UiFormat.ColorAccent : UiFormat.ColorWarning;
-            UiFormat.DrawColoredTextWrapped(summaryColor, ruleSummary);
+            this.DrawRuleStatus(i, ruleSummary, targetMap);
+            this.DrawRuleConflicts(rule.RuleId);
 
-            if (isCollapsed)
+            if (isCollapsed && rule.AssignedRetainerKeys.Count > 0)
             {
                 var storageSummary = FormatAssignedStoragesSummary(rule, targetMap);
-                var storageColor = rule.AssignedRetainerKeys.Count == 0
-                    ? UiFormat.ColorMuted
-                    : hasOverflow
-                        ? UiFormat.ColorDanger
-                        : UiFormat.ColorTextSoft;
+                var storageColor = hasOverflow ? UiFormat.ColorDanger : UiFormat.ColorTextSoft;
                 UiFormat.DrawColoredTextWrapped(storageColor, $"仓库：{storageSummary}");
             }
-            else
+            else if (!isCollapsed)
             {
                 ImGui.Spacing();
                 ImGui.BeginDisabled(orgRunning);
@@ -288,8 +275,6 @@ internal sealed partial class OrganizationView
                     UiFormat.ColorDanger,
                     $"还需 {overflowSlots} 格空位。请腾出空间或添加仓库。");
             }
-
-            this.DrawRuleWhitelistConflictWarnings(rule.RuleId);
 
             ImGui.Unindent(UiTheme.Scaled(8f));
             ImGui.Dummy(new Vector2(MathF.Max(0f, cardWidth - UiTheme.Scaled(2f)), UiTheme.Scaled(6f)));
@@ -362,60 +347,11 @@ internal sealed partial class OrganizationView
         }
     }
 
-    private void DrawRuleWhitelistConflictWarnings(string ruleId)
-    {
-        for (var c = 0; c < this.cachedWhitelistConflicts.Count; c++)
-        {
-            var conflict = this.cachedWhitelistConflicts[c];
-            if (!string.Equals(conflict.LowerRuleId, ruleId, StringComparison.Ordinal))
-            {
-                continue;
-            }
-
-            var previewCount = Math.Min(3, conflict.OverlappingItemIds.Count);
-            var sampleNames = new List<string>(previewCount);
-            for (var k = 0; k < previewCount; k++)
-            {
-                sampleNames.Add(this.ResolveRuleItemDisplayName(conflict.OverlappingItemIds[k]));
-            }
-
-            var sampleText = conflict.OverlappingItemIds.Count > 3
-                ? $"{string.Join("、", sampleNames)} 等 {conflict.OverlappingItemIds.Count} 种"
-                : string.Join("、", sampleNames);
-            UiFormat.DrawColoredTextWrapped(
-                UiFormat.ColorWarning,
-                $"与规则 #{conflict.HigherRuleIndex + 1} 的白名单重复：{sampleText}。同时符合两条规则时，上方规则优先。");
-
-            if (ImGui.IsItemHovered())
-            {
-                var detailCount = Math.Min(12, conflict.OverlappingItemIds.Count);
-                var details = new List<string>(detailCount);
-                for (var k = 0; k < detailCount; k++)
-                {
-                    details.Add(this.ResolveRuleItemDisplayName(conflict.OverlappingItemIds[k]));
-                }
-
-                var moreText = conflict.OverlappingItemIds.Count > detailCount
-                    ? $" 等共 {conflict.OverlappingItemIds.Count} 种"
-                    : string.Empty;
-                ImGui.SetTooltip(
-                    $"规则 #{conflict.HigherRuleIndex + 1} 的分组：{string.Join("、", conflict.HigherGroupNames)}\n"
-                    + $"本规则的分组：{string.Join("、", conflict.LowerGroupNames)}\n"
-                    + $"重复物品：{string.Join("、", details)}{moreText}\n"
-                    + $"要优先使用本规则，请将它拖到规则 #{conflict.HigherRuleIndex + 1} 上方。");
-            }
-        }
-    }
 
     private static string FormatAssignedStoragesSummary(
         RetainerOrganizationRule rule,
         Dictionary<string, OrganizationStorageTarget> targetMap)
     {
-        if (rule.AssignedRetainerKeys.Count == 0)
-        {
-            return "未分配";
-        }
-
         var names = new List<string>(rule.AssignedRetainerKeys.Count);
         for (var i = 0; i < rule.AssignedRetainerKeys.Count; i++)
         {

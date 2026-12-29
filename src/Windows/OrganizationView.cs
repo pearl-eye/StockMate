@@ -84,15 +84,14 @@ internal sealed partial class OrganizationView
     private readonly HashSet<string> collapsedBundleKeys = new(StringComparer.Ordinal);
     private readonly HashSet<string> expandedSubBoxKeys = new(StringComparer.Ordinal);
     private readonly HashSet<string> expandedNarrowRuleIds = new(StringComparer.Ordinal);
-    private IReadOnlyList<WhitelistRuleConflict> cachedWhitelistConflicts = [];
+    private readonly OrganizationRuleAnalysis ruleAnalysis;
+    private readonly Dictionary<RetainerOrganizationRule, string> ruleSummaries = [];
+    private OrganizationConflictReport cachedDashConflicts = OrganizationConflictReport.Empty;
+    private OrganizationConflictReport cachedPreviewConflicts = OrganizationConflictReport.Empty;
 
     // 按各版本修订号缓存规划结果，避免每帧重复计算
     private string? cachedCharKey;
     private long cachedSnapshotRev = -1;
-    private long cachedPolicyRev = -1;
-    private long cachedOverrideRev = -1;
-    private long cachedOrgRev = -1;
-    private long cachedKnowledgeRev = -1;
     private int cachedStorageSignature;
     private OrganizationPlanningContext planningContext;
     private OrganizationSourceScopes cachedEffectiveSources;
@@ -112,7 +111,6 @@ internal sealed partial class OrganizationView
     private string cachedStartBlock = string.Empty;
     private string cachedPlanSummary = string.Empty;
     private string cachedExecTabLabel = "预览与整理###OrgExecTab";
-    private readonly Dictionary<uint, OrganizationItemFact> cachedFacts = [];
     private int cachedAssignedCount;
     private bool hasAssignedRules;
     private bool hasAvailableTarget;
@@ -125,6 +123,7 @@ internal sealed partial class OrganizationView
     public OrganizationView(Plugin plugin)
     {
         this.plugin = plugin;
+        this.ruleAnalysis = new OrganizationRuleAnalysis(plugin.ManualOverrides, this.ReadItemFact);
     }
 
     public void SelectBagReturnTab()
@@ -182,11 +181,8 @@ internal sealed partial class OrganizationView
         var charKey = snapshot.CharacterKey;
         var rules = this.plugin.OrganizationRules.GetRules(charKey);
         var knowledgeReady = this.plugin.Knowledge.IsReady;
-        if (knowledgeReady)
-        {
-            this.planningContext = this.plugin.Inventory.GetOrganizationPlanningContext();
-            this.EnsurePlansFresh(charKey, snapshot, storageTargets, rules);
-        }
+        this.planningContext = this.plugin.Inventory.GetOrganizationPlanningContext();
+        this.EnsurePlansFresh(charKey, snapshot, storageTargets, rules);
 
         var assignedStorageCount = storageTargets.Count == 0 ? 0 : this.cachedAssignedCount;
 
@@ -265,8 +261,7 @@ internal sealed partial class OrganizationView
 
     private void EnsureSelectionFresh(
         CharacterInventorySnapshot snapshot,
-        IReadOnlyList<OrganizationStorageTarget> storageTargets,
-        IReadOnlyList<RetainerOrganizationRule> rules)
+        IReadOnlyList<OrganizationStorageTarget> storageTargets)
     {
         var key = (this.cachedPlanVersion, this.selectionRevision);
         if (this.cachedSelection == key)
@@ -284,7 +279,7 @@ internal sealed partial class OrganizationView
                 .Where(k => !this.excludedSelectionKeys.Contains(k))
                 .ToHashSet(StringComparer.Ordinal);
             plan = RetainerOrganizationPlanner.BuildPlan(
-                effectiveSources, rules, snapshot, storageTargets, this.ResolveItemFact, selectedKeys, this.FormatRuleTitle,
+                effectiveSources, this.ruleAnalysis.RuleSet, snapshot, storageTargets, this.ruleAnalysis.ResolveFact, selectedKeys, this.FormatRuleTitle,
                 context: this.planningContext);
 
             // 顺延可能改变目标及行数。按来源、物品和品质保留勾选位置，更新整组的预览。
@@ -295,6 +290,7 @@ internal sealed partial class OrganizationView
                 .ToList();
         }
 
+        this.cachedPreviewConflicts = OrganizationConflictReport.ForPlan(this.ruleAnalysis.RuleSet, plan);
         this.cachedSelectedMoves = plan.Moves.Where(static m => m.CanExecute).ToList();
         this.hasSplitMoves = this.cachedPreviewMoves.Any(static m => m.SelectionKey != m.EntryKey);
         this.cachedCapacity = plan.RetainerProjections
@@ -376,18 +372,19 @@ internal sealed partial class OrganizationView
         IReadOnlyList<RetainerOrganizationRule> rules)
     {
         var snapRev = this.plugin.Inventory.SnapshotRevision;
-        var policyRev = this.plugin.Policy.Revision;
-        var overrideRev = this.plugin.ManualOverrides.Revision;
-        var orgRev = this.plugin.OrganizationRules.Revision;
-        var knowledgeRev = this.plugin.Knowledge.IndexRevision;
+        var inputs = new OrganizationFactRevision(charKey, this.plugin.Policy.Revision, this.plugin.Knowledge.IndexRevision,
+            this.plugin.Knowledge.IsReady, this.plugin.SpecialWeapons.Catalog.Data.ByItemId);
+        var rulesChanged = this.ruleAnalysis.Update(inputs, this.plugin.OrganizationRules.Revision, rules, storageTargets);
+        if (rulesChanged)
+        {
+            this.ruleSummaries.Clear();
+        }
+
+        var ruleSet = this.ruleAnalysis.RuleSet;
         var storageSig = this.ComputeStorageSignature(storageTargets);
 
-        var baseChanged = !string.Equals(this.cachedCharKey, charKey, StringComparison.Ordinal)
+        var baseChanged = rulesChanged
             || this.cachedSnapshotRev != snapRev
-            || this.cachedPolicyRev != policyRev
-            || this.cachedOverrideRev != overrideRev
-            || this.cachedOrgRev != orgRev
-            || this.cachedKnowledgeRev != knowledgeRev
             || this.cachedStorageSignature != storageSig;
 
         if (this.cachedCharKey != charKey)
@@ -399,38 +396,42 @@ internal sealed partial class OrganizationView
             this.moveSearchText = string.Empty;
         }
 
+        this.cachedCharKey = charKey;
+        if (!inputs.Ready)
+        {
+            this.cachedFullPlan = this.cachedDashPlan = OrganizationPlanResult.Empty;
+            this.cachedDashConflicts = this.cachedPreviewConflicts = OrganizationConflictReport.Empty;
+            this.cachedExecTabLabel = "预览与整理###OrgExecTab";
+            this.cachedSelection = null;
+            return;
+        }
+
         var effectiveSources = this.GetEffectiveSourceScopes(storageTargets);
         if (baseChanged || this.cachedEffectiveSources != effectiveSources)
         {
             this.lastExecError = null;
-            if (baseChanged)
-            {
-                // 整理计划、容量预览和白名单冲突检查共用本次解析的物品信息。
-                this.cachedFacts.Clear();
-            }
-
+            this.cachedPlanVersion++;
             this.cachedFullPlan = RetainerOrganizationPlanner.BuildPlan(
                 effectiveSources,
-                rules,
+                ruleSet,
                 snapshot,
                 storageTargets,
-                this.ResolveItemFact,
+                this.ruleAnalysis.ResolveFact,
                 resolveRuleTitle: this.FormatRuleTitle,
                 context: this.planningContext);
             this.cachedEffectiveSources = effectiveSources;
 
             if (baseChanged)
             {
-                this.cachedPlanVersion++;
                 var storageKeys = storageTargets.Select(static t => t.StorageKey).ToHashSet(StringComparer.Ordinal);
-                var assignedKeys = rules.Where(static r => r.Enabled)
-                    .SelectMany(static r => r.AssignedRetainerKeys)
+                var assignedKeys = ruleSet.States.Where(static s => s.Rule.Enabled && s.HasConditions)
+                    .SelectMany(static s => s.Rule.AssignedRetainerKeys)
                     .ToHashSet(StringComparer.Ordinal);
                 this.cachedAssignedCount = rules.SelectMany(static r => r.AssignedRetainerKeys)
                     .Intersect(storageKeys, StringComparer.Ordinal)
                     .Count();
                 this.hasAssignedRules = assignedKeys.Count > 0;
-                this.hasAvailableTarget = storageTargets.Any(t => t.CanExecute && assignedKeys.Contains(t.StorageKey));
+                this.hasAvailableTarget = ruleSet.Active.Count > 0;
                 var unavailable = storageTargets
                     .Where(t => !t.CanExecute && assignedKeys.Contains(t.StorageKey))
                     .GroupBy(static t => t.UnavailableReason, StringComparer.Ordinal)
@@ -451,13 +452,6 @@ internal sealed partial class OrganizationView
                 {
                     this.moveRuleFilterId = string.Empty;
                 }
-
-                this.cachedWhitelistConflicts = WhitelistRuleConflictDetector.FindConflicts(
-                    rules,
-                    this.plugin.ManualOverrides,
-                    this.FormatRuleTitle,
-                    this.ResolveRuleSpecialWeaponItemIds,
-                    this.ResolveItemFact);
             }
 
             // 勾选来源变动也会重建计划，即使数据版本未变。
@@ -473,7 +467,7 @@ internal sealed partial class OrganizationView
             }
         }
 
-        this.EnsureSelectionFresh(snapshot, storageTargets, rules);
+        this.EnsureSelectionFresh(snapshot, storageTargets);
 
         if (baseChanged || this.cachedDashMode != this.dashboardPreviewMode)
         {
@@ -482,27 +476,18 @@ internal sealed partial class OrganizationView
             this.cachedDashPlan = dashboardSources == effectiveSources
                 ? this.cachedFullPlan
                 : RetainerOrganizationPlanner.BuildPlan(
-                    dashboardSources, rules, snapshot, storageTargets, this.ResolveItemFact, resolveRuleTitle: this.FormatRuleTitle,
+                    dashboardSources, ruleSet, snapshot, storageTargets, this.ruleAnalysis.ResolveFact, resolveRuleTitle: this.FormatRuleTitle,
                     context: this.planningContext);
+            this.cachedDashConflicts = this.ruleAnalysis.Dashboard(this.cachedDashPlan);
             this.cachedDashMode = this.dashboardPreviewMode;
         }
 
-        this.cachedCharKey = charKey;
         this.cachedSnapshotRev = snapRev;
-        this.cachedPolicyRev = policyRev;
-        this.cachedOverrideRev = overrideRev;
-        this.cachedOrgRev = orgRev;
-        this.cachedKnowledgeRev = knowledgeRev;
         this.cachedStorageSignature = storageSig;
     }
 
-    private OrganizationItemFact ResolveItemFact(uint itemId)
+    private OrganizationItemFact ReadItemFact(uint itemId)
     {
-        if (this.cachedFacts.TryGetValue(itemId, out var cached))
-        {
-            return cached;
-        }
-
         var meta = this.plugin.Inventory.GetItemMetadata(itemId);
         var profile = this.plugin.Knowledge.GetProfile(itemId);
         var autoEval = this.plugin.Knowledge.EvaluateItem(itemId, this.plugin.Policy);
@@ -534,7 +519,8 @@ internal sealed partial class OrganizationView
         var uiCategoryId = this.plugin.Knowledge.GetItemUiCategoryId(itemId);
         var specialSubtype = this.plugin.Knowledge.GetItemSpecialSubtype(itemId, profile.IsMaterialInScope);
 
-        var fact = new OrganizationItemFact(
+        this.plugin.SpecialWeapons.Catalog.TryClassify(itemId, out var weapon);
+        return new OrganizationItemFact(
             itemId,
             displayName,
             meta.IconId,
@@ -553,45 +539,30 @@ internal sealed partial class OrganizationView
             IsQuestOrUnmovable: itemId > 1_999_999u,
             SpecialSubtype: specialSubtype,
             WhitelistGroupIds: manual?.IsProtected == true ? manual.GroupIds : null,
-            SpecialWeaponGroup: profile.SpecialWeapon?.Group,
-            SpecialWeaponRole: profile.SpecialWeapon?.Role,
+            SpecialWeaponGroup: weapon?.Group,
+            SpecialWeaponRole: weapon?.Role,
             CanBeCollectable: meta.CanBeCollectable);
-        this.cachedFacts[itemId] = fact;
-        return fact;
-    }
-
-    private IEnumerable<uint> ResolveRuleSpecialWeaponItemIds(RetainerOrganizationRule rule)
-    {
-        var byItemId = this.plugin.SpecialWeapons.Catalog.Data.ByItemId;
-        if (byItemId.Count == 0)
-        {
-            return [];
-        }
-
-        if (rule.WhitelistMode == WhitelistMatchMode.All)
-        {
-            return byItemId.Keys;
-        }
-
-        return byItemId
-            .Where(kv => rule.MatchesSpecialWeapon(kv.Value.Group, kv.Value.Role))
-            .Select(static kv => kv.Key);
     }
 
     private string ResolveRuleItemDisplayName(uint itemId) =>
         UiFormat.ResolveItemDisplayName(itemId, this.plugin.Inventory.GetItemMetadata(itemId).Name);
 
-    private string FormatRuleSummary(RetainerOrganizationRule rule) =>
-        rule.FormatConditionSummary(
-            this.plugin.Knowledge.GetUiCategoryName,
-            this.ResolveRuleItemDisplayName,
-            this.plugin.ManualOverrides.GetGroupName);
+    private string FormatRuleSummary(RetainerOrganizationRule rule)
+    {
+        if (!this.ruleSummaries.TryGetValue(rule, out var text))
+        {
+            text = rule.FormatConditionSummary(
+                this.plugin.Knowledge.GetUiCategoryName,
+                this.ResolveRuleItemDisplayName,
+                this.plugin.ManualOverrides.GetGroupName);
+            this.ruleSummaries.Add(rule, text);
+        }
+
+        return text;
+    }
 
     private string FormatRuleTitle(RetainerOrganizationRule rule) =>
-        rule.GetEffectiveTitle(
-            this.plugin.Knowledge.GetUiCategoryName,
-            this.ResolveRuleItemDisplayName,
-            this.plugin.ManualOverrides.GetGroupName);
+        string.IsNullOrWhiteSpace(rule.Name) ? this.FormatRuleSummary(rule) : rule.Name.Trim();
 
     private void OpenRuleItemPicker(string charKey, string ruleId)
     {

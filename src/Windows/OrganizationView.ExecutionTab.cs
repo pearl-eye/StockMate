@@ -84,7 +84,7 @@ internal sealed partial class OrganizationView
             ImGui.Separator();
             UiFormat.DrawColoredTextWrapped(
                 UiFormat.ColorWarning,
-                "请在「分仓规则与仓库分配」中启用规则并添加可用仓库。");
+                "请先启用分仓规则，选择物品条件并分配仓库。");
             return;
         }
 
@@ -94,7 +94,7 @@ internal sealed partial class OrganizationView
         }
         else
         {
-            this.EnsureSelectionFresh(snapshot, storageTargets, rules);
+            this.EnsureSelectionFresh(snapshot, storageTargets);
         }
 
         if (!this.planningContext.PlayerBagReady)
@@ -120,6 +120,7 @@ internal sealed partial class OrganizationView
 
         ImGui.Separator();
         this.DrawCompactCapacityStrip();
+        DrawConflictSummary(this.cachedPreviewConflicts, "所选来源");
         ImGui.Separator();
 
         ImGui.AlignTextToFramePadding();
@@ -502,7 +503,7 @@ internal sealed partial class OrganizationView
             ImGui.TextWrapped($"{move.TotalQuantity} ({move.SourceSlotCount}格)");
 
             ImGui.TableNextColumn();
-            UiFormat.DrawColoredText(UiFormat.ColorGold, move.MatchedRuleName);
+            this.DrawPreviewRule(move);
 
             ImGui.TableNextColumn();
             ImGui.TextWrapped(excluded || !move.CanExecute
