@@ -45,6 +45,7 @@ internal sealed partial class SettingsView
         }
 
         ImGui.EndTabBar();
+        this.DrawCacheManagementModal();
     }
 
     private void DrawPreferences()
@@ -439,6 +440,12 @@ internal sealed partial class SettingsView
         if (ImGui.Button("保存库存记录"u8))
         {
             inventory.FlushSaveNow();
+        }
+
+        ImGui.SameLine();
+        if (ImGui.Button("管理库存缓存###StockMateManageInventoryCache"u8))
+        {
+            this.OpenCacheManagementModal();
         }
     }
 }

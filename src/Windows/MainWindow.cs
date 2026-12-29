@@ -73,6 +73,7 @@ public sealed class MainWindow : Window, IDisposable
     {
         this.DeactivateInventoryView(this.activePage);
         this.marketModal.Close();
+        this.settingsView.CloseModals(isDisposing: false);
         this.plugin.Market.CancelBackgroundQueue();
         base.OnClose();
     }
@@ -91,6 +92,7 @@ public sealed class MainWindow : Window, IDisposable
         this.saddleBagView.OnDeactivated();
         this.premiumSaddleBagView.OnDeactivated();
         this.marketModal.Close();
+        this.settingsView.CloseModals(isDisposing: true);
     }
 
     public override void PreDraw()
