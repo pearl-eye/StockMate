@@ -180,6 +180,34 @@ public sealed class OrganizationWindowTests
         Assert.Equal(["+saddle"], game.Actions);
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(4)]
+    public void BagClosedByPlayerWhileSaddleLoading_StopsWithoutReopening(int ticks)
+    {
+        var game = new World { Bag = Player, DelayedReads = int.MaxValue };
+        game.Begin(false, true, false);
+        game.WaitFor(true, ticks);
+        Assert.True(game.Saddle.Visible);
+        game.Bag = default;
+        Assert.False(game.Windows.Check(out var error));
+        Assert.Contains("背包已关闭", error);
+        Assert.False(game.Windows.Restore(game.Now, out _, out error));
+        Assert.NotEmpty(error);
+        Assert.Equal(["+saddle"], game.Actions);
+    }
+
+    [Fact]
+    public void BagClosedWithSaddle_RestoresOriginalTab()
+    {
+        var game = new World { Bag = Player with { Window = Player.Window with { TabIndex = 2 } } };
+        game.Begin(false, true, false);
+        game.Visit(true);
+        game.Finish();
+        Assert.Equal(["+saddle", "-saddle", "+bag", "tab-bag"], game.Actions);
+        Assert.Equal(2, game.Bag.Window.TabIndex);
+    }
+
     [Fact]
     public void BellClosesDuringAccess_DoesNotIssueSecondInteraction()
     {
@@ -198,8 +226,10 @@ public sealed class OrganizationWindowTests
         var game = new World();
         game.Begin(true, true, false);
         game.WaitFor(false, 1);
-        game.BellPending = false;
         game.BellOpen = true;
+        game.Windows.CancelPendingBell();
+        Assert.True(game.BellPending);
+        game.BellPending = false;
         Assert.False(game.Windows.Check(out _));
         Assert.False(game.Windows.Restore(game.Now, out _, out var reason));
         Assert.NotEmpty(reason);
@@ -216,6 +246,47 @@ public sealed class OrganizationWindowTests
         Assert.True(game.Windows.Restore(game.Now, out _, out _));
         Assert.False(game.BellPending);
         Assert.Equal(["+list", "stop"], game.Actions);
+    }
+
+    [Fact]
+    public void StopBeforeNextUpdate_CancelsSearchBeforeBellPoll()
+    {
+        var game = new World();
+        game.Begin(true, false, false);
+        game.WaitFor(false, 1);
+        Assert.True(game.BellPending);
+        game.Windows.CancelPendingBell();
+        // Advance 在分仓恢复窗口前先轮询传唤铃，模拟两个 Update 订阅的实际顺序。
+        game.Finish();
+        Assert.False(game.BellInteractionSent);
+        Assert.Equal(["+list", "stop"], game.Actions);
+    }
+
+    [Fact]
+    public void StopAfterBellInteraction_WaitsForListBeforeClosing()
+    {
+        var game = new World();
+        game.Begin(true, false, false);
+        game.WaitFor(false, 1);
+        game.BellInteractionSent = true;
+        game.Windows.CancelPendingBell();
+        Assert.True(game.BellPending);
+        game.Finish();
+        Assert.Equal(["+list", "-list"], game.Actions);
+    }
+
+    [Fact]
+    public void RepeatedStop_PreservesRequestToRestoreOriginalList()
+    {
+        var game = new World { BellOpen = true, AutoBell = false };
+        game.Begin(true, true, false);
+        game.Visit(true);
+        game.WaitForRestore(3);
+        Assert.True(game.BellPending);
+        game.Windows.CancelPendingBell();
+        game.Finish();
+        Assert.True(game.BellOpen);
+        Assert.Equal(["-list", "+saddle", "-saddle", "resume"], game.Actions);
     }
 
     [Fact]
@@ -283,7 +354,7 @@ public sealed class OrganizationWindowTests
         public bool AutoBell { get; set; } = true;
         public bool BellOpen { get; set; }
         public bool BellPending { get; set; }
-        public bool BellInteractionSent { get; private set; }
+        public bool BellInteractionSent { get; set; }
         public bool BellCoolingDown { get; set; }
         public string BellMessage => string.Empty;
         public InventoryWindow List => this.BellOpen && this.ActiveRetainer == 0 ? new(7, 8) : default;
@@ -385,6 +456,7 @@ public sealed class OrganizationWindowTests
 
         internal void Visit(bool saddle) => this.Advance(saddle, 70, true);
         internal void WaitFor(bool saddle, int ticks) => this.Advance(saddle, ticks, false);
+        internal void WaitForRestore(int ticks) => this.Advance(null, ticks, false);
         internal void Finish() => this.Advance(null, 70, true);
 
         private void Advance(bool? saddle, int ticks, bool expectComplete)

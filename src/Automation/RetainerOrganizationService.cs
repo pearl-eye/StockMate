@@ -147,7 +147,14 @@ public sealed partial class RetainerOrganizationService : IDisposable
         return true;
     }
 
-    public void Stop() => this.execution?.Stop();
+    public void Stop()
+    {
+        if (this.IsRunning)
+        {
+            this.execution!.Stop();
+            this.windows.CancelPendingBell();
+        }
+    }
 
     private void OnFrameworkUpdate(IFramework _)
     {
@@ -203,6 +210,11 @@ public sealed partial class RetainerOrganizationService : IDisposable
         }
 
         this.log.Information($"[StockMate] {this.LastSummaryMessage}");
+        foreach (var detail in remaining)
+        {
+            this.log.Information($"[StockMate] {detail}");
+        }
+
         if (canAccessGame)
         {
             this.chatGui.Print($"[StockMate] {this.LastSummaryMessage}");

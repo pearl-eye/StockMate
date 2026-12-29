@@ -327,6 +327,28 @@ public sealed class OrganizationExecutionTests
     }
 
     [Theory]
+    [InlineData(Bag, Normal)]
+    [InlineData(Bag, A)]
+    [InlineData(Normal, Premium)]
+    public void InterruptedDirectMoveReportsUnconfirmedQuantityAndSlotsWithoutTransit(string from, string to)
+    {
+        var game = new Game();
+        game.Put(to, 4, Fish, 94, hq: true);
+        game.AfterMove = _ => game.Error = "进入战斗";
+        var result = game.Run(game.Plan(from, to, [12], hq: true, offset: 37));
+
+        Assert.Equal(OrganizationExecStatus.Aborted, result.Status);
+        Assert.Equal((from, to, 5), Assert.Single(game.Moves));
+        Assert.Equal(0, result.Completed);
+        Assert.Empty(result.Remaining);
+        Assert.Contains("进入战斗", result.Step);
+        Assert.Contains($"物品{Fish} HQ ×5 的搬运结果待确认", result.Step);
+        Assert.Contains($"{game.Name(from)}第 2 页第 3 格", result.Step);
+        Assert.Contains($"{game.Name(to)}第 1 页第 5 格", result.Step);
+        Assert.Contains(result.Log.RecentLogs, line => line.Contains(result.Step));
+    }
+
+    [Theory]
     [InlineData("角色切换")]
     [InlineData("进入战斗")]
     [InlineData("玩家手动关闭")]
@@ -568,7 +590,7 @@ public sealed class OrganizationExecutionTests
             (reason = this.UniqueConflict.Length > 0 && this.UniqueConflict != "目标雇员" ? this.UniqueConflict + "已有珍稀物品" : "").Length == 0;
         public bool CanReceiveUnique(string key, uint id, out string reason) =>
             (reason = this.UniqueConflict == "目标雇员" ? "目标雇员已装备珍稀物品" : "").Length == 0;
-        public string Name(string key) => key;
+        public string Name(string key) => key == Bag ? "玩家背包" : key;
 
         public bool Extend(string key, out string reason)
         {

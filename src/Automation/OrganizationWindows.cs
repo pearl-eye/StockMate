@@ -244,7 +244,7 @@ internal sealed partial class OrganizationWindows(IOrganizationWindowRuntime gam
         // 背包可能随鞍囊或雇员仓库一起收起。只恢复会话开始前存在且由本次窗口切换收起的背包。
         if (this.originalBag != default && !this.restoreBag && this.current != Mode.Saddle && !game.Bag.Visible)
         {
-            if (this.current == Mode.Bell || opening || (this.phase == Phase.OpeningBell && this.actionSent))
+            if (this.current == Mode.Bell || (this.phase == Phase.OpeningBell && this.actionSent))
             {
                 this.restoreBag = true;
             }
@@ -547,18 +547,23 @@ internal sealed partial class OrganizationWindows(IOrganizationWindowRuntime gam
         }
     }
 
+    // 传唤铃先收到下一帧的更新。点击停止时立即撤销本次尚未发出的交互，保留恢复原窗口的请求。
+    internal void CancelPendingBell()
+    {
+        if (this.restoreStarted == default && this.phase == Phase.OpeningBell && this.actionSent
+            && game.BellPending && !game.BellInteractionSent && !game.BellOpen)
+        {
+            game.StopBell();
+            this.actionSent = false;
+        }
+    }
+
     internal bool Restore(DateTime now, out string step, out string error)
     {
         if (this.restoreStarted == default)
         {
+            this.CancelPendingBell();
             this.restoreStarted = now;
-            if (this.phase == Phase.OpeningBell && this.actionSent && game.BellPending
-                && !game.BellInteractionSent && !game.BellOpen)
-            {
-                game.StopBell();
-                this.actionSent = false;
-            }
-
             if (!this.actionSent && !this.returning)
             {
                 this.gate = null;

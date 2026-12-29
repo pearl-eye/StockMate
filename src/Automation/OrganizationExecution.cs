@@ -544,6 +544,13 @@ internal sealed class OrganizationExecution
     {
         this.Status = status;
         this.Step = $"{reason.TrimEnd('。')}，已存入 {this.Completed} 件，跳过 {this.Skipped} 项。";
+        if (this.pending is { Withdraw: false, Deposit: false } move)
+        {
+            this.Step += $"{move.Route.Label} ×{move.Quantity} 的搬运结果待确认，请核对"
+                + $"{this.game.Name(move.From)}第 {move.Source.Page} 页第 {move.Source.Slot + 1} 格"
+                + $"和{this.game.Name(move.To)}第 {move.Destination.Page} 页第 {move.Destination.Slot + 1} 格。";
+        }
+
         if (this.sortFailures > 0)
         {
             this.Step += $"有 {this.sortFailures} 个仓库未确认排序。";
