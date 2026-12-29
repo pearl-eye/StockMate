@@ -17,6 +17,45 @@ public sealed class InventoryValidityAndPlannersTests
     private static readonly DateTime FreshTime = new(2026, 12, 29, 2, 5, 0, DateTimeKind.Utc);
 
     [Fact]
+    public void IpcRetainerScan_OnlySkipsEmptyRosterWhenConfirmed()
+    {
+        var snapshot = new CharacterInventorySnapshot { CharacterKey = "charA" };
+        var unavailable = new RetainerScanInfo(0, "ret1", "雇员甲", false, false, false, null, 0);
+        var available = unavailable with { IsAvailable = true };
+        Assert.False(StockMateIpcPlanner.ComputeHasFreshRetainerScan(null, [], SessionStart, true));
+        Assert.False(StockMateIpcPlanner.ComputeHasFreshRetainerScan(snapshot, [], SessionStart, false));
+        Assert.True(StockMateIpcPlanner.ComputeHasFreshRetainerScan(snapshot, [], SessionStart, true));
+        Assert.True(StockMateIpcPlanner.ComputeHasFreshRetainerScan(snapshot, [unavailable], SessionStart, true));
+        Assert.False(StockMateIpcPlanner.ComputeHasFreshRetainerScan(snapshot, [available], SessionStart, true));
+    }
+
+    [Fact]
+    public void IpcRetainerScan_RequiresAllAvailableRetainersInCurrentSession()
+    {
+        var snapshot = new CharacterInventorySnapshot
+        {
+            CharacterKey = "charA",
+            Containers = Enumerable.Range(1, InventoryValidityEvaluator.RetainerPageCount)
+                .Select(page => new ContainerSnapshot
+                {
+                    Scope = InventoryScope.Retainer,
+                    ContainerKey = InventoryKeys.RetainerPage("ret1", page),
+                    RetainerKey = "ret1",
+                    Page = page,
+                    LastScannedAtUtc = FreshTime,
+                    HasCollectableMetadata = true,
+                }).ToList(),
+        };
+        var scanned = new RetainerScanInfo(0, "ret1", "雇员甲", true, false, true, FreshTime, 0);
+        var other = new RetainerScanInfo(1, "ret2", "雇员乙", true, false, false, null, 0);
+        Assert.True(StockMateIpcPlanner.ComputeHasFreshRetainerScan(snapshot, [scanned], SessionStart, true));
+        Assert.False(StockMateIpcPlanner.ComputeHasFreshRetainerScan(snapshot, [scanned, other], SessionStart, true));
+        Assert.True(StockMateIpcPlanner.ComputeHasFreshRetainerScan(snapshot, [scanned, other with { IsAvailable = false }], SessionStart, true));
+        Assert.False(StockMateIpcPlanner.ComputeHasFreshRetainerScan(snapshot, [scanned], FreshTime.AddSeconds(1), true));
+        Assert.False(StockMateIpcPlanner.ComputeHasFreshRetainerScan(snapshot, [], SessionStart, false));
+    }
+
+    [Fact]
     public void PartialPageRefresh_IsNeverMarkedCurrentAcrossValidityRestockAndIpc()
     {
         var snapshot = new CharacterInventorySnapshot
