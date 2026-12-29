@@ -30,6 +30,7 @@ public sealed class Plugin : IAsyncDalamudPlugin
     private readonly IChatGui chatGui;
     private readonly IPluginLog log;
     private readonly ConfigurationStore configStore;
+    private readonly object configSaveLock = new();
     private readonly BagContextMenuService bagContextMenu;
     private readonly IStockMateUiHost uiHost;
     private readonly StockMateIpcProvider ipcProvider;
@@ -66,6 +67,12 @@ public sealed class Plugin : IAsyncDalamudPlugin
             pluginInterface.ConfigDirectory.FullName,
             msg => log.Warning(msg));
         this.Configuration = this.configStore.Load(() => pluginInterface.GetPluginConfig() as Configuration);
+        var loadResult = this.configStore.LastLoadResult;
+        if (loadResult.Status is not (ConfigurationLoadStatus.LoadedPrimary or ConfigurationLoadStatus.FirstInstall))
+        {
+            log.Information($"[StockMate] 配置加载状态：{loadResult.Status}（来源：{loadResult.Source}，自动覆写保护：{this.configStore.IsAutomaticOverwriteBlocked}）");
+        }
+
         this.Market = new MarketPriceService(pluginInterface.ConfigDirectory.FullName, this.Configuration.Market, this.VersionText);
         this.Policy = this.Configuration.CreatePolicy();
         this.ManualOverrides = this.Configuration.CreateManualOverrides();
@@ -358,11 +365,14 @@ public sealed class Plugin : IAsyncDalamudPlugin
 
     private void SaveConfiguration(bool userInitiated)
     {
-        this.Configuration.ApplyPolicy(this.Policy);
-        this.Market.NotifyConfigurationChanged(this.Configuration.Market);
-        this.Configuration.ApplyManualOverrides(this.ManualOverrides);
-        this.Configuration.ApplyOrganizationRules(this.OrganizationRules);
-        this.configStore.Save(this.Configuration, userInitiated);
+        lock (this.configSaveLock)
+        {
+            this.Configuration.ApplyPolicy(this.Policy);
+            this.Market.NotifyConfigurationChanged(this.Configuration.Market);
+            this.Configuration.ApplyManualOverrides(this.ManualOverrides);
+            this.Configuration.ApplyOrganizationRules(this.OrganizationRules);
+            this.configStore.Save(this.Configuration, userInitiated);
+        }
     }
 
     public void ResetPolicyToDefaults()

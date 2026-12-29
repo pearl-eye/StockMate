@@ -86,6 +86,12 @@ public sealed class Configuration : IPluginConfiguration
 
     public int RulePolicyVersion { get; set; } = RulePolicy.CurrentVersion;
 
+    /// <summary>单调递增的保存序号，用于在主文件异常时准确识别最新备份。</summary>
+    public long SaveSequence { get; set; }
+
+    /// <summary>最近一次实际落盘的 UTC 时间戳。</summary>
+    public DateTime SavedAtUtc { get; set; }
+
     public double LowDifficultyMaxScore { get; set; } = RulePolicy.DefaultLowDifficultyMaxScore;
     public double PriorityKeepMinScore { get; set; } = RulePolicy.DefaultPriorityKeepMinScore;
     public uint NpcGilPurchaseMaxUnitPrice { get; set; } = RulePolicy.DefaultNpcGilPurchaseMaxUnitPrice;
@@ -146,6 +152,21 @@ public sealed class Configuration : IPluginConfiguration
             this.SpecialWeaponSelectedSeriesCode = "Ultimate";
         }
 
+        if (!float.IsFinite(this.RecipeNoteX))
+        {
+            this.RecipeNoteX = -1f;
+        }
+
+        if (!float.IsFinite(this.RecipeNoteY))
+        {
+            this.RecipeNoteY = -1f;
+        }
+
+        if (this.SaveSequence < 0)
+        {
+            this.SaveSequence = 0;
+        }
+
         this.ApplyPolicy(this.CreatePolicy());
         this.Version = RulePolicy.CurrentVersion;
         var (normOverrides, normGroups) = ManualOverrideStore.NormalizeAll(this.ManualOverrides, this.WhitelistGroups);
@@ -154,7 +175,9 @@ public sealed class Configuration : IPluginConfiguration
         this.OrganizationRulesByCharacter = RetainerOrganizationStore.NormalizeDictionary(this.OrganizationRulesByCharacter);
     }
 
-    public RulePolicy CreatePolicy() => new(this.Rules, this.RulePolicyVersion,
+    public int GetEffectivePolicyVersion() => Math.Max(0, Math.Min(this.Version, this.RulePolicyVersion));
+
+    public RulePolicy CreatePolicy() => new(this.Rules, this.GetEffectivePolicyVersion(),
         this.LowDifficultyMaxScore, this.PriorityKeepMinScore, this.NpcGilPurchaseMaxUnitPrice, this.ExpensiveNpcGilWeight);
 
     public ManualOverrideStore CreateManualOverrides() => new(this.ManualOverrides, this.WhitelistGroups);
