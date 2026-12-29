@@ -70,6 +70,10 @@ public sealed class OrganizationMultiRuleStorageTests
         // 规则内拖拽调序（源规则等于目标规则）。
         Assert.True(store.MoveRetainerBetweenRules(CharKey, RetainerA, r2.RuleId, r2.RuleId, insertIndex: 0));
         Assert.Equal([RetainerA, RetainerB], r2.AssignedRetainerKeys);
+
+        // 源规则与目标规则相同时，移动不在该规则内的仓库键应返回 false 且不得新增。
+        Assert.False(store.MoveRetainerBetweenRules(CharKey, RetainerC, r2.RuleId, r2.RuleId, insertIndex: 0));
+        Assert.Equal([RetainerA, RetainerB], r2.AssignedRetainerKeys);
     }
 
     [Fact]
@@ -323,6 +327,123 @@ public sealed class OrganizationMultiRuleStorageTests
         Assert.Equal(["r1", "r2", "r3"], projA.AssignedRuleIds);
         Assert.Equal(["矿石", "鱼饵", "杂货"], projA.AssignedRuleNames);
         Assert.Equal(2, projA.OverflowSlotCount);
+    }
+
+    [Fact]
+    public void BuildPlan_SharedRetainerWithFullBag_UncontestedBagDepartureFreesTransitForHigherPriorityRule()
+    {
+        // 背包已占 139/140 格（仅剩 1 格，不足中转所需的 2 格），含规则 2 的鱼饵（目标共享雇员 A）与规则 3 的杂货（目标雇员 C）。
+        // 雇员 B 含规则 1 的矿石（目标共享雇员 A，雇员 A 仅剩 1 格）。应先迁出杂货腾出背包，再由规则 1 占领雇员 A。
+        var bagStacks = CreateFillerStacks(137, startItemId: 53000u);
+        bagStacks.Add(MakeStack(1002, "低优先鱼饵", 50, 137));
+        bagStacks.Add(MakeStack(1003, "不冲突杂货", 10, 138));
+        var retainerAFiller = CreateFillerStacks(174, startItemId: 54000u);
+
+        var snapshot = new CharacterInventorySnapshot
+        {
+            CharacterKey = CharKey,
+            Containers =
+            [
+                .. BuildBagPages(bagStacks),
+                .. BuildRetainerPages(RetainerA, "雇员A", 0, retainerAFiller),
+                MakeRetainerPage(RetainerB, "雇员B", 1, 1, [MakeStack(1001, "高优先矿石", 10, 0)]),
+                MakeRetainerPage(RetainerC, "雇员C", 1, 2, []),
+            ],
+        };
+
+        var targets = new List<OrganizationStorageTarget>
+        {
+            MakeTarget(RetainerA, "雇员A", 0, 174),
+            MakeTarget(RetainerB, "雇员B", 1, 1),
+            MakeTarget(RetainerC, "雇员C", 2, 0),
+        };
+        var r1 = MakePinnedRule("r1", "矿石", [1001u], [RetainerA]);
+        var r2 = MakePinnedRule("r2", "鱼饵", [1002u], [RetainerA]);
+        var r3 = MakePinnedRule("r3", "杂货", [1003u], [RetainerC]);
+
+        var plan = RetainerOrganizationPlanner.BuildPlan(
+            OrganizationSourceScopes.All,
+            [r1, r2, r3],
+            snapshot,
+            targets,
+            MakeFact);
+
+        var move3 = Assert.Single(plan.Moves, m => m.ItemId == 1003u);
+        Assert.True(move3.CanExecute);
+        Assert.Equal(0, move3.ExecutionOrder);
+
+        var move1 = Assert.Single(plan.Moves, m => m.ItemId == 1001u);
+        Assert.True(move1.CanExecute);
+        Assert.Equal(1, move1.ExecutionOrder);
+        Assert.Equal(RetainerA, move1.TargetRetainerKey);
+
+        var move2 = Assert.Single(plan.Moves, m => m.ItemId == 1002u);
+        Assert.False(move2.CanExecute);
+        Assert.Equal(OrganizationMoveEffect.TargetPoolFull, move2.Effect);
+    }
+
+    [Fact]
+    public void BuildPlan_SharedRetainerWithFullBag_OnlyContestedBagItemStillDepartsWithoutDeadlock()
+    {
+        // 背包 139/140 且只有规则 2 的鱼饵可从背包迁出；若死锁拦截则两端均无法移动，允许鱼饵先迁出避免死锁。
+        var bagStacks = CreateFillerStacks(138, startItemId: 55000u);
+        bagStacks.Add(MakeStack(1002, "唯一可迁出鱼饵", 50, 138));
+        var retainerAFiller = CreateFillerStacks(174, startItemId: 56000u);
+
+        var snapshot = new CharacterInventorySnapshot
+        {
+            CharacterKey = CharKey,
+            Containers =
+            [
+                .. BuildBagPages(bagStacks),
+                .. BuildRetainerPages(RetainerA, "雇员A", 0, retainerAFiller),
+                MakeRetainerPage(RetainerB, "雇员B", 1, 1, [MakeStack(1001, "高优先矿石", 10, 0)]),
+            ],
+        };
+
+        var targets = new List<OrganizationStorageTarget>
+        {
+            MakeTarget(RetainerA, "雇员A", 0, 174),
+            MakeTarget(RetainerB, "雇员B", 1, 1),
+        };
+        var r1 = MakePinnedRule("r1", "矿石", [1001u], [RetainerA]);
+        var r2 = MakePinnedRule("r2", "鱼饵", [1002u], [RetainerA]);
+
+        var plan = RetainerOrganizationPlanner.BuildPlan(
+            OrganizationSourceScopes.All,
+            [r1, r2],
+            snapshot,
+            targets,
+            MakeFact);
+
+        var move2 = Assert.Single(plan.Moves, m => m.ItemId == 1002u);
+        Assert.True(move2.CanExecute);
+        Assert.Equal(RetainerA, move2.TargetRetainerKey);
+
+        var move1 = Assert.Single(plan.Moves, m => m.ItemId == 1001u);
+        Assert.False(move1.CanExecute);
+        Assert.Equal(OrganizationMoveEffect.TargetPoolFull, move1.Effect);
+    }
+
+    private static List<ContainerSnapshot> BuildBagPages(List<ItemStackSnapshot> allStacks)
+    {
+        var pages = new List<ContainerSnapshot>(4);
+        for (var page = 1; page <= 4; page++)
+        {
+            var start = (page - 1) * 35;
+            var slice = start < allStacks.Count
+                ? allStacks.Skip(start).Take(35).Select((s, idx) => new ItemStackSnapshot
+                {
+                    ItemId = s.ItemId,
+                    ItemName = s.ItemName,
+                    Quantity = s.Quantity,
+                    Slot = idx,
+                }).ToList()
+                : [];
+            pages.Add(MakeBagPage(page, slice));
+        }
+
+        return pages;
     }
 
     private static RetainerOrganizationRule MakePinnedRule(string id, string name, List<uint> items, List<string> storages) =>

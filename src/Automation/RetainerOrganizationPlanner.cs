@@ -373,9 +373,20 @@ public static class RetainerOrganizationPlanner
         do
         {
             progressed = false;
+            var deferredForTransit = false;
+            var transitBlockedTargets = player.HasTransitSpace ? null : new HashSet<StorageSimState>();
             foreach (var allocation in ordered)
             {
-                progressed |= allocation.Assign(player, round);
+                progressed |= allocation.Assign(player, round, transitBlockedTargets, ref deferredForTransit);
+            }
+
+            // 若背包满且没有其他不冲突的背包迁出项，放行延后项以避免双方死锁。
+            if (!progressed && deferredForTransit)
+            {
+                foreach (var allocation in ordered)
+                {
+                    progressed |= allocation.Assign(player, round, transitBlockedTargets: null, ref deferredForTransit);
+                }
             }
 
             player.CommitDepartures();
@@ -471,6 +482,7 @@ public static class RetainerOrganizationPlanner
         private readonly Dictionary<uint, int> stacks = [];
         private int freeSlots = InventoryValidityEvaluator.PlayerBagPageCount * InventoryValidityEvaluator.LocalPageSize;
         public List<uint> Departures { get; } = [];
+        public bool HasTransitSpace => this.freeSlots >= 2;
 
         public void AddStack(uint itemId)
         {
@@ -516,6 +528,25 @@ public static class RetainerOrganizationPlanner
 
             return this.freeSlots >= 2 ? string.Empty : "背包中转需要至少 2 个空格（预留 1 格）";
         }
+
+        public bool IsTransitSpaceBlocked(SourceGroup group, StorageSimState destination)
+        {
+            if (this.freeSlots >= 2
+                || !context.PlayerBagReady
+                || group.Source is null
+                || (group.Source.Target.IsSaddleBag && destination.Target.IsSaddleBag))
+            {
+                return false;
+            }
+
+            if (group.Fact.IsUnique
+                && (!context.ArmoryReady || this.stacks.GetValueOrDefault(group.Fact.ItemId) > 0 || armory.Contains(group.Fact.ItemId)))
+            {
+                return false;
+            }
+
+            return true;
+        }
     }
 
     private sealed class Allocation(
@@ -533,7 +564,11 @@ public static class RetainerOrganizationPlanner
         public int RuleIndex { get; } = ruleIndex;
 
         // 游戏的移动接口不能指定数量。每个来源格只交给一个目标，允许在该目标内部依次填充多个未满堆叠。
-        public bool Assign(PlayerState player, int round)
+        public bool Assign(
+            PlayerState player,
+            int round,
+            HashSet<StorageSimState>? transitBlockedTargets,
+            ref bool deferredForTransit)
         {
             var remaining = this.Group.Slots;
             if (remaining.Count == 0)
@@ -544,8 +579,21 @@ public static class RetainerOrganizationPlanner
             var before = remaining.Count;
             foreach (var target in candidates)
             {
+                if (transitBlockedTargets is not null && transitBlockedTargets.Contains(target))
+                {
+                    deferredForTransit = true;
+                    continue;
+                }
+
                 if (player.CheckRoute(this.Group, target).Length > 0)
                 {
+                    if (transitBlockedTargets is not null
+                        && player.IsTransitSpaceBlocked(this.Group, target)
+                        && target.CanPossiblyReceiveAny(this.Group))
+                    {
+                        transitBlockedTargets.Add(target);
+                    }
+
                     continue;
                 }
 
@@ -695,6 +743,28 @@ public static class RetainerOrganizationPlanner
         }
 
         public bool HasUniqueConflict(OrganizationItemFact fact) => fact.IsUnique && this.ItemIds.Contains(fact.ItemId);
+
+        public bool CanPossiblyReceiveAny(SourceGroup group)
+        {
+            if (this.HasUniqueConflict(group.Fact) || group.Slots.Count == 0)
+            {
+                return false;
+            }
+
+            var stackSize = Math.Max(1u, group.Fact.StackSize);
+            var hasFreeSlot = this.ProjectedUsedSlots < this.Target.MaxSlots;
+            var room = this.Stacks.GetValueOrDefault((group.Fact.ItemId, group.IsHq))?.Room ?? 0;
+            for (var i = 0; i < group.Slots.Count; i++)
+            {
+                var qty = group.Slots[i].Quantity;
+                if (qty <= stackSize && (qty <= room || hasFreeSlot))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
 
         private OrganizationOverflow.StackSpace GetStack((uint ItemId, bool IsHq) key)
         {

@@ -400,6 +400,12 @@ public sealed class RetainerOrganizationStore
 
         if (string.Equals(sourceRuleId, targetRuleId, StringComparison.Ordinal))
         {
+            var sameRule = list.FirstOrDefault(r => string.Equals(r.RuleId, sourceRuleId, StringComparison.Ordinal));
+            if (sameRule is null || !sameRule.AssignedRetainerKeys.Any(k => string.Equals(k, retainerKey, StringComparison.Ordinal)))
+            {
+                return false;
+            }
+
             return this.AssignRetainerToRule(characterKey, retainerKey, targetRuleId, insertIndex);
         }
 
