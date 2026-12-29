@@ -338,12 +338,12 @@ internal sealed partial class FeaturesView
         }
         else if (orgExec.IsRunning)
         {
-            UiFormat.DrawColoredText(UiFormat.ColorGold, $"当前任务：雇员分仓整理（{orgExec.ModeDisplayName}）");
+            UiFormat.DrawColoredText(UiFormat.ColorGold, $"当前任务：分仓整理（{orgExec.ModeDisplayName}）");
             ImGui.TextWrapped($"当前步骤：{orgExec.CurrentStepDescription}");
             ImGui.ProgressBar(
                 orgExec.Progress,
                 new Vector2(-1f, UiTheme.Scaled(20f)),
-                $"已完成 {orgExec.CompletedMoves} 次移动（合并到已有物品 {orgExec.StackedSaves} 次）");
+                $"已完成 {orgExec.CompletedQuantity} / {orgExec.TotalPlannedQuantity} 件，跳过 {orgExec.SkippedCount} 项");
 
             if (ImGui.Button("停止分仓整理"u8))
             {
@@ -385,7 +385,12 @@ internal sealed partial class FeaturesView
             ImGui.TextWrapped($"最近批量处理：{disposal.LastSummaryMessage}");
         }
 
-        UiFormat.DrawSkippedDetailsPanel("上次分仓整理的提示和跳过原因", orgExec.SkippedDetails, "StockMateOrgSkippedDetails", UiFormat.ColorGold, UiTheme.Scaled(100f));
+        if (!orgExec.IsRunning)
+        {
+            UiFormat.DrawSkippedDetailsPanel("分仓中断时留在背包的物品", orgExec.RemainingTransitDetails, "StockMateOrgRemaining", UiFormat.ColorDanger);
+        }
+
+        UiFormat.DrawSkippedDetailsPanel("分仓整理的提示和跳过原因", orgExec.SkippedDetails, "StockMateOrgSkippedDetails", UiFormat.ColorGold, 100f);
         UiFormat.DrawSkippedDetailsPanel("上次合并物品的提示和跳过原因", stackMerge.SkippedDetails, "StockMateMergeSkippedDetails", UiFormat.ColorGold, UiTheme.Scaled(100f));
         UiFormat.DrawSkippedDetailsPanel("上次取出材料的提示和跳过原因", restock.SkippedDetails, "StockMateRestockSkippedDetails", UiFormat.ColorGold);
         UiFormat.DrawSkippedDetailsPanel("上次批量处理跳过的物品", disposal.SkippedDetails, "StockMateSkippedDetails", UiFormat.ColorWarning);

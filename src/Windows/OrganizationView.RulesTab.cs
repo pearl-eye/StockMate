@@ -422,7 +422,7 @@ internal sealed partial class OrganizationView
             var key = rule.AssignedRetainerKeys[i];
             if (targetMap.TryGetValue(key, out var info))
             {
-                names.Add(info.IsAvailable ? info.Name : $"{info.Name}（不可用）");
+                names.Add(info.CanExecute ? info.Name : $"{info.Name}（{GetStorageRestriction(info)}）");
             }
             else
             {
@@ -432,6 +432,9 @@ internal sealed partial class OrganizationView
 
         return string.Join("、", names);
     }
+
+    private static string GetStorageRestriction(OrganizationStorageTarget? target) =>
+        target is { IsAvailable: true, IsScannedThisSession: false } ? "未扫描" : "不可用";
 
     private void DrawRuleRetainerDropZone(
         RetainerOrganizationRule rule,
@@ -463,12 +466,18 @@ internal sealed partial class OrganizationView
             foreach (var target in unassigned)
             {
                 var currentRule = this.plugin.OrganizationRules.FindAssignedRule(this.cachedCharKey ?? string.Empty, target.StorageKey);
-                var kindTag = target.IsSaddleBag ? "[仅预览] " : string.Empty;
-                var availTag = target.IsAvailable ? string.Empty : "（不可用）";
+                var capacity = target.CanExecute
+                    ? $"{target.CachedItemCount}/{target.MaxSlots} 格"
+                    : GetStorageRestriction(target);
                 var suffix = currentRule is not null ? $"（将从「{this.FormatRuleTitle(currentRule)}」移入）" : "（未分配）";
-                if (ImGui.Selectable($"{kindTag}{target.Name} ({target.CachedItemCount}/{target.MaxSlots}){availTag}{suffix}##opt_{target.StorageKey}"))
+                if (ImGui.Selectable($"{target.Name}（{capacity}）{suffix}##opt_{target.StorageKey}"))
                 {
                     pendingAssign = (target.StorageKey, rule.RuleId, -1);
+                }
+
+                if (!target.CanExecute && ImGui.IsItemHovered())
+                {
+                    ImGui.SetTooltip(target.UnavailableReason);
                 }
             }
 
@@ -488,19 +497,15 @@ internal sealed partial class OrganizationView
         for (var idx = 0; idx < rule.AssignedRetainerKeys.Count; idx++)
         {
             var storageKey = rule.AssignedRetainerKeys[idx];
-            var hasInfo = targetMap.TryGetValue(storageKey, out var info);
+            targetMap.TryGetValue(storageKey, out var info);
             var isSaddleBag = info?.IsSaddleBag ?? OrganizationStorageKeys.IsAnySaddleBagKey(storageKey);
-            var isAvailable = info?.IsAvailable ?? false;
+            var isAvailable = info?.CanExecute ?? false;
             var targetName = info?.Name ?? OrganizationStorageKeys.GetDisplayName(storageKey);
-            var maxSlots = projMap.TryGetValue(storageKey, out var proj)
-                ? proj.MaxSlots
-                : info?.MaxSlots ?? OrganizationStorageKeys.GetMaxSlots(storageKey);
-            var capLabel = proj is not null
-                ? $" {proj.CurrentUsedSlots}→{proj.ProjectedUsedSlots}/{maxSlots}"
-                : string.Empty;
-            var prefix = isSaddleBag ? "[仅预览] " : string.Empty;
-            var availSuffix = !isAvailable ? "（不可用）" : string.Empty;
-            var chipText = $"#{idx + 1} {prefix}{targetName}{capLabel}{availSuffix}";
+            projMap.TryGetValue(storageKey, out var proj);
+            var capLabel = !isAvailable
+                ? $"（{GetStorageRestriction(info)}）"
+                : proj is not null ? $" {proj.CurrentUsedSlots}→{proj.ProjectedUsedSlots}/{proj.MaxSlots}" : string.Empty;
+            var chipText = $"#{idx + 1} {targetName}{capLabel}";
 
             ImGui.PushID(storageKey);
             if (idx > 0)
@@ -513,7 +518,7 @@ internal sealed partial class OrganizationView
                 }
             }
 
-            var isOver = proj is not null && proj.IsOverCapacity;
+            var isOver = isAvailable && proj is not null && proj.IsOverCapacity;
             if (isOver)
             {
                 UiFormat.PushDangerButtonStyle();
@@ -536,8 +541,8 @@ internal sealed partial class OrganizationView
 
             if (ImGui.IsItemHovered())
             {
-                var tip = !hasInfo || !isAvailable
-                    ? "仓库暂不可用。拖回右侧可取消分配。"
+                var tip = !isAvailable
+                    ? info?.UnavailableReason ?? "未找到该仓库。拖回右侧可取消分配。"
                     : "拖动可调整存入顺序。拖到其他规则可重新分配，拖回右侧可取消分配。";
                 ImGui.SetTooltip(tip);
             }
@@ -598,11 +603,12 @@ internal sealed partial class OrganizationView
                 foreach (var target in unassignedTargets)
                 {
                     ImGui.PushID(target.StorageKey);
-                    var kindTag = target.IsSaddleBag ? "[仅预览] " : string.Empty;
-                    var availTag = target.IsAvailable ? string.Empty : "（不可用）";
-                    var label = $":: {kindTag}{target.Name}（{target.CachedItemCount}/{target.MaxSlots} 格）{availTag}##poolCard";
+                    var capacity = target.CanExecute
+                        ? $"{target.CachedItemCount}/{target.MaxSlots} 格"
+                        : GetStorageRestriction(target);
+                    var label = $":: {target.Name}（{capacity}）##poolCard";
                     var pushedTextColor = false;
-                    if (!target.IsAvailable)
+                    if (!target.CanExecute)
                     {
                         ImGui.PushStyleColor(ImGuiCol.Text, UiFormat.ColorMuted);
                         pushedTextColor = true;
@@ -613,10 +619,15 @@ internal sealed partial class OrganizationView
                         pushedTextColor = true;
                     }
 
-                    ImGui.Button(label, new Vector2(-1f, UiTheme.Scaled(24f)));
+                    ImGui.Button(label, new Vector2(-1f, ImGui.GetFrameHeight()));
                     if (pushedTextColor)
                     {
                         ImGui.PopStyleColor();
+                    }
+
+                    if (!target.CanExecute && ImGui.IsItemHovered())
+                    {
+                        ImGui.SetTooltip(target.UnavailableReason);
                     }
 
                     if (!orgRunning && ImGui.BeginDragDropSource())
@@ -667,7 +678,7 @@ internal sealed partial class OrganizationView
 
         UiFormat.DrawColoredTextWrapped(
             UiFormat.ColorMuted,
-            $"待移动 {this.cachedDashPlan.TotalActionableMoves} 项 | 空位不足 {this.cachedDashPlan.TotalOverflowMoves} 项 | 无匹配规则 {this.cachedDashPlan.UnmatchedMaterialCount} 项");
+            $"待移动 {this.cachedDashPlan.TotalActionableMoves} 项 | 无法搬运 {this.cachedDashPlan.Moves.Count - this.cachedDashPlan.TotalActionableMoves} 项 | 无匹配规则 {this.cachedDashPlan.UnmatchedMaterialCount} 项");
         ImGui.Spacing();
 
         var dashHeight = MathF.Max(UiTheme.Scaled(140f), ImGui.GetContentRegionAvail().Y);
@@ -675,7 +686,16 @@ internal sealed partial class OrganizationView
         {
             foreach (var proj in this.cachedDashPlan.RetainerProjections)
             {
-                this.DrawRetainerCapacityCard(proj);
+                if (proj.IsAvailable)
+                {
+                    this.DrawRetainerCapacityCard(proj);
+                }
+                else
+                {
+                    var target = storageTargets.FirstOrDefault(t => t.StorageKey == proj.RetainerKey);
+                    UiFormat.DrawColoredTextWrapped(UiFormat.ColorMuted, $"{proj.RetainerName}：{target?.UnavailableReason ?? "暂不可用"}");
+                    ImGui.Spacing();
+                }
             }
         }
 
@@ -685,8 +705,6 @@ internal sealed partial class OrganizationView
     private void DrawRetainerCapacityCard(RetainerCapacityProjection proj)
     {
         var roleLabel = string.IsNullOrEmpty(proj.AssignedRuleName) ? "未分配" : proj.AssignedRuleName;
-        var kindTag = proj.IsSaddleBag ? "[仅预览] " : string.Empty;
-        var availTag = proj.IsAvailable ? string.Empty : "（不可用）";
         var delta = proj.NetSlotDelta;
         var deltaText = delta switch
         {
@@ -697,13 +715,11 @@ internal sealed partial class OrganizationView
 
         var headerColor = proj.IsOverCapacity
             ? UiFormat.ColorDanger
-            : !proj.IsAvailable
+            : string.IsNullOrEmpty(proj.AssignedRuleName)
                 ? UiFormat.ColorMuted
-                : proj.IsSaddleBag
-                    ? (string.IsNullOrEmpty(proj.AssignedRuleName) ? UiFormat.ColorMuted : UiFormat.ColorSuccess)
-                    : (string.IsNullOrEmpty(proj.AssignedRuleName) ? UiFormat.ColorMuted : UiFormat.ColorTextSoft);
+                : proj.IsSaddleBag ? UiFormat.ColorSuccess : UiFormat.ColorTextSoft;
 
-        UiFormat.DrawColoredText(headerColor, $"{kindTag}{proj.RetainerName}  [{roleLabel}]{availTag}");
+        UiFormat.DrawColoredTextWrapped(headerColor, $"{proj.RetainerName}  [{roleLabel}]");
 
         var overlay = proj.OverflowSlotCount > 0
             ? $"{proj.CurrentUsedSlots} → {proj.ProjectedUsedSlots}/{proj.MaxSlots}（缺少 {proj.OverflowSlotCount} 格）"

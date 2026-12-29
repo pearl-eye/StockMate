@@ -538,6 +538,47 @@ public sealed class InventoryLifecycleTests : IDisposable
                 saddleBagUnlocked: unlocked).Items);
     }
 
+    [Theory]
+    [InlineData(InventoryScope.SaddleBag)]
+    [InlineData(InventoryScope.PremiumSaddleBag)]
+    public void Organization_QueryTracksTransitAndRetainerDeposit(InventoryScope source)
+    {
+        var now = DateTime.UtcNow;
+        var coordinator = new InventoryLifecycleCoordinator(new InventoryCacheStore(this.tempDir), DefaultMeta, now);
+        coordinator.SwitchCharacter("A", "甲", now);
+        Assert.True(coordinator.CommitAtomicPlayerScope(InventoryScope.PlayerBag, MakeBagPages(100, 3), now));
+        Assert.True(coordinator.CommitAtomicPlayerScope(source, MakeTwoPages(100, 15), now));
+        List<ItemStackSnapshot>[] pages = [[], [], [], [], [], [], []];
+        Assert.True(coordinator.TryCommitRetainerCapture(
+            "ret1", "雇员甲", 0, pages, true, 0, true, true, now, null, out _));
+        var revision = coordinator.SnapshotRevision;
+        Assert.Equal((3, 15, 0), Query());
+
+        var bag = MakeBagPages(100, 3);
+        bag[1].Add(new ItemStackSnapshot { ItemId = 100, Quantity = 15, Slot = 2 });
+        Assert.True(coordinator.CommitAtomicPlayerScope(source, [[], []], now.AddSeconds(1)));
+        Assert.True(coordinator.CommitAtomicPlayerScope(InventoryScope.PlayerBag, bag, now.AddSeconds(1)));
+        Assert.True(coordinator.SnapshotRevision > revision);
+        Assert.Equal((18, 0, 0), Query());
+
+        revision = coordinator.SnapshotRevision;
+        pages[5] = [new ItemStackSnapshot { ItemId = 100, Quantity = 15, Slot = 3 }];
+        Assert.True(coordinator.CommitAtomicPlayerScope(InventoryScope.PlayerBag, MakeBagPages(100, 3), now.AddSeconds(2)));
+        Assert.True(coordinator.TryCommitRetainerCapture(
+            "ret1", "雇员甲", 0, pages, true, 0, true, true, now.AddSeconds(2), null, out _));
+        Assert.True(coordinator.SnapshotRevision > revision);
+        Assert.Equal((3, 0, 15), Query());
+
+        (int, int, int) Query()
+        {
+            var entry = Assert.Single(StockMateIpcPlanner.BuildQueryItemsResponse(
+                true, true, [100u], coordinator.CurrentSnapshot, _ => default,
+                liveContext: new InventoryLiveContext { PremiumSaddleBagAvailable = true },
+                saddleBagUnlocked: true).Items);
+            return (entry.BagNq, entry.SaddleBagNq, entry.RetainerNq);
+        }
+    }
+
     private static ItemMetadata DefaultMeta(uint id) => new(id, $"物品{id}", 0, 10, false, 999);
 
     private static List<List<ItemStackSnapshot>> MakeBagPages(uint itemId, int qty) =>
