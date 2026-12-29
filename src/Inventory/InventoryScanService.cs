@@ -96,6 +96,7 @@ public sealed partial class InventoryScanService : IDisposable
     private Dictionary<uint, int> cachedOwnedQtyByItem = [];
     private DateTime lastRetainerCheckUtc = DateTime.MinValue;
     private DateTime lastWardrobeCheckUtc = DateTime.MinValue;
+    private bool disposed;
 
     public InventoryScanService(
         IGameInventory gameInventory,
@@ -536,7 +537,14 @@ public sealed partial class InventoryScanService : IDisposable
         return result;
     }
 
-    public void FlushSaveNow() => this.lifecycle.FlushSaveNow(DateTime.UtcNow);
+    public void FlushSaveNow()
+    {
+        if (this.disposed) return;
+        var now = DateTime.UtcNow;
+        if (this.framework.IsInFrameworkUpdateThread && !this.framework.IsFrameworkUnloading)
+            this.TryCapturePendingBeforeSave(now);
+        this.lifecycle.RequestImmediateSave(now);
+    }
 
     internal void MarkSnapshotModified(DateTime now) => this.lifecycle.MarkDirty(now);
 
@@ -636,15 +644,42 @@ public sealed partial class InventoryScanService : IDisposable
 
     public void Dispose()
     {
+        if (this.disposed) return;
+        this.disposed = true;
         this.framework.Update -= this.OnFrameworkUpdate;
         this.gameInventory.InventoryChanged -= this.OnInventoryChanged;
+        if (!this.framework.IsFrameworkUnloading && this.lifecycle.HasPendingContainerCapture)
+        {
+            if (this.framework.IsInFrameworkUpdateThread)
+                this.TryCapturePendingBeforeSave(DateTime.UtcNow);
+            else
+            {
+                try { this.framework.Run(() => this.TryCapturePendingBeforeSave(DateTime.UtcNow)).Wait(TimeSpan.FromMilliseconds(250)); }
+                catch (Exception ex) { this.log.Debug(ex, "[StockMate] 卸载前采集待处理库存变化未完成，将保存最后一次有效快照。"); }
+            }
+        }
 
-        this.FlushSaveNow();
+        this.lifecycle.FlushSaveNow(DateTime.UtcNow);
+    }
+
+    private void TryCapturePendingBeforeSave(DateTime now)
+    {
+        if (!this.framework.IsInFrameworkUpdateThread || this.framework.IsFrameworkUnloading || this.SuspendPassiveLocalScan) return;
+        this.lifecycle.TryCapturePendingBeforeExit(
+            () => this.IsCurrentCharacterReady && !HasPendingInventoryOperations(),
+            scope => scope switch
+            {
+                InventoryScope.PlayerBag => this.TryRefreshPlayerScopeAtomic(InventoryScope.PlayerBag, PlayerBagTypes, now),
+                InventoryScope.SaddleBag => this.TryRefreshPlayerScopeAtomic(InventoryScope.SaddleBag, SaddleBagTypes, now),
+                InventoryScope.PremiumSaddleBag => TryGetPremiumSaddleBagAvailability() is true && this.TryRefreshPlayerScopeAtomic(InventoryScope.PremiumSaddleBag, PremiumSaddleBagTypes, now),
+                _ => false,
+            },
+            () => { if (this.SuspendPassiveRetainerScan || this.ActiveRetainerKey is null) return false; this.CheckRetainer(now); return !this.lifecycle.RetainerRefreshRequested; });
     }
 
     private void OnInventoryChanged(IReadOnlyCollection<InventoryEventArgs> events)
     {
-        if (this.CurrentSnapshot is null)
+        if (this.disposed || this.CurrentSnapshot is null)
         {
             return;
         }
@@ -666,6 +701,7 @@ public sealed partial class InventoryScanService : IDisposable
 
     private void OnFrameworkUpdate(IFramework _)
     {
+        if (this.disposed) return;
         var now = DateTime.UtcNow;
 
         if (!this.clientState.IsLoggedIn || !this.playerState.IsLoaded)
@@ -715,9 +751,10 @@ public sealed partial class InventoryScanService : IDisposable
         }
 
         if (!this.SuspendPassiveLocalScan && !this.SuspendPassiveRetainerScan
-            && (now - this.lastRetainerCheckUtc).TotalSeconds >= RetainerCheckIntervalSeconds)
+            && (this.lifecycle.ShouldAttemptRetainerRefresh(now) || (now - this.lastRetainerCheckUtc).TotalSeconds >= RetainerCheckIntervalSeconds))
         {
             this.lastRetainerCheckUtc = now;
+            this.lifecycle.RecordRetainerRefreshAttempt(now);
             this.CheckRetainer(now);
         }
 

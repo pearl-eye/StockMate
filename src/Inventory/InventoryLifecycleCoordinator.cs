@@ -27,11 +27,14 @@ public readonly record struct RetainerEquippedCapture(bool IsLoaded, List<uint> 
 public sealed partial class InventoryLifecycleCoordinator
 {
     public const double InventoryDebounceSeconds = 0.3d;
+    public const double RetainerChangeDebounceSeconds = 0.15d;
     public const double ActiveRetrySeconds = 0.5d;
     public const double PassiveSaddlePollSeconds = 1.0d;
     public const double SaveDebounceSeconds = 1.5d;
+    public const double MaxSaveDelaySeconds = 12.0d;
     public const double InitialSaveRetryBackoffSeconds = 2.0d;
     public const double MaxSaveRetryBackoffSeconds = 30.0d;
+    public const double FailureWarningThrottleSeconds = 300.0d;
 
     private struct ScopeRefreshState
     {
@@ -54,15 +57,9 @@ public sealed partial class InventoryLifecycleCoordinator
     private ScopeRefreshState premiumSaddleBagState;
     private InventoryRefreshScopes changedSaddleBags;
     private bool retainerRefreshRequested;
+    private DateTime retainerEventUtc = DateTime.MinValue;
+    private DateTime lastRetainerAttemptUtc = DateTime.MinValue;
     private bool armoryRefreshRequested;
-
-    private long dirtyVersion;
-    private long persistedVersion;
-    private long inFlightSaveVersion;
-    private DateTime lastDirtyUtc = DateTime.MinValue;
-    private DateTime nextSaveRetryUtc = DateTime.MinValue;
-    private int consecutiveSaveFailures;
-    private Task<bool>? pendingSaveTask;
 
     public InventoryLifecycleCoordinator(
         InventoryCacheStore store,
@@ -106,14 +103,6 @@ public sealed partial class InventoryLifecycleCoordinator
         set => this.armoryRefreshRequested = value;
     }
 
-    public bool HasUnsavedChanges => this.dirtyVersion > Volatile.Read(ref this.persistedVersion);
-
-    public int ConsecutiveSaveFailures => this.consecutiveSaveFailures;
-
-    public DateTime NextSaveRetryUtc => this.nextSaveRetryUtc;
-
-    public bool HasPendingSaveTask => this.pendingSaveTask is { IsCompleted: false };
-
     public bool IsPlayerBagRefreshPending => this.playerBagState.Needed;
 
     public bool IsSaddleBagRefreshPending => this.saddleBagState.Needed;
@@ -139,7 +128,7 @@ public sealed partial class InventoryLifecycleCoordinator
     {
         if (this.activeCharacterKey is not null)
         {
-            this.FlushSaveNow(nowUtc);
+            this.RequestImmediateSave(nowUtc);
         }
 
         this.SessionStartedAtUtc = nowUtc;
@@ -175,6 +164,8 @@ public sealed partial class InventoryLifecycleCoordinator
         this.saddleBagState = new ScopeRefreshState { Needed = true, EventUtc = nowUtc.AddSeconds(-1d), LastAttemptUtc = DateTime.MinValue };
         this.premiumSaddleBagState = new ScopeRefreshState { Needed = true, EventUtc = nowUtc.AddSeconds(-1d), LastAttemptUtc = DateTime.MinValue };
         this.retainerRefreshRequested = true;
+        this.retainerEventUtc = DateTime.MinValue;
+        this.lastRetainerAttemptUtc = DateTime.MinValue;
         this.armoryRefreshRequested = true;
 
         this.logDebug?.Invoke($"[StockMate] 当前库存角色：{characterName}");
@@ -191,6 +182,8 @@ public sealed partial class InventoryLifecycleCoordinator
         this.saddleBagState = default;
         this.premiumSaddleBagState = default;
         this.retainerRefreshRequested = false;
+        this.retainerEventUtc = DateTime.MinValue;
+        this.lastRetainerAttemptUtc = DateTime.MinValue;
         this.armoryRefreshRequested = false;
     }
 
@@ -236,6 +229,7 @@ public sealed partial class InventoryLifecycleCoordinator
         if ((scopes & InventoryRefreshScopes.Retainer) != 0)
         {
             this.retainerRefreshRequested = true;
+            this.retainerEventUtc = nowUtc;
         }
 
         if ((scopes & InventoryRefreshScopes.Armory) != 0)
@@ -293,6 +287,8 @@ public sealed partial class InventoryLifecycleCoordinator
             LastAttemptUtc = DateTime.MinValue,
         };
         this.retainerRefreshRequested = true;
+        this.retainerEventUtc = DateTime.MinValue;
+        this.lastRetainerAttemptUtc = DateTime.MinValue;
         this.armoryRefreshRequested = true;
     }
 
@@ -531,6 +527,8 @@ public sealed partial class InventoryLifecycleCoordinator
         }
 
         this.retainerRefreshRequested = false;
+        this.retainerEventUtc = DateTime.MinValue;
+        this.lastRetainerAttemptUtc = effectiveNow;
         capturedStacks = totalStacks;
         return true;
     }
@@ -615,13 +613,6 @@ public sealed partial class InventoryLifecycleCoordinator
         this.MarkDirty(effectiveNow);
         this.logDebug?.Invoke($"[StockMate] 已清理已解雇雇员缓存：{removedContainers} 页仓库，{removedEquippedKeys.Count} 条装备记录。");
         return true;
-    }
-
-    public void MarkDirty(DateTime nowUtc)
-    {
-        this.dirtyVersion++;
-        this.SnapshotRevision++;
-        this.lastDirtyUtc = nowUtc;
     }
 
     private bool IsScopeFreshThisSession(InventoryScope scope)
