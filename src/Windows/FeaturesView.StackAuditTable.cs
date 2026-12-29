@@ -59,6 +59,7 @@ internal sealed partial class FeaturesView
                 ImGui.BeginDisabled(stackMerge.IsRunning);
                 if (ImGui.Checkbox("##mergeSel"u8, ref isChecked))
                 {
+                    this.auditSelection = null;
                     if (isChecked)
                     {
                         this.selectedMergeKeys.Add(key);
@@ -81,6 +82,7 @@ internal sealed partial class FeaturesView
                     ImGui.BeginDisabled(stackMerge.IsRunning);
                     if (ImGui.Checkbox("##mergeSel"u8, ref isChecked))
                     {
+                        this.auditSelection = null;
                         if (isChecked)
                         {
                             this.selectedMergeKeys.Add(key);
@@ -183,6 +185,7 @@ internal sealed partial class FeaturesView
                                 : string.Empty;
                             if (ImGui.Selectable($"{loc.BaseLocationName}{suffix}##opt_{loc.BaseLocationKey}", isSelected))
                             {
+                                this.auditSelection = null;
                                 this.targetLocationOverrides[key] = loc.BaseLocationKey;
                             }
                         }
@@ -192,6 +195,7 @@ internal sealed partial class FeaturesView
                             var isBagSelected = string.Equals(currentTarget.LocationKey, "bag", StringComparison.Ordinal);
                             if (ImGui.Selectable("取回背包##opt_bag", isBagSelected))
                             {
+                                this.auditSelection = null;
                                 this.targetLocationOverrides[key] = "bag";
                             }
                         }
@@ -228,6 +232,7 @@ internal sealed partial class FeaturesView
                             : string.Empty;
                         if (ImGui.Selectable($"{loc.LocationName}{suffix}##opt_{loc.LocationKey}", isSelected))
                         {
+                            this.auditSelection = null;
                             this.targetLocationOverrides[key] = loc.LocationKey;
                         }
                     }
@@ -237,6 +242,7 @@ internal sealed partial class FeaturesView
                         var isBagSelected = string.Equals(currentTarget.LocationKey, "bag", StringComparison.Ordinal);
                         if (ImGui.Selectable("取回背包##opt_bag", isBagSelected))
                         {
+                            this.auditSelection = null;
                             this.targetLocationOverrides[key] = "bag";
                         }
                     }

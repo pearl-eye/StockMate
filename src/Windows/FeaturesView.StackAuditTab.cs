@@ -198,67 +198,6 @@ internal sealed partial class FeaturesView
         this.RefreshAuditFilter();
         this.RefreshAuditProtection(report);
 
-        // 构造当前勾选的待合并请求列表（若同物品已选降质合并，则由降质合并统一处理其 NQ+HQ，避免重复条目）
-        var selectedRequests = new List<StackMergeItemRequest>();
-        var selectedLowerPreviewRows = new List<LowerQualityConfirmPreviewRow>();
-        var selectedMixedItemIds = new HashSet<uint>();
-        var selectedSaveSlots = 0;
-
-        if (this.allowLowerQualityMerge)
-        {
-            foreach (var group in report.MixedQualityGroups)
-            {
-                if (!this.selectedMergeKeys.Contains((group.ItemId, null)))
-                {
-                    continue;
-                }
-
-                if (!this.IsMixedGroupEligibleForLowerQuality(group, out var usage, out _))
-                {
-                    continue;
-                }
-
-                var req = this.BuildMergeRequest(group, lowerQualityToNq: true);
-                var totalSave = Math.Max(group.SaveableSlots, group.CurrentSlotCount - group.MinSlotsNeeded);
-                selectedRequests.Add(req);
-                selectedMixedItemIds.Add(group.ItemId);
-                selectedSaveSlots += totalSave;
-                selectedLowerPreviewRows.Add(new LowerQualityConfirmPreviewRow(
-                    group.ItemId,
-                    group.IconId,
-                    group.DisplayName,
-                    usage.MaxExpansionBand,
-                    group.HqQuantity,
-                    group.HqSlotCount,
-                    group.NqQuantity,
-                    group.NqSlotCount,
-                    totalSave,
-                    req.Target.DisplayName));
-            }
-        }
-
-        foreach (var group in report.MergeableGroups)
-        {
-            if (!group.IsAutoMergeSupported || !group.IsHq.HasValue)
-            {
-                continue;
-            }
-
-            if (selectedMixedItemIds.Contains(group.ItemId))
-            {
-                continue;
-            }
-
-            var key = (group.ItemId, (bool?)group.IsHq.Value);
-            if (!this.selectedMergeKeys.Contains(key))
-            {
-                continue;
-            }
-
-            selectedRequests.Add(this.BuildMergeRequest(group, lowerQualityToNq: false));
-            selectedSaveSlots += group.SaveableSlots;
-        }
-
         ImGui.Separator();
 
         ImGui.BeginDisabled(stackMerge.IsRunning);
@@ -314,6 +253,7 @@ internal sealed partial class FeaturesView
         ImGui.BeginDisabled(stackMerge.IsRunning);
         if (ImGui.SmallButton("全选同品质物品##mergeSelectAll"u8))
         {
+            this.auditSelection = null;
             foreach (var g in this.visibleMergeable)
             {
                 this.selectedMergeKeys.Add((g.ItemId, g.IsHq!.Value));
@@ -323,6 +263,7 @@ internal sealed partial class FeaturesView
         ImGui.SameLine(0f, UiTheme.Scaled(6f));
         if (ImGui.SmallButton("仅选不同位置##mergeSelectCross"u8))
         {
+            this.auditSelection = null;
             this.selectedMergeKeys.Clear();
             foreach (var g in this.visibleMergeable.Where(static x => x.IssueKind == StackAuditIssueKind.CrossLocationFragmented))
             {
@@ -333,6 +274,7 @@ internal sealed partial class FeaturesView
         ImGui.SameLine(0f, UiTheme.Scaled(6f));
         if (ImGui.SmallButton("仅选同一位置##mergeSelectSame"u8))
         {
+            this.auditSelection = null;
             this.selectedMergeKeys.Clear();
             foreach (var g in this.visibleMergeable.Where(static x => x.IssueKind == StackAuditIssueKind.SameLocationFragmented))
             {
@@ -346,6 +288,7 @@ internal sealed partial class FeaturesView
             ImGui.BeginDisabled(this.visibleMixed.Count == 0);
             if (ImGui.SmallButton($"勾选可降低品质的材料 ({this.visibleMixed.Count})##mergeSelectMixed"))
             {
+                this.auditSelection = null;
                 foreach (var g in this.visibleMixed)
                 {
                     this.selectedMergeKeys.Add((g.ItemId, null));
@@ -358,12 +301,14 @@ internal sealed partial class FeaturesView
         ImGui.SameLine(0f, UiTheme.Scaled(6f));
         if (ImGui.SmallButton("取消全部勾选##mergeClear"u8))
         {
+            this.auditSelection = null;
             this.selectedMergeKeys.Clear();
         }
 
         ImGui.EndDisabled();
 
         ImGui.SameLine(0f, UiTheme.Scaled(12f));
+        var (selectedRequests, selectedLowerPreviewRows, selectedSaveSlots) = this.GetAuditSelection(report);
         var lowerCountText = selectedLowerPreviewRows.Count > 0
             ? $"，需降低品质的有 {selectedLowerPreviewRows.Count} 种"
             : string.Empty;
@@ -610,6 +555,7 @@ internal sealed partial class FeaturesView
         }
 
         this.auditProtectionKey = key;
+        this.auditSelection = null;
         // 实时清理已合并/不再存在或已不再符合降质资格的勾选项与自定义目标
         var validMergeKeys = new HashSet<(uint ItemId, bool? IsHq)>();
         foreach (var g in report.MergeableGroups)
@@ -641,6 +587,92 @@ internal sealed partial class FeaturesView
             ? this.visibleAuditGroups.Where(g => g.IssueKind == StackAuditIssueKind.MixedQualitySplit
                 && validMergeKeys.Contains((g.ItemId, null))).ToList()
             : [];
+    }
+
+    private sealed record AuditSelection(
+        List<StackMergeItemRequest> Requests,
+        List<LowerQualityConfirmPreviewRow> Preview,
+        int SaveSlots);
+
+    private AuditSelection? auditSelection;
+    private bool auditSelectionIncludesBag;
+
+    private AuditSelection GetAuditSelection(StackFragmentationReport report)
+    {
+        var includeBag = this.plugin.Configuration.MergeIncludePlayerBagPartials;
+        if (this.auditSelection is not null && this.auditSelectionIncludesBag == includeBag)
+        {
+            return this.auditSelection;
+        }
+
+        this.auditSelectionIncludesBag = includeBag;
+        if (this.selectedMergeKeys.Count == 0)
+        {
+            return this.auditSelection = new([], [], 0);
+        }
+
+        // 构造当前勾选的待合并请求列表（若同物品已选降质合并，则由降质合并统一处理其 NQ+HQ，避免重复条目）
+        var selectedRequests = new List<StackMergeItemRequest>();
+        var selectedLowerPreviewRows = new List<LowerQualityConfirmPreviewRow>();
+        var selectedMixedItemIds = new HashSet<uint>();
+        var selectedSaveSlots = 0;
+
+        if (this.allowLowerQualityMerge)
+        {
+            foreach (var group in report.MixedQualityGroups)
+            {
+                if (!this.selectedMergeKeys.Contains((group.ItemId, null)))
+                {
+                    continue;
+                }
+
+                if (!this.IsMixedGroupEligibleForLowerQuality(group, out var usage, out _))
+                {
+                    continue;
+                }
+
+                var req = this.BuildMergeRequest(group, lowerQualityToNq: true);
+                var totalSave = Math.Max(group.SaveableSlots, group.CurrentSlotCount - group.MinSlotsNeeded);
+                selectedRequests.Add(req);
+                selectedMixedItemIds.Add(group.ItemId);
+                selectedSaveSlots += totalSave;
+                selectedLowerPreviewRows.Add(new LowerQualityConfirmPreviewRow(
+                    group.ItemId,
+                    group.IconId,
+                    group.DisplayName,
+                    usage.MaxExpansionBand,
+                    group.HqQuantity,
+                    group.HqSlotCount,
+                    group.NqQuantity,
+                    group.NqSlotCount,
+                    totalSave,
+                    req.Target.DisplayName));
+            }
+        }
+
+        foreach (var group in report.MergeableGroups)
+        {
+            if (!group.IsAutoMergeSupported || !group.IsHq.HasValue)
+            {
+                continue;
+            }
+
+            if (selectedMixedItemIds.Contains(group.ItemId))
+            {
+                continue;
+            }
+
+            var key = (group.ItemId, (bool?)group.IsHq.Value);
+            if (!this.selectedMergeKeys.Contains(key))
+            {
+                continue;
+            }
+
+            selectedRequests.Add(this.BuildMergeRequest(group, lowerQualityToNq: false));
+            selectedSaveSlots += group.SaveableSlots;
+        }
+
+        return this.auditSelection = new(selectedRequests, selectedLowerPreviewRows, selectedSaveSlots);
     }
 
     private bool IsMixedGroupEligibleForLowerQuality(
