@@ -255,6 +255,8 @@ internal static class UiFormat
 
     public static void PushGoldButtonStyle() => PushButtonStyle(ColorGold);
 
+    public static void PushSuccessButtonStyle() => PushButtonStyle(ColorSuccess);
+
     public static void PushAmberButtonStyle() => PushButtonStyle(ColorWarning);
 
     public static void PushDangerButtonStyle() => PushButtonStyle(ColorDanger);

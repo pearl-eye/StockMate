@@ -10,6 +10,95 @@ namespace StockMate.Knowledge;
 
 public sealed partial class ItemKnowledgeService
 {
+    private sealed record UiCategoryCache(
+        IReadOnlyList<(uint Id, string Name)> Selectable,
+        IReadOnlyDictionary<uint, string> Names);
+
+    private readonly object uiCategoryLock = new();
+    private volatile UiCategoryCache? uiCategoryCache;
+    private volatile ExcelSheet<ItemAction>? itemActionSheet;
+
+    public IReadOnlyList<(uint Id, string Name)> GetSelectableUiCategories() =>
+        this.EnsureUiCategoriesLoaded().Selectable;
+
+    public string GetUiCategoryName(uint uiCategoryId)
+    {
+        if (uiCategoryId == 0u)
+        {
+            return string.Empty;
+        }
+
+        return this.EnsureUiCategoriesLoaded().Names.TryGetValue(uiCategoryId, out var name) ? name : string.Empty;
+    }
+
+    private UiCategoryCache EnsureUiCategoriesLoaded()
+    {
+        var cached = this.uiCategoryCache;
+        if (cached is not null)
+        {
+            return cached;
+        }
+
+        lock (this.uiCategoryLock)
+        {
+            if (this.uiCategoryCache is not null)
+            {
+                return this.uiCategoryCache;
+            }
+
+            var list = new List<(uint Id, string Name, byte OrderMajor, byte OrderMinor)>(128);
+            var map = new Dictionary<uint, string>(128);
+            try
+            {
+                var sheet = this.dataManager.GetExcelSheet<ItemUICategory>();
+                if (sheet is not null)
+                {
+                    foreach (var row in sheet)
+                    {
+                        if (row.RowId == 0u)
+                        {
+                            continue;
+                        }
+
+                        var name = row.Name.ToString().Trim();
+                        if (string.IsNullOrEmpty(name))
+                        {
+                            continue;
+                        }
+
+                        map[row.RowId] = name;
+                        if (row.RowId is 59u or 62u or 100u)
+                        {
+                            continue;
+                        }
+
+                        list.Add((row.RowId, name, row.OrderMajor, row.OrderMinor));
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                this.log.Warning(ex, "[StockMate] 读取 ItemUICategory 分类表失败。");
+            }
+
+            list.Sort(static (a, b) =>
+            {
+                var cmp = a.OrderMajor.CompareTo(b.OrderMajor);
+                if (cmp != 0)
+                {
+                    return cmp;
+                }
+
+                cmp = a.OrderMinor.CompareTo(b.OrderMinor);
+                return cmp != 0 ? cmp : a.Id.CompareTo(b.Id);
+            });
+
+            cached = new UiCategoryCache(list.Select(static x => (x.Id, x.Name)).ToList(), map);
+            this.uiCategoryCache = cached;
+            return cached;
+        }
+    }
+
     public IReadOnlyList<WhitelistPresetDefinition> GetWhitelistPresets()
     {
         this.EnsureCatalogAndPresetsBuilt();
@@ -38,6 +127,49 @@ public sealed partial class ItemKnowledgeService
         return this.itemSheet is not null && this.itemSheet.TryGetRow(itemId, out var row)
             ? row.ItemUICategory.RowId
             : 0u;
+    }
+
+    public ItemSpecialSubtype GetItemSpecialSubtype(uint itemId, bool isMaterialInScope)
+    {
+        if (itemId == 0)
+        {
+            return ItemSpecialSubtype.None;
+        }
+
+        this.itemSheet ??= this.dataManager.GetExcelSheet<Item>();
+        if (this.itemSheet is null || !this.itemSheet.TryGetRow(itemId, out var row))
+        {
+            return ItemSpecialSubtype.None;
+        }
+
+        var uiCatId = row.ItemUICategory.RowId;
+        if (uiCatId is not (61u or 63u))
+        {
+            return ItemSpecialSubtype.None;
+        }
+
+        ushort actionType = 0;
+        ushort actionData1 = 0;
+        var actionRowId = row.ItemAction.RowId;
+        if (actionRowId != 0)
+        {
+            this.itemActionSheet ??= this.dataManager.GetExcelSheet<ItemAction>();
+            if (this.itemActionSheet is not null && this.itemActionSheet.TryGetRow(actionRowId, out var actionRow))
+            {
+                actionType = (ushort)actionRow.Action.RowId;
+                if (actionRow.Data.Count > 1)
+                {
+                    actionData1 = actionRow.Data[1];
+                }
+            }
+        }
+
+        return ItemCategoryTaxonomy.ClassifySpecialSubtype(
+            uiCatId,
+            isMaterialInScope,
+            row.FilterGroup,
+            actionType,
+            actionData1);
     }
 
     public int GetCatalogItemCount()

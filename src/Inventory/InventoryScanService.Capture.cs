@@ -5,6 +5,7 @@ using Dalamud.Game.Inventory;
 using FFXIVClientStructs.FFXIV.Client.Game;
 using FFXIVClientStructs.FFXIV.Client.UI.Misc;
 using StockMate.Achievements;
+using CsPlayerState = FFXIVClientStructs.FFXIV.Client.Game.UI.PlayerState;
 using CsUIState = FFXIVClientStructs.FFXIV.Client.Game.UI.UIState;
 using ExcelCabinet = Lumina.Excel.Sheets.Cabinet;
 
@@ -385,6 +386,7 @@ public sealed partial class InventoryScanService
                 ItemName = this.ResolveItemName(baseItemId),
                 Quantity = item.Quantity,
                 IsHq = item.IsHq,
+                IsCollectable = item.IsCollectable,
                 Slot = unchecked((int)item.InventorySlot),
             });
         }
@@ -512,6 +514,12 @@ public sealed partial class InventoryScanService
             this.log.Debug(ex, "[StockMate] 读取 Cabinet 表行号失败。");
             return [];
         }
+    }
+
+    internal static unsafe bool IsPremiumSaddleBagAvailable()
+    {
+        var state = CsPlayerState.Instance();
+        return state is not null && state->IsLoaded && state->HasPremiumSaddlebag;
     }
 
     private static unsafe bool IsContainerLoaded(GameInventoryType type)

@@ -196,9 +196,16 @@ public sealed partial class RetainerOrganizationService : IDisposable
             return false;
         }
 
-        if (!selectedEntries.Any(static e => e.CanExecute))
+        var actionable = selectedEntries.Where(static e => e.CanExecute).ToList();
+        if (actionable.Count == 0)
         {
             reason = "请勾选需要移动的物品。";
+            return false;
+        }
+
+        if (actionable.All(InvolvesSaddleBag))
+        {
+            reason = "所选物品涉及陆行鸟鞍囊，当前自动执行仅处理背包与雇员仓库之间的搬运。";
             return false;
         }
 
@@ -246,7 +253,7 @@ public sealed partial class RetainerOrganizationService : IDisposable
 
         var actionable = selectedEntries.Where(static e => e.CanExecute).ToList();
         var bagSelectedItemQualities = actionable
-            .Where(static e => e.SourceScope == InventoryScope.PlayerBag)
+            .Where(static e => e.SourceScope == InventoryScope.PlayerBag && !InvolvesSaddleBag(e))
             .Select(static e => (e.ItemId, e.IsHq))
             .ToHashSet();
 
@@ -256,6 +263,12 @@ public sealed partial class RetainerOrganizationService : IDisposable
 
         foreach (var entry in actionable)
         {
+            if (InvolvesSaddleBag(entry))
+            {
+                this.RecordSkipped($"{entry.DisplayName}[{(entry.IsHq ? "HQ" : "NQ")}]", "当前自动执行仅处理背包与雇员仓库之间的搬运，已跳过陆行鸟鞍囊相关项");
+                continue;
+            }
+
             if (string.IsNullOrEmpty(entry.TargetRetainerKey)
                 || !this.liveRetainerMap.TryGetValue(entry.TargetRetainerKey, out var liveTarget)
                 || !liveTarget.IsAvailable)
@@ -280,6 +293,7 @@ public sealed partial class RetainerOrganizationService : IDisposable
             foreach (var cand in entry.RuleCandidateRetainerKeys)
             {
                 if (!string.Equals(cand, entry.TargetRetainerKey, StringComparison.Ordinal)
+                    && !OrganizationStorageKeys.IsAnySaddleBagKey(cand)
                     && this.liveRetainerMap.TryGetValue(cand, out var candTarget)
                     && candTarget.IsAvailable)
                 {
@@ -621,4 +635,9 @@ public sealed partial class RetainerOrganizationService : IDisposable
     private void RecordSkipped(string label, string reason) => this.taskLog.RecordSkipped($"{label}：{reason}");
 
     private void AppendLog(string message) => this.taskLog.AppendLog(message);
+
+    private static bool InvolvesSaddleBag(OrganizationMoveEntry entry) =>
+        entry.SourceScope is InventoryScope.SaddleBag or InventoryScope.PremiumSaddleBag
+        || entry.TargetScope is InventoryScope.SaddleBag or InventoryScope.PremiumSaddleBag
+        || OrganizationStorageKeys.IsAnySaddleBagKey(entry.TargetRetainerKey);
 }

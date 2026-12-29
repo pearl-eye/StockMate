@@ -11,7 +11,9 @@ public readonly record struct ItemMetadata(
     bool IsIndisposable,
     uint StackSize = 1u,
     bool IsUnique = false,
-    bool IsMarketable = false)
+    bool IsMarketable = false,
+    uint ItemLevel = 0u,
+    bool IsAlwaysCollectable = false)
 {
     public bool CanSellToNpc => this.NpcSellPrice > 0;
 }

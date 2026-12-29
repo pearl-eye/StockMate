@@ -7,6 +7,7 @@ using Dalamud.Bindings.ImGui;
 using StockMate.Automation;
 using StockMate.Inventory;
 using StockMate.Knowledge;
+using StockMate.Presentation;
 using StockMate.Rules;
 
 namespace StockMate.Windows;
@@ -14,12 +15,13 @@ namespace StockMate.Windows;
 /// <summary>
 /// 独立一级页面【分仓整理】：
 /// 子页 1：积木式可组合分仓规则 + 雇员卡片拖入规则槽（支持多雇员共享容量）+ 雇员预期占位实时预演；
-/// 子页 2：背包材料一键归位（高频日常）与跨雇员自动重整（定期整理）搬家预览与执行；
+/// 子页 2：背包物品一键归位（高频日常）与跨仓自动重整（定期整理）搬家预览与执行；
 /// 子页 3：雇员整仓对换预览与执行。
 /// </summary>
 internal sealed partial class OrganizationView
 {
     private const string SwapConfirmPopupId = "确认对换两名雇员的仓库物品？###StockMateRetainerSwapConfirmModal";
+    private const string RuleItemPickerPopupId = "选择分仓规则指定物品###StockMateOrgRuleItemPickerModal";
 
     private static readonly UsageExpansionBand[] ExpansionButtons =
     [
@@ -45,22 +47,17 @@ internal sealed partial class OrganizationView
         AcquisitionSourceType.Gardening,
     ];
 
-    private static readonly MaterialCategoryGroup[] CategoryButtons =
-    [
-        MaterialCategoryGroup.MetalStone,
-        MaterialCategoryGroup.Lumber,
-        MaterialCategoryGroup.ClothLeather,
-        MaterialCategoryGroup.BoneAlchemy,
-        MaterialCategoryGroup.IngredientSeafood,
-        MaterialCategoryGroup.PartsOther,
-    ];
-
     private readonly Plugin plugin;
     private readonly AutoBellButton autoBell = new();
     private int requestedSubTab = -1;
+    private WhitelistItemSearchModal? ruleItemPickerModal;
+    private string? itemPickerCharKey;
+    private string? itemPickerRuleId;
+    private bool openItemPickerPopup;
+    private readonly Dictionary<string, (string MinText, string MaxText, int? SyncedMin, int? SyncedMax)> itemLevelDrafts = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (string MinText, string MaxText, double? SyncedMin, double? SyncedMax)> difficultyDrafts = new(StringComparer.Ordinal);
 
-    private OrganizationPlanMode activeMode = OrganizationPlanMode.BagToRetainers;
-    private bool includeBagInCrossRetainer = true;
+    private OrganizationSourceScopes activeSourceScopes = OrganizationSourceScopes.PlayerBag;
     private OrganizationPlanMode dashboardPreviewMode = OrganizationPlanMode.CrossRetainerReorganize;
 
     private string moveSearchText = string.Empty;
@@ -84,6 +81,10 @@ internal sealed partial class OrganizationView
     // 取消勾选集（默认所有可执行搬家项均为勾选状态，取消某项时实时重算预期占位）
     private readonly HashSet<string> excludedEntryKeys = new(StringComparer.Ordinal);
     private readonly HashSet<string> collapsedRuleIds = new(StringComparer.Ordinal);
+    private readonly HashSet<string> collapsedBundleKeys = new(StringComparer.Ordinal);
+    private readonly HashSet<string> expandedSubBoxKeys = new(StringComparer.Ordinal);
+    private readonly HashSet<string> expandedNarrowRuleIds = new(StringComparer.Ordinal);
+    private IReadOnlyList<WhitelistRuleConflict> cachedWhitelistConflicts = [];
 
     // 按各版本修订号缓存规划结果，避免每帧重复计算
     private string? cachedCharKey;
@@ -92,8 +93,8 @@ internal sealed partial class OrganizationView
     private long cachedOverrideRev = -1;
     private long cachedOrgRev = -1;
     private long cachedKnowledgeRev = -1;
-    private OrganizationPlanMode cachedPlanMode;
-    private bool cachedIncludeBag;
+    private int cachedStorageSignature;
+    private OrganizationSourceScopes cachedEffectiveSources;
     private OrganizationPlanResult cachedFullPlan = OrganizationPlanResult.Empty;
     private long cachedPlanVersion;
     private long selectionRevision;
@@ -118,17 +119,43 @@ internal sealed partial class OrganizationView
 
     public void SelectBagReturnTab()
     {
-        this.activeMode = OrganizationPlanMode.BagToRetainers;
+        this.activeSourceScopes = OrganizationSourceScopes.PlayerBag;
         this.ResetSelection();
         this.requestedSubTab = 1;
     }
+
+    private static OrganizationSourceScopes GetAvailableSourceMask(IReadOnlyList<OrganizationStorageTarget> storageTargets)
+    {
+        var mask = OrganizationSourceScopes.PlayerBag;
+        foreach (var target in storageTargets)
+        {
+            if (!target.IsAvailable)
+            {
+                continue;
+            }
+
+            mask |= target.Scope switch
+            {
+                InventoryScope.SaddleBag => OrganizationSourceScopes.SaddleBag,
+                InventoryScope.PremiumSaddleBag => OrganizationSourceScopes.PremiumSaddleBag,
+                InventoryScope.Retainer => OrganizationSourceScopes.Retainer,
+                _ => OrganizationSourceScopes.None,
+            };
+        }
+
+        return mask;
+    }
+
+    private OrganizationSourceScopes GetEffectiveSourceScopes(IReadOnlyList<OrganizationStorageTarget> storageTargets) =>
+        this.activeSourceScopes & GetAvailableSourceMask(storageTargets);
 
     public void Draw()
     {
         var snapshot = this.plugin.Inventory.CurrentSnapshot;
         var retainers = this.plugin.Inventory.GetRetainers();
+        var storageTargets = this.plugin.Inventory.GetOrganizationStorageTargets(retainers);
 
-        UiFormat.DrawColoredText(UiFormat.ColorGold, "雇员分仓整理");
+        UiFormat.DrawColoredText(UiFormat.ColorGold, "分仓整理");
         if (snapshot is null)
         {
             ImGui.Separator();
@@ -138,25 +165,33 @@ internal sealed partial class OrganizationView
 
         var charKey = snapshot.CharacterKey;
         var rules = this.plugin.OrganizationRules.GetRules(charKey);
-        if (retainers.Count > 0)
+        if (storageTargets.Count > 0)
         {
-            this.EnsurePlansFresh(charKey, snapshot, retainers, rules);
+            this.EnsurePlansFresh(charKey, snapshot, storageTargets, rules);
         }
 
-        var assignedRetainerCount = retainers.Count == 0 ? 0 : this.cachedAssignedCount;
+        var assignedStorageCount = storageTargets.Count == 0 ? 0 : this.cachedAssignedCount;
 
         ImGui.SameLine(0f, UiTheme.Scaled(14f));
         UiFormat.DrawColoredText(
             UiFormat.ColorMuted,
-            $"当前角色有 {rules.Count} 条分仓规则  |  已分配雇员 {assignedRetainerCount} / {retainers.Count}");
+            $"当前角色有 {rules.Count} 条分仓规则  |  已分配仓库 {assignedStorageCount} / {storageTargets.Count}");
         ImGui.Spacing();
+
+        if (storageTargets.Count == 0)
+        {
+            ImGui.Separator();
+            ImGui.TextWrapped("请使用传唤铃打开雇员列表，或在「功能」页点击「一键扫描全部雇员」。");
+            this.autoBell.Draw(this.plugin);
+            return;
+        }
 
         if (retainers.Count == 0)
         {
-            ImGui.Separator();
-            ImGui.TextWrapped("请使用传唤铃打开雇员列表，或在「功能中心」点击「一键扫描全部雇员」。");
+            UiFormat.DrawColoredTextWrapped(
+                UiFormat.ColorMuted,
+                "当前尚未读取到雇员列表，可先配置陆行鸟鞍囊规则；如需分配雇员，请使用传唤铃或在「功能」页点击「一键扫描全部雇员」。");
             this.autoBell.Draw(this.plugin);
-            return;
         }
 
         if (!this.plugin.Knowledge.IsReady)
@@ -169,10 +204,10 @@ internal sealed partial class OrganizationView
             return;
         }
 
-        if (ImGui.BeginTabItem("分仓规则与雇员分配###OrgRulesTab"u8))
+        if (ImGui.BeginTabItem("分仓规则与仓库分配###OrgRulesTab"u8))
         {
             ImGui.Spacing();
-            this.DrawRulesAndAssignmentTab(charKey, retainers, rules);
+            this.DrawRulesAndAssignmentTab(charKey, storageTargets, rules);
             ImGui.EndTabItem();
         }
 
@@ -181,7 +216,7 @@ internal sealed partial class OrganizationView
         if (ImGui.BeginTabItem(this.cachedExecTabLabel, flags))
         {
             ImGui.Spacing();
-            this.DrawExecutionTab(charKey, snapshot, retainers, rules);
+            this.DrawExecutionTab(charKey, snapshot, storageTargets, rules);
             ImGui.EndTabItem();
         }
 
@@ -214,7 +249,7 @@ internal sealed partial class OrganizationView
 
     private void EnsureSelectionFresh(
         CharacterInventorySnapshot snapshot,
-        IReadOnlyList<RetainerScanInfo> retainers,
+        IReadOnlyList<OrganizationStorageTarget> storageTargets,
         IReadOnlyList<RetainerOrganizationRule> rules)
     {
         var key = (this.cachedPlanVersion, this.selectionRevision);
@@ -223,6 +258,7 @@ internal sealed partial class OrganizationView
             return;
         }
 
+        var effectiveSources = this.GetEffectiveSourceScopes(storageTargets);
         var plan = this.cachedFullPlan;
         if (this.excludedEntryKeys.Count > 0)
         {
@@ -231,18 +267,17 @@ internal sealed partial class OrganizationView
                 .Select(static m => m.EntryKey)
                 .ToHashSet(StringComparer.Ordinal);
             plan = RetainerOrganizationPlanner.BuildPlan(
-                this.activeMode, rules, snapshot, retainers, this.ResolveItemFact,
-                this.includeBagInCrossRetainer, selectedKeys);
+                effectiveSources, rules, snapshot, storageTargets, this.ResolveItemFact, selectedKeys, this.FormatRuleTitle);
         }
 
         this.cachedSelectedMoves = plan.Moves.Where(static m => m.CanExecute).ToList();
         this.cachedCapacity = plan.RetainerProjections
             .Where(static p => !string.IsNullOrEmpty(p.AssignedRuleId) || p.OutboundSlots > 0 || p.InboundNewSlots > 0)
             .Select(static p => (Projection: p, Label: p.OverflowSlotCount > 0
-                ? $"{p.RetainerName} {p.CurrentUsedSlots}→{p.ProjectedUsedSlots}/175（缺少 {p.OverflowSlotCount} 格）"
-                : $"{p.RetainerName} {p.CurrentUsedSlots}→{p.ProjectedUsedSlots}/175"))
+                ? $"{p.RetainerName} {p.CurrentUsedSlots}→{p.ProjectedUsedSlots}/{p.MaxSlots}（缺少 {p.OverflowSlotCount} 格）"
+                : $"{p.RetainerName} {p.CurrentUsedSlots}→{p.ProjectedUsedSlots}/{p.MaxSlots}"))
             .ToList();
-        var action = this.activeMode == OrganizationPlanMode.BagToRetainers ? "将背包材料存入仓库" : "整理雇员仓库";
+        var action = effectiveSources == OrganizationSourceScopes.PlayerBag ? "将背包物品存入仓库" : "开始整理所选来源";
         this.cachedStartLabel = $"{action}（已选 {this.cachedSelectedMoves.Count} 项）##orgStartBtn";
         this.cachedSelection = key;
     }
@@ -271,10 +306,28 @@ internal sealed partial class OrganizationView
         return query.ToList();
     }
 
+    private static int ComputeStorageSignature(IReadOnlyList<OrganizationStorageTarget> storageTargets)
+    {
+        var hash = new HashCode();
+        hash.Add(storageTargets.Count);
+        foreach (var target in storageTargets)
+        {
+            hash.Add(target.StorageKey, StringComparer.Ordinal);
+            hash.Add(target.Scope);
+            hash.Add(target.Name, StringComparer.Ordinal);
+            hash.Add(target.SortOrder);
+            hash.Add(target.IsAvailable);
+            hash.Add(target.MaxSlots);
+            hash.Add(target.CachedItemCount);
+        }
+
+        return hash.ToHashCode();
+    }
+
     private void EnsurePlansFresh(
         string charKey,
         CharacterInventorySnapshot snapshot,
-        IReadOnlyList<RetainerScanInfo> retainers,
+        IReadOnlyList<OrganizationStorageTarget> storageTargets,
         IReadOnlyList<RetainerOrganizationRule> rules)
     {
         var snapRev = this.plugin.Inventory.SnapshotRevision;
@@ -282,42 +335,54 @@ internal sealed partial class OrganizationView
         var overrideRev = this.plugin.ManualOverrides.Revision;
         var orgRev = this.plugin.OrganizationRules.Revision;
         var knowledgeRev = this.plugin.Knowledge.IndexRevision;
+        var storageSig = ComputeStorageSignature(storageTargets);
 
         var baseChanged = !string.Equals(this.cachedCharKey, charKey, StringComparison.Ordinal)
             || this.cachedSnapshotRev != snapRev
             || this.cachedPolicyRev != policyRev
             || this.cachedOverrideRev != overrideRev
             || this.cachedOrgRev != orgRev
-            || this.cachedKnowledgeRev != knowledgeRev;
+            || this.cachedKnowledgeRev != knowledgeRev
+            || this.cachedStorageSignature != storageSig;
 
-        if (baseChanged || this.cachedPlanMode != this.activeMode || this.cachedIncludeBag != this.includeBagInCrossRetainer)
+        var effectiveSources = this.GetEffectiveSourceScopes(storageTargets);
+        if (baseChanged || this.cachedEffectiveSources != effectiveSources)
         {
             this.cachedFullPlan = RetainerOrganizationPlanner.BuildPlan(
-                this.activeMode,
+                effectiveSources,
                 rules,
                 snapshot,
-                retainers,
+                storageTargets,
                 this.ResolveItemFact,
-                this.includeBagInCrossRetainer);
-            this.cachedPlanMode = this.activeMode;
-            this.cachedIncludeBag = this.includeBagInCrossRetainer;
+                resolveRuleTitle: this.FormatRuleTitle);
+            this.cachedEffectiveSources = effectiveSources;
 
             if (baseChanged)
             {
                 this.cachedPlanVersion++;
+                var storageKeys = storageTargets.Select(static t => t.StorageKey).ToHashSet(StringComparer.Ordinal);
+                var availableKeys = storageTargets
+                    .Where(static t => t.IsAvailable)
+                    .Select(static t => t.StorageKey)
+                    .ToHashSet(StringComparer.Ordinal);
                 this.cachedAssignedCount = rules.SelectMany(static r => r.AssignedRetainerKeys)
-                    .Intersect(retainers.Select(static r => r.RetainerKey), StringComparer.Ordinal)
+                    .Intersect(storageKeys, StringComparer.Ordinal)
                     .Count();
-                this.hasAssignedRules = rules.Any(static r => r.Enabled && r.AssignedRetainerKeys.Count > 0);
+                this.hasAssignedRules = rules.Any(r => r.Enabled && r.AssignedRetainerKeys.Any(availableKeys.Contains));
+                this.cachedWhitelistConflicts = WhitelistRuleConflictDetector.FindConflicts(
+                    rules,
+                    this.plugin.ManualOverrides,
+                    this.FormatRuleTitle,
+                    this.ResolveRuleSpecialWeaponItemIds);
             }
 
-            // 模式或背包选项也会重建计划，即使数据版本未变。
+            // 勾选来源变动也会重建计划，即使数据版本未变。
             this.cachedSelection = null;
             this.cachedFilter = null;
             var count = this.cachedFullPlan.TotalActionableMoves;
             this.cachedExecTabLabel = count > 0
-                ? $"存入材料与整理仓库 ({count} 项待搬运)###OrgExecTab"
-                : "存入材料与整理仓库###OrgExecTab";
+                ? $"存入物品与整理仓库 ({count} 项待搬运)###OrgExecTab"
+                : "存入物品与整理仓库###OrgExecTab";
             this.cachedPlanSummary = $"位置正确 {this.cachedFullPlan.AlreadyInPlaceCount} 项 | 未匹配规则 {this.cachedFullPlan.UnmatchedMaterialCount} 项";
 
             if (this.excludedEntryKeys.Count > 0)
@@ -336,9 +401,10 @@ internal sealed partial class OrganizationView
                 this.dashboardPreviewMode,
                 rules,
                 snapshot,
-                retainers,
+                storageTargets,
                 this.ResolveItemFact,
-                includeBagInCrossRetainer: true);
+                includeBagInCrossRetainer: true,
+                resolveRuleTitle: this.FormatRuleTitle);
             this.cachedDashMode = this.dashboardPreviewMode;
         }
 
@@ -348,6 +414,7 @@ internal sealed partial class OrganizationView
         this.cachedOverrideRev = overrideRev;
         this.cachedOrgRev = orgRev;
         this.cachedKnowledgeRev = knowledgeRev;
+        this.cachedStorageSignature = storageSig;
     }
 
     private OrganizationItemFact ResolveItemFact(uint itemId)
@@ -381,6 +448,7 @@ internal sealed partial class OrganizationView
 
         var displayName = UiFormat.ResolveItemDisplayName(itemId, meta.Name);
         var uiCategoryId = this.plugin.Knowledge.GetItemUiCategoryId(itemId);
+        var specialSubtype = this.plugin.Knowledge.GetItemSpecialSubtype(itemId, profile.IsMaterialInScope);
 
         return new OrganizationItemFact(
             itemId,
@@ -392,8 +460,186 @@ internal sealed partial class OrganizationView
             profile.Usage,
             effectiveSources,
             applied.EffectiveVerdict.Verdict,
-            applied.IsProtected,
+            manual?.IsProtected == true,
             applied.ManualNote,
-            applied.EffectiveVerdict.DifficultyScore);
+            applied.EffectiveVerdict.DifficultyScore,
+            ItemLevel: meta.ItemLevel,
+            IsAlwaysCollectable: meta.IsAlwaysCollectable,
+            IsUnique: meta.IsUnique,
+            IsQuestOrUnmovable: itemId > 1_999_999u,
+            SpecialSubtype: specialSubtype,
+            WhitelistGroupIds: manual?.IsProtected == true ? manual.GroupIds : null,
+            SpecialWeaponGroup: profile.SpecialWeapon?.Group,
+            SpecialWeaponRole: profile.SpecialWeapon?.Role);
+    }
+
+    private IEnumerable<uint> ResolveRuleSpecialWeaponItemIds(RetainerOrganizationRule rule)
+    {
+        var byItemId = this.plugin.SpecialWeapons.Catalog.Data.ByItemId;
+        if (byItemId.Count == 0)
+        {
+            return [];
+        }
+
+        if (!rule.IncludeSpecialWeapons && rule.WhitelistGroupIds.Count == 0)
+        {
+            return byItemId.Keys;
+        }
+
+        return byItemId
+            .Where(kv => rule.MatchesSpecialWeapon(kv.Value.Group, kv.Value.Role))
+            .Select(static kv => kv.Key);
+    }
+
+    private string ResolveRuleItemDisplayName(uint itemId) =>
+        UiFormat.ResolveItemDisplayName(itemId, this.plugin.Inventory.GetItemMetadata(itemId).Name);
+
+    private string FormatRuleSummary(RetainerOrganizationRule rule) =>
+        rule.FormatConditionSummary(
+            this.plugin.Knowledge.GetUiCategoryName,
+            this.ResolveRuleItemDisplayName,
+            this.plugin.ManualOverrides.GetGroupName);
+
+    private string FormatRuleTitle(RetainerOrganizationRule rule) =>
+        rule.GetEffectiveTitle(
+            this.plugin.Knowledge.GetUiCategoryName,
+            this.ResolveRuleItemDisplayName,
+            this.plugin.ManualOverrides.GetGroupName);
+
+    private void OpenRuleItemPicker(string charKey, string ruleId)
+    {
+        this.itemPickerCharKey = charKey;
+        this.itemPickerRuleId = ruleId;
+        this.ruleItemPickerModal ??= new WhitelistItemSearchModal(
+            this.plugin,
+            new CatalogItemPickerMode(
+                IntroText: "搜索游戏全量物品并勾选绑定到当前分仓规则，绑定物品会直接归入该规则的仓库。",
+                StatusColumnHeader: "绑定状态",
+                SelectedStatusLabel: "已绑定",
+                SingleAddLabel: "绑定到规则",
+                SingleRemoveLabel: "移出规则",
+                BatchAddVerb: "绑定到规则",
+                IsAlreadySelected: this.IsItemPinnedInPickerTarget,
+                AddItems: this.AddItemsToPickerTarget,
+                RemoveItem: this.RemoveItemFromPickerTarget,
+                ExcludeNonMovable: true));
+        this.ruleItemPickerModal.ResetSelection();
+        this.openItemPickerPopup = true;
+    }
+
+    private RetainerOrganizationRule? ResolveActivePickerRule()
+    {
+        if (string.IsNullOrEmpty(this.itemPickerCharKey) || string.IsNullOrEmpty(this.itemPickerRuleId))
+        {
+            return null;
+        }
+
+        return this.plugin.OrganizationRules
+            .GetRules(this.itemPickerCharKey)
+            .FirstOrDefault(r => string.Equals(r.RuleId, this.itemPickerRuleId, StringComparison.Ordinal));
+    }
+
+    private bool IsItemPinnedInPickerTarget(uint itemId)
+    {
+        var rule = this.ResolveActivePickerRule();
+        return rule is not null && rule.TargetItemIds.Contains(itemId);
+    }
+
+    private int AddItemsToPickerTarget(IReadOnlyList<uint> itemIds)
+    {
+        var rule = this.ResolveActivePickerRule();
+        if (rule is null)
+        {
+            return 0;
+        }
+
+        var added = 0;
+        for (var i = 0; i < itemIds.Count; i++)
+        {
+            var id = itemIds[i];
+            var uiCat = this.plugin.Knowledge.GetItemUiCategoryId(id);
+            if (RetainerOrganizationRule.IsNonMovableUiCategory(id, uiCat)
+                || this.plugin.Inventory.GetItemMetadata(id).IsAlwaysCollectable)
+            {
+                continue;
+            }
+
+            if (!rule.TargetItemIds.Contains(id))
+            {
+                rule.TargetItemIds.Add(id);
+                added++;
+            }
+        }
+
+        if (added > 0)
+        {
+            this.plugin.OrganizationRules.TouchRevision();
+            this.plugin.SaveConfiguration();
+        }
+
+        return added;
+    }
+
+    private bool RemoveItemFromPickerTarget(uint itemId)
+    {
+        var rule = this.ResolveActivePickerRule();
+        if (rule is null || !rule.TargetItemIds.Remove(itemId))
+        {
+            return false;
+        }
+
+        this.plugin.OrganizationRules.TouchRevision();
+        this.plugin.SaveConfiguration();
+        return true;
+    }
+
+    private void DrawRuleItemPickerModal()
+    {
+        if (this.openItemPickerPopup)
+        {
+            ImGui.OpenPopup(RuleItemPickerPopupId);
+            this.openItemPickerPopup = false;
+        }
+
+        var open = true;
+        ImGui.SetNextWindowSize(new Vector2(UiTheme.Scaled(860f), UiTheme.Scaled(580f)), ImGuiCond.Appearing);
+        if (!ImGui.BeginPopupModal(RuleItemPickerPopupId, ref open, ImGuiWindowFlags.None))
+        {
+            return;
+        }
+
+        var rule = this.ResolveActivePickerRule();
+        if (rule is null || this.ruleItemPickerModal is null)
+        {
+            UiFormat.DrawColoredText(UiFormat.ColorWarning, "目标分仓规则已不存在，请关闭窗口。");
+            if (ImGui.Button("关闭##orgPickerCloseMissing"u8))
+            {
+                ImGui.CloseCurrentPopup();
+            }
+
+            ImGui.EndPopup();
+            return;
+        }
+
+        UiFormat.DrawColoredText(UiFormat.ColorGold, $"当前规则：{this.FormatRuleTitle(rule)}");
+        ImGui.SameLine(0f, UiTheme.Scaled(12f));
+        UiFormat.DrawColoredText(UiFormat.ColorMuted, $"已绑定 {rule.TargetItemIds.Count} 种指定物品");
+        ImGui.Separator();
+
+        var bodyHeight = MathF.Max(UiTheme.Scaled(260f), ImGui.GetContentRegionAvail().Y - UiTheme.Scaled(34f));
+        if (ImGui.BeginChild("StockMateOrgPickerBody"u8, new Vector2(0f, bodyHeight), false, ImGuiWindowFlags.None))
+        {
+            this.ruleItemPickerModal.DrawEmbedded();
+        }
+
+        ImGui.EndChild();
+        ImGui.Separator();
+
+        if (ImGui.Button("完成并关闭##orgPickerDone"u8, new Vector2(UiTheme.Scaled(120f), 0f)))
+        {
+            ImGui.CloseCurrentPopup();
+        }
+
+        ImGui.EndPopup();
     }
 }

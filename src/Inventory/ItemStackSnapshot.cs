@@ -13,5 +13,7 @@ public sealed class ItemStackSnapshot
 
     public bool IsHq { get; set; }
 
+    public bool IsCollectable { get; set; }
+
     public int Slot { get; set; }
 }

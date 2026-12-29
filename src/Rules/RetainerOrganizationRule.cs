@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using StockMate.Knowledge;
+using StockMate.SpecialWeapons;
 
 namespace StockMate.Rules;
 
@@ -22,7 +23,17 @@ public enum ExpansionMatchMode
 }
 
 /// <summary>
-/// 制作材料所属的游戏物品大类分组（对应 ItemUICategory）。
+/// 分仓规则作用的物品范围：仅制作材料（兼容旧规则默认）或全类型可移动物品。
+/// </summary>
+public enum RuleItemScope
+{
+    CraftingMaterialsOnly = 0,
+    AllItems = 1,
+}
+
+/// <summary>
+/// 物品所属的常用大类快捷分组（对应 Lumina ItemUICategory）。
+/// 1..6 为制作材料分组，10..18 为全类型模式常用分类快捷分组。
 /// </summary>
 public enum MaterialCategoryGroup
 {
@@ -32,6 +43,17 @@ public enum MaterialCategoryGroup
     BoneAlchemy = 4,
     IngredientSeafood = 5,
     PartsOther = 6,
+    FishingTackle = 10,
+    Meals = 11,
+    Medicines = 12,
+    Materia = 13,
+    Dyes = 14,
+    Miscellany = 15,
+    Gardening = 16,
+    Housing = 17,
+    Collectibles = 18,
+    Remaining = 19,
+    WhitelistBundle = 20,
 }
 
 public enum OrganizationVerdictFilter
@@ -46,15 +68,25 @@ public enum OrganizationVerdictFilter
 /// <summary>
 /// 单条雇员分仓规则：由多个积木条件块组成（不同维度 AND，同维度多选 OR），并可拖入一名或多名雇员组成容量池。
 /// </summary>
-public sealed class RetainerOrganizationRule
+public sealed partial class RetainerOrganizationRule
 {
+    public const int CurrentRuleVersion = 2;
+
     internal static string NewRuleId() => Guid.NewGuid().ToString("N")[..12];
+
+    public static RetainerOrganizationRule CreateNew() => new() { RuleVersion = CurrentRuleVersion };
 
     public string RuleId { get; set; } = NewRuleId();
 
     public string Name { get; set; } = string.Empty;
 
     public bool Enabled { get; set; } = true;
+
+    public int RuleVersion { get; set; }
+
+    public bool IncludeCraftingMaterials { get; set; }
+
+    public RuleItemScope ItemScope { get; set; } = RuleItemScope.CraftingMaterialsOnly;
 
     /// <summary>
     /// 拖入该规则下的雇员匿名标识列表（按优先顺序排列；满仓时自动顺延至下一名雇员）。
@@ -67,7 +99,45 @@ public sealed class RetainerOrganizationRule
 
     public List<AcquisitionSourceType> Sources { get; set; } = [];
 
+    public static readonly uint[] CraftingUiCategoryIds = ItemCategoryTaxonomy.CraftingNativeUiCategoryIds;
+
+    public static readonly uint[] HousingUiCategoryIds = ItemCategoryTaxonomy.HousingNativeUiCategoryIds;
+
+    public static readonly uint[] CollectibleUiCategoryIds = ItemCategoryTaxonomy.CollectibleNativeUiCategoryIds;
+
     public List<MaterialCategoryGroup> MaterialCategories { get; set; } = [];
+
+    public List<uint> CraftingSubCategoryIds { get; set; } = [];
+
+    public List<ItemSpecialSubtype> CraftingSpecialSubtypes { get; set; } = [];
+
+    public List<uint> HousingSubCategoryIds { get; set; } = [];
+
+    public List<uint> CollectibleSubCategoryIds { get; set; } = [];
+
+    public List<ItemSpecialSubtype> CollectibleSpecialSubtypes { get; set; } = [];
+
+    public List<uint> RemainingSubCategoryIds { get; set; } = [];
+
+    public List<ItemSpecialSubtype> RemainingSpecialSubtypes { get; set; } = [];
+
+    public bool IncludeSpecialWeapons { get; set; }
+
+    public List<SpecialWeaponSeriesGroup> SpecialWeaponGroups { get; set; } = [];
+
+    public List<SpecialWeaponRuleRole> SpecialWeaponRoles { get; set; } = [];
+
+    public List<string> WhitelistGroupIds { get; set; } = [];
+
+    public List<uint> UiCategoryIds { get; set; } = [];
+
+    public string NameKeywords { get; set; } = string.Empty;
+
+    public List<uint> TargetItemIds { get; set; } = [];
+
+    public int? MinItemLevel { get; set; }
+
+    public int? MaxItemLevel { get; set; }
 
     public bool RequireWhitelisted { get; set; }
 
@@ -81,15 +151,192 @@ public sealed class RetainerOrganizationRule
 
     public string WhitelistNoteKeyword { get; set; } = string.Empty;
 
-    public bool HasAnyCondition =>
-        this.ExpansionBands.Count > 0
-        || this.Sources.Count > 0
-        || this.MaterialCategories.Count > 0
+    public static bool IsCraftingMaterialCategoryGroup(MaterialCategoryGroup group) => (int)group is >= 1 and <= 6;
+
+    public static bool IsCraftingUiCategoryId(uint uiCategoryId) =>
+        ItemCategoryTaxonomy.IsCraftingNativeUiCategoryId(uiCategoryId);
+
+    public static IReadOnlyList<uint> ExpandLegacyCraftingCategoryGroup(MaterialCategoryGroup group) => group switch
+    {
+        MaterialCategoryGroup.MetalStone => [48u, 49u],
+        MaterialCategoryGroup.Lumber => [50u],
+        MaterialCategoryGroup.ClothLeather => [51u, 52u],
+        MaterialCategoryGroup.BoneAlchemy => [53u, 54u],
+        MaterialCategoryGroup.IngredientSeafood => [45u, 47u],
+        MaterialCategoryGroup.PartsOther => [55u, 56u, 60u, 82u, 83u, 94u],
+        _ => [],
+    };
+
+    public static bool IsHousingUiCategoryId(uint uiCategoryId) =>
+        ItemCategoryTaxonomy.IsHousingNativeUiCategoryId(uiCategoryId);
+
+    public static bool IsCollectibleUiCategoryId(uint uiCategoryId) =>
+        ItemCategoryTaxonomy.IsCollectibleNativeUiCategoryId(uiCategoryId);
+
+    private static string ResolveUiCategoryDisplay(uint uiCategoryId, Func<uint, string>? resolveUiCategoryName)
+    {
+        var label = resolveUiCategoryName?.Invoke(uiCategoryId);
+        return string.IsNullOrWhiteSpace(label) ? GetDefaultUiCategoryName(uiCategoryId) : label;
+    }
+
+    public static bool TryGetSingleCategoryGroup(uint uiCategoryId, out MaterialCategoryGroup group) =>
+        ItemCategoryTaxonomy.TryGetSingleCategoryGroup(uiCategoryId, out group);
+
+    public static bool TryGetSingleUiCategoryId(MaterialCategoryGroup group, out uint uiCategoryId) =>
+        ItemCategoryTaxonomy.TryGetSingleUiCategoryId(group, out uiCategoryId);
+
+    public static string GetDefaultUiCategoryName(uint uiCategoryId) =>
+        ItemCategoryTaxonomy.GetDefaultUiCategoryName(uiCategoryId);
+
+    public bool MatchesCraftingSubCategory(uint uiCategoryId, ItemSpecialSubtype specialSubtype = ItemSpecialSubtype.None)
+    {
+        var hasNative = this.CraftingSubCategoryIds.Count > 0;
+        var hasSpecial = this.CraftingSpecialSubtypes.Count > 0;
+        var hasLegacy = this.MaterialCategories.Any(IsCraftingMaterialCategoryGroup);
+        if (!hasNative && !hasSpecial && !hasLegacy)
+        {
+            return true;
+        }
+
+        if (hasNative && IsCraftingUiCategoryId(uiCategoryId) && this.CraftingSubCategoryIds.Contains(uiCategoryId))
+        {
+            return true;
+        }
+
+        if (hasSpecial && ItemCategoryTaxonomy.IsCraftingSpecialSubtype(specialSubtype) && this.CraftingSpecialSubtypes.Contains(specialSubtype))
+        {
+            return true;
+        }
+
+        if (hasNative && uiCategoryId is 61u or 63u && this.CraftingSubCategoryIds.Contains(uiCategoryId))
+        {
+            return true;
+        }
+
+        return hasLegacy && this.MaterialCategories.Contains(ClassifyUiCategory(uiCategoryId));
+    }
+
+    public void MigrateLegacyCraftingCategories()
+    {
+        if (this.CraftingSubCategoryIds.Remove(61u))
+        {
+            AddUnique(this.CraftingSpecialSubtypes, ItemSpecialSubtype.CraftingMiscellanyMaterial);
+        }
+
+        if (this.CraftingSubCategoryIds.Remove(63u))
+        {
+            AddUnique(this.CraftingSpecialSubtypes, ItemSpecialSubtype.CraftingOtherCosmic);
+            AddUnique(this.CraftingSpecialSubtypes, ItemSpecialSubtype.CraftingOtherWorkshop);
+        }
+
+        var legacyGroups = this.MaterialCategories.Where(IsCraftingMaterialCategoryGroup).Distinct().ToList();
+        if (legacyGroups.Count > 0)
+        {
+            foreach (var group in legacyGroups)
+            {
+                foreach (var id in ExpandLegacyCraftingCategoryGroup(group))
+                {
+                    AddUnique(this.CraftingSubCategoryIds, id);
+                }
+
+                if (group == MaterialCategoryGroup.PartsOther)
+                {
+                    AddUnique(this.CraftingSpecialSubtypes, ItemSpecialSubtype.CraftingMiscellanyMaterial);
+                    AddUnique(this.CraftingSpecialSubtypes, ItemSpecialSubtype.CraftingOtherCosmic);
+                    AddUnique(this.CraftingSpecialSubtypes, ItemSpecialSubtype.CraftingOtherWorkshop);
+                }
+            }
+
+            this.MaterialCategories.RemoveAll(IsCraftingMaterialCategoryGroup);
+        }
+
+        this.CraftingSubCategoryIds.Sort();
+        this.CraftingSpecialSubtypes.Sort();
+    }
+
+    public bool MatchesSpecialWeapon(SpecialWeaponSeriesGroup? swGroup, SpecialWeaponItemRole? swRole)
+    {
+        if (!swGroup.HasValue)
+        {
+            return false;
+        }
+
+        if (this.SpecialWeaponGroups.Count > 0 && !this.SpecialWeaponGroups.Contains(swGroup.Value))
+        {
+            return false;
+        }
+
+        if (this.SpecialWeaponRoles.Count > 0
+            && (!swRole.HasValue || !this.SpecialWeaponRoles.Contains(ItemCategoryTaxonomy.MapSpecialWeaponRole(swRole.Value))))
+        {
+            return false;
+        }
+
+        return true;
+    }
+
+    public bool MatchesNonCraftingCategoryGroup(
+        MaterialCategoryGroup group,
+        uint uiCategoryId,
+        bool isMaterialInScope = false,
+        ItemSpecialSubtype specialSubtype = ItemSpecialSubtype.None,
+        bool isWhitelisted = false,
+        IReadOnlyList<string>? itemWhitelistGroupIds = null,
+        SpecialWeaponSeriesGroup? swGroup = null,
+        SpecialWeaponItemRole? swRole = null) => group switch
+    {
+        MaterialCategoryGroup.Housing => this.HousingSubCategoryIds.Count > 0
+            ? IsHousingUiCategoryId(uiCategoryId) && this.HousingSubCategoryIds.Contains(uiCategoryId)
+            : IsHousingUiCategoryId(uiCategoryId),
+        MaterialCategoryGroup.Collectibles => this.CollectibleSubCategoryIds.Count > 0 || this.CollectibleSpecialSubtypes.Count > 0
+            ? (IsCollectibleUiCategoryId(uiCategoryId) && this.CollectibleSubCategoryIds.Contains(uiCategoryId))
+                || (ItemCategoryTaxonomy.IsCollectibleSpecialSubtype(specialSubtype) && this.CollectibleSpecialSubtypes.Contains(specialSubtype))
+            : IsCollectibleUiCategoryId(uiCategoryId) || ItemCategoryTaxonomy.IsCollectibleSpecialSubtype(specialSubtype),
+        MaterialCategoryGroup.WhitelistBundle => this.IncludeSpecialWeapons || this.WhitelistGroupIds.Count > 0
+            ? (this.IncludeSpecialWeapons && this.MatchesSpecialWeapon(swGroup, swRole))
+                || (this.WhitelistGroupIds.Count > 0
+                    && itemWhitelistGroupIds is { Count: > 0 }
+                    && itemWhitelistGroupIds.Any(id => this.WhitelistGroupIds.Contains(id, StringComparer.Ordinal)))
+            : isWhitelisted || swGroup.HasValue,
+        MaterialCategoryGroup.Remaining => this.RemainingSubCategoryIds.Count > 0 || this.RemainingSpecialSubtypes.Count > 0
+            ? (ItemCategoryTaxonomy.IsRemainingNativeUiCategoryId(uiCategoryId) && this.RemainingSubCategoryIds.Contains(uiCategoryId))
+                || (ItemCategoryTaxonomy.IsRemainingSpecialSubtype(specialSubtype) && this.RemainingSpecialSubtypes.Contains(specialSubtype))
+            : !isMaterialInScope
+                && !swGroup.HasValue
+                && !IsHousingUiCategoryId(uiCategoryId)
+                && !IsCollectibleUiCategoryId(uiCategoryId)
+                && !ItemCategoryTaxonomy.IsCollectibleSpecialSubtype(specialSubtype),
+        _ => MatchesCategoryGroup(group, uiCategoryId, RuleItemScope.AllItems),
+    };
+
+    public bool EffectiveIncludeCraftingMaterials =>
+        this.RuleVersion >= CurrentRuleVersion
+            ? this.IncludeCraftingMaterials
+            : this.ItemScope == RuleItemScope.AllItems
+                ? this.CraftingSubCategoryIds.Count > 0
+                    || this.CraftingSpecialSubtypes.Count > 0
+                    || this.MaterialCategories.Any(IsCraftingMaterialCategoryGroup)
+                : true;
+
+    public bool HasNonCraftingCategoryFilter =>
+        this.MaterialCategories.Any(static g => !IsCraftingMaterialCategoryGroup(g))
+        || this.UiCategoryIds.Count > 0;
+
+    public bool HasAnyCategorySelection => this.EffectiveIncludeCraftingMaterials || this.HasNonCraftingCategoryFilter;
+
+    public bool HasUniversalFilterConditions =>
+        ParseNameKeywords(this.NameKeywords).Count > 0
+        || this.MinItemLevel.HasValue || this.MaxItemLevel.HasValue
         || this.RequireWhitelisted
-        || this.RequireMasterOrExpert
-        || this.VerdictFilter != OrganizationVerdictFilter.Any
-        || this.MinDifficultyScore.HasValue || this.MaxDifficultyScore.HasValue
         || !string.IsNullOrWhiteSpace(this.WhitelistNoteKeyword);
+
+    public bool HasAnyCondition =>
+        this.HasAnyCategorySelection || this.HasUniversalFilterConditions || this.TargetItemIds.Count > 0;
+
+    public bool MatchesNonMaterials =>
+        this.HasNonCraftingCategoryFilter
+        || this.TargetItemIds.Count > 0
+        || (!this.EffectiveIncludeCraftingMaterials && this.HasUniversalFilterConditions);
 
     public bool MatchesDifficulty(RuleVerdict verdict, double? score)
     {
@@ -111,91 +358,184 @@ public sealed class RetainerOrganizationRule
         };
     }
 
-    public string GetEffectiveTitle()
+    public string GetEffectiveTitle(
+        Func<uint, string>? resolveUiCategoryName = null,
+        Func<uint, string>? resolveItemName = null,
+        Func<string, string>? resolveWhitelistGroupName = null)
     {
         var trimmed = (this.Name ?? string.Empty).Trim();
-        return trimmed.Length > 0 ? trimmed : this.FormatConditionSummary();
+        return trimmed.Length > 0 ? trimmed : this.FormatConditionSummary(resolveUiCategoryName, resolveItemName, resolveWhitelistGroupName);
     }
 
-    public string FormatConditionSummary()
+    public string FormatConditionSummary(
+        Func<uint, string>? resolveUiCategoryName = null,
+        Func<uint, string>? resolveItemName = null,
+        Func<string, string>? resolveWhitelistGroupName = null)
     {
+        if (!this.HasAnyCondition)
+        {
+            return "未配置筛选条件（请至少选择一项分类、筛选条件或指定物品）";
+        }
+
         var blocks = new List<string>();
-
-        if (this.ExpansionBands.Count > 0)
+        if (this.EffectiveIncludeCraftingMaterials)
         {
-            var bands = string.Join(
-                "、",
-                this.ExpansionBands
+            var craftParts = new List<string>();
+            var craftCatLabels = new List<string>();
+            var craftSubIds = new List<uint>();
+            foreach (var subId in this.CraftingSubCategoryIds.Where(IsCraftingUiCategoryId))
+            {
+                AddUnique(craftSubIds, subId);
+            }
+
+            foreach (var legacyGroup in this.MaterialCategories.Where(IsCraftingMaterialCategoryGroup).Distinct())
+            {
+                foreach (var subId in ExpandLegacyCraftingCategoryGroup(legacyGroup))
+                {
+                    AddUnique(craftSubIds, subId);
+                }
+            }
+
+            foreach (var subId in craftSubIds)
+            {
+                craftCatLabels.Add(ResolveUiCategoryDisplay(subId, resolveUiCategoryName));
+            }
+
+            foreach (var sub in this.CraftingSpecialSubtypes.Where(ItemCategoryTaxonomy.IsCraftingSpecialSubtype).Distinct())
+            {
+                craftCatLabels.Add(ItemCategoryTaxonomy.GetSpecialSubtypeDisplayName(sub));
+            }
+
+            if (craftCatLabels.Count > 0)
+            {
+                craftParts.Add(FormatTruncatedList(craftCatLabels, 6));
+            }
+            if (this.ExpansionBands.Count > 0)
+            {
+                var bands = string.Join("、", this.ExpansionBands.Distinct().OrderByDescending(static b => (int)b).Select(MaterialUsageSummary.GetExpansionShortLabel));
+                craftParts.Add($"{bands} {(this.ExpansionMode == ExpansionMatchMode.IntroducedInBand ? "新增" : "含旧版本")}");
+            }
+            if (this.Sources.Count > 0) craftParts.Add(string.Join("、", this.Sources.Distinct().Select(RulePolicy.GetDisplayName)));
+            if (this.RequireMasterOrExpert) craftParts.Add("秘籍或高难");
+            var verdictLabel = this.VerdictFilter switch
+            {
+                OrganizationVerdictFilter.LowDifficultyOnly => "可精简",
+                OrganizationVerdictFilter.HighDifficultyOnly => "建议保留",
+                OrganizationVerdictFilter.PriorityKeepOnly => "优先保留",
+                OrganizationVerdictFilter.KeepAndPriorityOnly => "建议保留及优先保留",
+                _ => null,
+            };
+            if (verdictLabel is not null) craftParts.Add(verdictLabel);
+            if (this.MinDifficultyScore is double minD) craftParts.Add($"难度≥{minD}");
+            if (this.MaxDifficultyScore is double maxD) craftParts.Add($"难度≤{maxD}");
+            blocks.Add(craftParts.Count > 0 ? $"制作材料（{string.Join(" · ", craftParts)}）" : "全部制作材料");
+        }
+
+        var otherCategories = new List<string>();
+        foreach (var group in this.MaterialCategories.Where(static g => !IsCraftingMaterialCategoryGroup(g)).Distinct())
+        {
+            if (group == MaterialCategoryGroup.Housing && this.HousingSubCategoryIds.Count > 0)
+            {
+                var subNames = this.HousingSubCategoryIds
+                    .Where(IsHousingUiCategoryId)
                     .Distinct()
-                    .OrderByDescending(static b => (int)b)
-                    .Select(MaterialUsageSummary.GetExpansionShortLabel));
-            var suffix = this.ExpansionMode == ExpansionMatchMode.IntroducedInBand ? "新增材料" : "使用的材料（含旧版本材料）";
-            blocks.Add($"{bands} {suffix}");
-        }
-
-        if (this.Sources.Count > 0)
-        {
-            var srcText = string.Join(
-                "、",
-                this.Sources
+                    .Select(id => ResolveUiCategoryDisplay(id, resolveUiCategoryName))
+                    .ToList();
+                otherCategories.Add(subNames.Count > 0 ? $"房屋家具（{FormatTruncatedList(subNames, 6)}）" : "房屋家具");
+            }
+            else if (group == MaterialCategoryGroup.Collectibles && (this.CollectibleSubCategoryIds.Count > 0 || this.CollectibleSpecialSubtypes.Count > 0))
+            {
+                var subNames = new List<string>();
+                subNames.AddRange(this.CollectibleSubCategoryIds
+                    .Where(IsCollectibleUiCategoryId)
                     .Distinct()
-                    .Select(RulePolicy.GetDisplayName));
-            blocks.Add(srcText);
-        }
-
-        if (this.MaterialCategories.Count > 0)
-        {
-            var catText = string.Join(
-                "、",
-                this.MaterialCategories
+                    .Select(id => ResolveUiCategoryDisplay(id, resolveUiCategoryName)));
+                subNames.AddRange(this.CollectibleSpecialSubtypes
+                    .Where(ItemCategoryTaxonomy.IsCollectibleSpecialSubtype)
                     .Distinct()
-                    .Select(GetMaterialCategoryDisplayName));
-            blocks.Add(catText);
+                    .Select(ItemCategoryTaxonomy.GetSpecialSubtypeDisplayName));
+                otherCategories.Add(subNames.Count > 0 ? $"收藏道具（{FormatTruncatedList(subNames, 6)}）" : "收藏道具");
+            }
+            else if (group == MaterialCategoryGroup.WhitelistBundle)
+            {
+                if (!this.IncludeSpecialWeapons && this.WhitelistGroupIds.Count == 0)
+                {
+                    otherCategories.Add("全部白名单与特殊武器");
+                }
+                else
+                {
+                    var wlParts = new List<string>();
+                    if (this.IncludeSpecialWeapons)
+                    {
+                        var swParts = new List<string>();
+                        if (this.SpecialWeaponGroups.Count > 0)
+                            swParts.Add(string.Join("、", this.SpecialWeaponGroups.Distinct().Select(SpecialWeaponClassification.GetGroupDisplayName)));
+                        if (this.SpecialWeaponRoles.Count > 0)
+                            swParts.Add(string.Join("、", this.SpecialWeaponRoles.Distinct().Select(ItemCategoryTaxonomy.GetSpecialWeaponRoleDisplayName)));
+                        wlParts.Add(swParts.Count > 0 ? $"特殊武器（{string.Join(" · ", swParts)}）" : "特殊武器");
+                    }
+
+                    foreach (var gid in this.WhitelistGroupIds.Where(static g => !string.IsNullOrWhiteSpace(g)).Distinct(StringComparer.Ordinal))
+                    {
+                        var gName = resolveWhitelistGroupName?.Invoke(gid);
+                        wlParts.Add(string.IsNullOrWhiteSpace(gName)
+                            ? (gid == BuiltInWhitelistGroups.DefaultGroupId ? BuiltInWhitelistGroups.DefaultGroupName : gid)
+                            : gName);
+                    }
+
+                    otherCategories.Add(wlParts.Count > 0 ? FormatTruncatedList(wlParts, 6) : "白名单与保护组");
+                }
+            }
+            else if (group == MaterialCategoryGroup.Remaining)
+            {
+                var subNames = new List<string>();
+                subNames.AddRange(this.RemainingSubCategoryIds
+                    .Where(ItemCategoryTaxonomy.IsRemainingNativeUiCategoryId)
+                    .Distinct()
+                    .Select(id => ResolveUiCategoryDisplay(id, resolveUiCategoryName)));
+                subNames.AddRange(this.RemainingSpecialSubtypes
+                    .Where(ItemCategoryTaxonomy.IsRemainingSpecialSubtype)
+                    .Distinct()
+                    .Select(ItemCategoryTaxonomy.GetSpecialSubtypeDisplayName));
+                otherCategories.Add(subNames.Count > 0 ? $"剩余类型（{FormatTruncatedList(subNames, 6)}）" : "剩余类型");
+            }
+            else if (TryGetSingleUiCategoryId(group, out var singleId))
+            {
+                otherCategories.Add(ResolveUiCategoryDisplay(singleId, resolveUiCategoryName));
+            }
+            else
+            {
+                otherCategories.Add(GetMaterialCategoryDisplayName(group));
+            }
         }
 
-        if (this.RequireWhitelisted)
+        foreach (var catId in this.UiCategoryIds.Where(static id => id > 0).Distinct())
         {
-            blocks.Add("白名单");
+            otherCategories.Add(ResolveUiCategoryDisplay(catId, resolveUiCategoryName));
         }
 
-        if (this.RequireMasterOrExpert)
+        if (otherCategories.Count > 0) blocks.Add(string.Join("、", otherCategories.Distinct(StringComparer.Ordinal)));
+
+        var keywords = ParseNameKeywords(this.NameKeywords);
+        if (keywords.Count > 0) blocks.Add($"名称含「{string.Join(" / ", keywords.Take(4))}{(keywords.Count > 4 ? "…" : string.Empty)}」");
+        if (this.MinItemLevel.HasValue && this.MaxItemLevel.HasValue) blocks.Add($"物品等级 {this.MinItemLevel.Value}~{this.MaxItemLevel.Value}");
+        else if (this.MinItemLevel.HasValue) blocks.Add($"物品等级 ≥ {this.MinItemLevel.Value}");
+        else if (this.MaxItemLevel.HasValue) blocks.Add($"物品等级 ≤ {this.MaxItemLevel.Value}");
+        if (this.RequireWhitelisted) blocks.Add("白名单");
+        if (!string.IsNullOrWhiteSpace(this.WhitelistNoteKeyword)) blocks.Add($"备注含「{this.WhitelistNoteKeyword.Trim()}」");
+
+        if (this.TargetItemIds.Count > 0)
         {
-            blocks.Add("秘籍或高难度配方");
+            var distinctIds = this.TargetItemIds.Where(static id => id > 0).Distinct().ToList();
+            if (distinctIds.Count > 0)
+            {
+                var sampleNames = distinctIds.Take(3).Select(id => resolveItemName is not null ? resolveItemName(id) : $"#{id}").ToList();
+                var itemSummary = distinctIds.Count > 3 ? $"{string.Join("、", sampleNames)} 等 {distinctIds.Count} 种" : string.Join("、", sampleNames);
+                blocks.Add($"指定物品：{itemSummary}");
+            }
         }
 
-        if (this.VerdictFilter == OrganizationVerdictFilter.LowDifficultyOnly)
-        {
-            blocks.Add("可精简");
-        }
-        else if (this.VerdictFilter == OrganizationVerdictFilter.HighDifficultyOnly)
-        {
-            blocks.Add("建议保留");
-        }
-        else if (this.VerdictFilter == OrganizationVerdictFilter.PriorityKeepOnly)
-        {
-            blocks.Add("优先保留");
-        }
-        else if (this.VerdictFilter == OrganizationVerdictFilter.KeepAndPriorityOnly)
-        {
-            blocks.Add("建议保留及优先保留");
-        }
-
-        if (this.MinDifficultyScore is double min)
-        {
-            blocks.Add($"获取难度 ≥ {min}");
-        }
-
-        if (this.MaxDifficultyScore is double max)
-        {
-            blocks.Add($"获取难度 ≤ {max}");
-        }
-
-        if (!string.IsNullOrWhiteSpace(this.WhitelistNoteKeyword))
-        {
-            blocks.Add($"备注包含“{this.WhitelistNoteKeyword.Trim()}”");
-        }
-
-        return blocks.Count > 0 ? string.Join("，", blocks) : "其余所有制作材料";
+        return string.Join(" · ", blocks);
     }
 
     public RetainerOrganizationRule Clone() => new()
@@ -203,11 +543,30 @@ public sealed class RetainerOrganizationRule
         RuleId = this.RuleId,
         Name = this.Name,
         Enabled = this.Enabled,
+        RuleVersion = this.RuleVersion,
+        IncludeCraftingMaterials = this.IncludeCraftingMaterials,
+        ItemScope = this.ItemScope,
         AssignedRetainerKeys = [.. this.AssignedRetainerKeys],
         ExpansionBands = [.. this.ExpansionBands],
         ExpansionMode = this.ExpansionMode,
         Sources = [.. this.Sources],
         MaterialCategories = [.. this.MaterialCategories],
+        CraftingSubCategoryIds = [.. this.CraftingSubCategoryIds],
+        CraftingSpecialSubtypes = [.. this.CraftingSpecialSubtypes],
+        HousingSubCategoryIds = [.. this.HousingSubCategoryIds],
+        CollectibleSubCategoryIds = [.. this.CollectibleSubCategoryIds],
+        CollectibleSpecialSubtypes = [.. this.CollectibleSpecialSubtypes],
+        RemainingSubCategoryIds = [.. this.RemainingSubCategoryIds],
+        RemainingSpecialSubtypes = [.. this.RemainingSpecialSubtypes],
+        IncludeSpecialWeapons = this.IncludeSpecialWeapons,
+        SpecialWeaponGroups = [.. this.SpecialWeaponGroups],
+        SpecialWeaponRoles = [.. this.SpecialWeaponRoles],
+        WhitelistGroupIds = [.. this.WhitelistGroupIds],
+        UiCategoryIds = [.. this.UiCategoryIds],
+        NameKeywords = this.NameKeywords,
+        TargetItemIds = [.. this.TargetItemIds],
+        MinItemLevel = this.MinItemLevel,
+        MaxItemLevel = this.MaxItemLevel,
         RequireWhitelisted = this.RequireWhitelisted,
         RequireMasterOrExpert = this.RequireMasterOrExpert,
         VerdictFilter = this.VerdictFilter,
@@ -215,6 +574,38 @@ public sealed class RetainerOrganizationRule
         MaxDifficultyScore = this.MaxDifficultyScore,
         WhitelistNoteKeyword = this.WhitelistNoteKeyword,
     };
+
+    private static readonly char[] NameKeywordSeparators = [' ', '\t', '\r', '\n', ',', '，', ';', '；', '、'];
+
+    public static IReadOnlyList<string> ParseNameKeywords(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return [];
+        }
+
+        var parts = raw.Split(NameKeywordSeparators, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (parts.Length <= 1)
+        {
+            return parts;
+        }
+
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var result = new List<string>(parts.Length);
+        foreach (var part in parts)
+        {
+            if (seen.Add(part))
+            {
+                result.Add(part);
+            }
+        }
+
+        return result;
+    }
+
+    public static bool IsNonMovableUiCategory(uint itemId, uint uiCategoryId) =>
+        itemId is 0u or 1u or (>= 2u and <= 19u) or > 1_999_999u
+        || uiCategoryId is 59u or 62u or 100u;
 
     public static MaterialCategoryGroup ClassifyUiCategory(uint uiCategoryId) => uiCategoryId switch
     {
@@ -226,377 +617,28 @@ public sealed class RetainerOrganizationRule
         _ => MaterialCategoryGroup.PartsOther,
     };
 
-    public static string GetMaterialCategoryDisplayName(MaterialCategoryGroup group) => group switch
+    public static bool MatchesCategoryGroup(MaterialCategoryGroup group, uint uiCategoryId, RuleItemScope scope) =>
+        ItemCategoryTaxonomy.MatchesCategoryGroup(group, uiCategoryId, scope);
+
+    public static string GetMaterialCategoryDisplayName(MaterialCategoryGroup group) =>
+        ItemCategoryTaxonomy.GetMaterialCategoryDisplayName(group);
+
+    public static string GetMaterialCategoryTooltip(MaterialCategoryGroup group) =>
+        ItemCategoryTaxonomy.GetMaterialCategoryTooltip(group);
+
+    private static string FormatTruncatedList(IReadOnlyList<string> labels, int maxShow) =>
+        labels.Count <= maxShow
+            ? string.Join("、", labels)
+            : $"{string.Join("、", labels.Take(maxShow))} 等 {labels.Count} 项";
+
+    private static void AddUnique<T>(List<T> list, T value)
     {
-        MaterialCategoryGroup.MetalStone => "金属与石材",
-        MaterialCategoryGroup.Lumber => "木材",
-        MaterialCategoryGroup.ClothLeather => "布料与皮革",
-        MaterialCategoryGroup.BoneAlchemy => "骨材与炼金材料",
-        MaterialCategoryGroup.IngredientSeafood => "食材与水产",
-        MaterialCategoryGroup.PartsOther => "部件与杂项",
-        _ => "其他",
-    };
+        if (!list.Contains(value))
+        {
+            list.Add(value);
+        }
+    }
 
     internal static List<string> TakeUnassignedKeys(IEnumerable<string> keys, HashSet<string> usedRetainerKeys) =>
         keys.Where(key => !string.IsNullOrWhiteSpace(key) && usedRetainerKeys.Add(key)).ToList();
-
-    private static string NormalizeText(string? value)
-    {
-        var text = value?.Trim() ?? string.Empty;
-        return text.Length > 48 ? text[..48] : text;
-    }
-
-    public static RetainerOrganizationRule Normalize(RetainerOrganizationRule raw, HashSet<string> usedRetainerKeys)
-    {
-        var id = string.IsNullOrWhiteSpace(raw.RuleId) ? NewRuleId() : raw.RuleId.Trim();
-        var name = NormalizeText(raw.Name);
-        var noteKw = NormalizeText(raw.WhitelistNoteKeyword);
-        var retainers = TakeUnassignedKeys(
-            (raw.AssignedRetainerKeys ?? []).Select(static key => key?.Trim() ?? string.Empty),
-            usedRetainerKeys);
-
-        static double? Bound(double? value) =>
-            value is double score && double.IsFinite(score) && score >= 0 ? score : null;
-
-        var min = Bound(raw.MinDifficultyScore);
-        var max = Bound(raw.MaxDifficultyScore);
-        if (min > max)
-        {
-            (min, max) = (max, min);
-        }
-
-        return new RetainerOrganizationRule
-        {
-            RuleId = id,
-            Name = name,
-            Enabled = raw.Enabled,
-            AssignedRetainerKeys = retainers,
-            ExpansionBands = (raw.ExpansionBands ?? [])
-                .Where(static b => b != UsageExpansionBand.None && Enum.IsDefined(b))
-                .Distinct()
-                .ToList(),
-            ExpansionMode = Enum.IsDefined(raw.ExpansionMode) ? raw.ExpansionMode : ExpansionMatchMode.IntroducedInBand,
-            Sources = (raw.Sources ?? [])
-                .Where(static s => Enum.IsDefined(s))
-                .Distinct()
-                .ToList(),
-            MaterialCategories = (raw.MaterialCategories ?? [])
-                .Where(static c => Enum.IsDefined(c))
-                .Distinct()
-                .ToList(),
-            RequireWhitelisted = raw.RequireWhitelisted,
-            RequireMasterOrExpert = raw.RequireMasterOrExpert,
-            VerdictFilter = Enum.IsDefined(raw.VerdictFilter) ? raw.VerdictFilter : OrganizationVerdictFilter.Any,
-            MinDifficultyScore = min,
-            MaxDifficultyScore = max,
-            WhitelistNoteKeyword = noteKw,
-        };
-    }
-}
-
-/// <summary>
-/// 按角色匿名标识（CharacterKey）隔离管理的分仓规则存储。
-/// 保证同一角色下每名雇员同一时间最多归属 1 条分仓规则，避免归属冲突。
-/// </summary>
-public sealed class RetainerOrganizationStore
-{
-    private readonly Dictionary<string, List<RetainerOrganizationRule>> rulesByCharacter = new(StringComparer.Ordinal);
-
-    public RetainerOrganizationStore(Dictionary<string, List<RetainerOrganizationRule>>? initial = null)
-    {
-        this.LoadFrom(initial);
-    }
-
-    public long Revision { get; private set; } = 1;
-
-    public IReadOnlyList<RetainerOrganizationRule> GetRules(string? characterKey)
-    {
-        if (string.IsNullOrWhiteSpace(characterKey))
-        {
-            return [];
-        }
-
-        return this.rulesByCharacter.TryGetValue(characterKey, out var list) ? list : [];
-    }
-
-    public RetainerOrganizationRule AddRule(string characterKey, RetainerOrganizationRule? template = null)
-    {
-        var list = this.GetOrCreateList(characterKey);
-        var rule = template is null ? new RetainerOrganizationRule() : template.Clone();
-        if (string.IsNullOrWhiteSpace(rule.RuleId) || list.Any(r => string.Equals(r.RuleId, rule.RuleId, StringComparison.Ordinal)))
-        {
-            rule.RuleId = RetainerOrganizationRule.NewRuleId();
-        }
-
-        // 确保新规则里携带的雇员不与现有规则冲突
-        var existingAssigned = list.SelectMany(static r => r.AssignedRetainerKeys).ToHashSet(StringComparer.Ordinal);
-        rule.AssignedRetainerKeys = RetainerOrganizationRule.TakeUnassignedKeys(rule.AssignedRetainerKeys, existingAssigned);
-
-        list.Add(rule);
-        this.Revision++;
-        return rule;
-    }
-
-    public bool RemoveRule(string characterKey, string ruleId)
-    {
-        if (!this.rulesByCharacter.TryGetValue(characterKey, out var list))
-        {
-            return false;
-        }
-
-        var idx = list.FindIndex(r => string.Equals(r.RuleId, ruleId, StringComparison.Ordinal));
-        if (idx < 0)
-        {
-            return false;
-        }
-
-        list.RemoveAt(idx);
-        this.Revision++;
-        return true;
-    }
-
-    public bool MoveRule(string characterKey, int fromIndex, int toIndex)
-    {
-        if (!this.rulesByCharacter.TryGetValue(characterKey, out var list))
-        {
-            return false;
-        }
-
-        if (fromIndex < 0 || fromIndex >= list.Count)
-        {
-            return false;
-        }
-
-        var clamped = Math.Clamp(toIndex, 0, list.Count - 1);
-        if (clamped == fromIndex)
-        {
-            return false;
-        }
-
-        var rule = list[fromIndex];
-        list.RemoveAt(fromIndex);
-        list.Insert(clamped, rule);
-        this.Revision++;
-        return true;
-    }
-
-    /// <summary>
-    /// 将指定雇员拖入目标规则槽中；若该雇员原先属于其他规则，会自动从原规则移出再放入目标规则。
-    /// </summary>
-    public bool AssignRetainerToRule(string characterKey, string retainerKey, string targetRuleId, int insertIndex = -1)
-    {
-        if (string.IsNullOrWhiteSpace(characterKey) || string.IsNullOrWhiteSpace(retainerKey))
-        {
-            return false;
-        }
-
-        if (!this.rulesByCharacter.TryGetValue(characterKey, out var list))
-        {
-            return false;
-        }
-
-        var targetRule = list.FirstOrDefault(r => string.Equals(r.RuleId, targetRuleId, StringComparison.Ordinal));
-        if (targetRule is null)
-        {
-            return false;
-        }
-
-        var oldRule = list.FirstOrDefault(r => r.AssignedRetainerKeys.Contains(retainerKey, StringComparer.Ordinal));
-        if (oldRule is not null && ReferenceEquals(oldRule, targetRule))
-        {
-            var oldIdx = targetRule.AssignedRetainerKeys.IndexOf(retainerKey);
-            var desired = insertIndex < 0 ? targetRule.AssignedRetainerKeys.Count - 1 : Math.Clamp(insertIndex, 0, targetRule.AssignedRetainerKeys.Count - 1);
-            if (oldIdx == desired)
-            {
-                return false;
-            }
-
-            targetRule.AssignedRetainerKeys.RemoveAt(oldIdx);
-            targetRule.AssignedRetainerKeys.Insert(desired, retainerKey);
-            this.Revision++;
-            return true;
-        }
-
-        if (oldRule is not null)
-        {
-            oldRule.AssignedRetainerKeys.RemoveAll(k => string.Equals(k, retainerKey, StringComparison.Ordinal));
-        }
-
-        if (insertIndex >= 0 && insertIndex <= targetRule.AssignedRetainerKeys.Count)
-        {
-            targetRule.AssignedRetainerKeys.Insert(insertIndex, retainerKey);
-        }
-        else
-        {
-            targetRule.AssignedRetainerKeys.Add(retainerKey);
-        }
-
-        this.Revision++;
-        return true;
-    }
-
-    public bool UnassignRetainer(string characterKey, string retainerKey)
-    {
-        if (string.IsNullOrWhiteSpace(characterKey) || string.IsNullOrWhiteSpace(retainerKey))
-        {
-            return false;
-        }
-
-        if (!this.rulesByCharacter.TryGetValue(characterKey, out var list))
-        {
-            return false;
-        }
-
-        var removed = false;
-        foreach (var rule in list)
-        {
-            if (rule.AssignedRetainerKeys.RemoveAll(k => string.Equals(k, retainerKey, StringComparison.Ordinal)) > 0)
-            {
-                removed = true;
-            }
-        }
-
-        if (removed)
-        {
-            this.Revision++;
-        }
-
-        return removed;
-    }
-
-    public RetainerOrganizationRule? FindAssignedRule(string characterKey, string retainerKey)
-    {
-        if (!this.rulesByCharacter.TryGetValue(characterKey, out var list))
-        {
-            return null;
-        }
-
-        return list.FirstOrDefault(r => r.AssignedRetainerKeys.Any(k => string.Equals(k, retainerKey, StringComparison.Ordinal)));
-    }
-
-    /// <summary>对换两名雇员的规则归属，保留各自原有的分配位置。</summary>
-    public bool SwapRetainerAssignments(string characterKey, string retainerKeyA, string retainerKeyB)
-    {
-        if (string.IsNullOrWhiteSpace(characterKey)
-            || string.IsNullOrWhiteSpace(retainerKeyA)
-            || string.IsNullOrWhiteSpace(retainerKeyB)
-            || string.Equals(retainerKeyA, retainerKeyB, StringComparison.Ordinal)
-            || !this.rulesByCharacter.TryGetValue(characterKey, out var list))
-        {
-            return false;
-        }
-
-        var replaced = false;
-        foreach (var rule in list)
-        {
-            var keys = rule.AssignedRetainerKeys;
-            for (var i = 0; i < keys.Count; i++)
-            {
-                if (string.Equals(keys[i], retainerKeyA, StringComparison.Ordinal))
-                {
-                    keys[i] = retainerKeyB;
-                    replaced = true;
-                }
-                else if (string.Equals(keys[i], retainerKeyB, StringComparison.Ordinal))
-                {
-                    keys[i] = retainerKeyA;
-                    replaced = true;
-                }
-            }
-        }
-
-        if (replaced)
-        {
-            this.Revision++;
-        }
-
-        return replaced;
-    }
-
-    public void TouchRevision()
-    {
-        this.Revision++;
-    }
-
-    public Dictionary<string, List<RetainerOrganizationRule>> ExportDictionary()
-    {
-        var result = new Dictionary<string, List<RetainerOrganizationRule>>(StringComparer.Ordinal);
-        foreach (var (charKey, rules) in this.rulesByCharacter)
-        {
-            if (rules.Count > 0)
-            {
-                result[charKey] = rules.Select(static r => r.Clone()).ToList();
-            }
-        }
-
-        return result;
-    }
-
-    public void LoadFrom(Dictionary<string, List<RetainerOrganizationRule>>? source)
-    {
-        this.rulesByCharacter.Clear();
-        foreach (var (charKey, rules) in NormalizeDictionary(source))
-        {
-            this.rulesByCharacter[charKey] = rules;
-        }
-
-        this.Revision++;
-    }
-
-    public static Dictionary<string, List<RetainerOrganizationRule>> NormalizeDictionary(
-        Dictionary<string, List<RetainerOrganizationRule>>? source)
-    {
-        var result = new Dictionary<string, List<RetainerOrganizationRule>>(StringComparer.Ordinal);
-        if (source is null)
-        {
-            return result;
-        }
-
-        foreach (var (rawCharKey, rawRules) in source)
-        {
-            var charKey = (rawCharKey ?? string.Empty).Trim();
-            if (charKey.Length == 0 || rawRules is null)
-            {
-                continue;
-            }
-
-            var usedRetainers = new HashSet<string>(StringComparer.Ordinal);
-            var usedRuleIds = new HashSet<string>(StringComparer.Ordinal);
-            var normalizedList = new List<RetainerOrganizationRule>();
-
-            foreach (var raw in rawRules)
-            {
-                if (raw is null)
-                {
-                    continue;
-                }
-
-                var norm = RetainerOrganizationRule.Normalize(raw, usedRetainers);
-                while (!usedRuleIds.Add(norm.RuleId))
-                {
-                    norm.RuleId = RetainerOrganizationRule.NewRuleId();
-                }
-
-                normalizedList.Add(norm);
-            }
-
-            if (normalizedList.Count > 0)
-            {
-                result[charKey] = normalizedList;
-            }
-        }
-
-        return result;
-    }
-
-    private List<RetainerOrganizationRule> GetOrCreateList(string characterKey)
-    {
-        if (!this.rulesByCharacter.TryGetValue(characterKey, out var list))
-        {
-            list = [];
-            this.rulesByCharacter[characterKey] = list;
-        }
-
-        return list;
-    }
 }

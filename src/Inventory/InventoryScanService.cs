@@ -225,7 +225,9 @@ public sealed partial class InventoryScanService : IDisposable
                     row.IsIndisposable,
                     Math.Max(1u, row.StackSize),
                     IsUnique: row.IsUnique,
-                    IsMarketable: !row.IsUntradable && row.ItemSearchCategory.RowId != 0);
+                    IsMarketable: !row.IsUntradable && row.ItemSearchCategory.RowId != 0,
+                    ItemLevel: row.LevelItem.RowId,
+                    IsAlwaysCollectable: row.AlwaysCollectable);
             }
         }
         catch (Exception ex)
@@ -334,6 +336,75 @@ public sealed partial class InventoryScanService : IDisposable
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// 返回分仓整理可用的全部仓库节点（雇员、陆行鸟鞍囊，以及已开通或已有缓存的高级陆行鸟鞍囊）。
+    /// </summary>
+    public unsafe IReadOnlyList<OrganizationStorageTarget> GetOrganizationStorageTargets() =>
+        this.GetOrganizationStorageTargets(this.GetRetainers());
+
+    public unsafe IReadOnlyList<OrganizationStorageTarget> GetOrganizationStorageTargets(IReadOnlyList<RetainerScanInfo> retainers)
+    {
+        var result = new List<OrganizationStorageTarget>(retainers.Count + 2);
+        for (var i = 0; i < retainers.Count; i++)
+        {
+            result.Add(OrganizationStorageTarget.FromRetainer(retainers[i]));
+        }
+
+        if (this.currentSnapshot is null)
+        {
+            return result;
+        }
+
+        result.Add(this.BuildSaddleBagTarget(
+            OrganizationStorageKeys.SaddleBagKey,
+            InventoryScope.SaddleBag,
+            "陆行鸟鞍囊",
+            sortOrder: 1000,
+            isAvailable: true));
+
+        var premiumAvailable = IsPremiumSaddleBagAvailable();
+        var premiumTarget = this.BuildSaddleBagTarget(
+            OrganizationStorageKeys.PremiumSaddleBagKey,
+            InventoryScope.PremiumSaddleBag,
+            "高级陆行鸟鞍囊",
+            sortOrder: 1001,
+            isAvailable: premiumAvailable);
+        if (premiumAvailable || premiumTarget.CachedItemCount > 0)
+        {
+            result.Add(premiumTarget);
+        }
+
+        return result;
+    }
+
+    private OrganizationStorageTarget BuildSaddleBagTarget(
+        string storageKey,
+        InventoryScope scope,
+        string name,
+        int sortOrder,
+        bool isAvailable)
+    {
+        var containers = this.currentSnapshot?.Containers
+            .Where(container => container.Scope == scope)
+            .ToList();
+        var lastScanned = containers is { Count: > 0 }
+            ? containers.Max(static container => container.LastScannedAtUtc)
+            : (DateTime?)null;
+        var cachedItemCount = containers?.Sum(static container => container.Items.Count) ?? 0;
+        var scannedThisSession = lastScanned.HasValue && lastScanned.Value >= this.SessionStartedAtUtc;
+
+        return new OrganizationStorageTarget(
+            storageKey,
+            scope,
+            name,
+            sortOrder,
+            isAvailable,
+            OrganizationStorageKeys.SaddleBagMaxSlots,
+            cachedItemCount,
+            lastScanned,
+            scannedThisSession);
     }
 
     /// <summary>读取游戏原生雇员备注，保留原文中的空格与标点。</summary>
