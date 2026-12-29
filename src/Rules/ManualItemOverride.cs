@@ -68,11 +68,14 @@ public sealed class ManualItemOverrideEntry
 public sealed partial class ManualOverrideStore
 {
     private readonly Dictionary<uint, ManualItemOverrideEntry> entries = [];
+    private readonly RetainerOrganizationStore? organizationRules;
 
     public ManualOverrideStore(
         IEnumerable<ManualItemOverrideEntry>? initialEntries = null,
-        IEnumerable<WhitelistGroupDefinition>? initialGroups = null)
+        IEnumerable<WhitelistGroupDefinition>? initialGroups = null,
+        RetainerOrganizationStore? organizationRules = null)
     {
+        this.organizationRules = organizationRules;
         this.LoadFrom(initialEntries, initialGroups);
     }
 
@@ -103,52 +106,9 @@ public sealed partial class ManualOverrideStore
 
     public bool SetProtected(uint itemId, bool isProtected)
     {
-        if (itemId == 0)
-        {
-            return false;
-        }
-
-        if (!this.entries.TryGetValue(itemId, out var entry))
-        {
-            if (!isProtected)
-            {
-                return false;
-            }
-
-            entry = new ManualItemOverrideEntry { ItemId = itemId };
-            this.entries[itemId] = entry;
-        }
-
-        var nextOverride = isProtected && entry.VerdictOverride == ManualVerdictOverride.ForceLowDifficulty
-            ? ManualVerdictOverride.None
-            : entry.VerdictOverride;
-        var needsGroupUpdate = isProtected
-            ? entry.GroupIds.Count == 0
-            : entry.GroupIds.Count > 0;
-
-        if (entry.IsProtected == isProtected && entry.VerdictOverride == nextOverride && !needsGroupUpdate)
-        {
-            return false;
-        }
-
-        entry.IsProtected = isProtected;
-        if (isProtected)
-        {
-            if (entry.GroupIds.Count == 0)
-            {
-                entry.GroupIds.Add(BuiltInWhitelistGroups.DefaultGroupId);
-            }
-        }
-        else
-        {
-            entry.GroupIds.Clear();
-        }
-
-        entry.VerdictOverride = nextOverride;
-        entry.UpdatedAtUtc = DateTime.UtcNow;
-        this.CleanupIfEmpty(itemId, entry);
-        this.Revision++;
-        return true;
+        return isProtected
+            ? !this.IsProtected(itemId) && this.AddRangeToGroup([itemId]).Changed
+            : this.RemoveProtectionRange([itemId]) > 0;
     }
 
     /// <summary>
@@ -248,44 +208,9 @@ public sealed partial class ManualOverrideStore
         return true;
     }
 
-    public int AddProtectedRange(IEnumerable<uint> itemIds)
-    {
-        return this.AddProtectedRangeWithNote(itemIds, null).NewlyProtectedCount;
-    }
-
-    /// <summary>
-    /// 将物品批量加入默认白名单分组并可选追加来源备注（如“预设：物品等级 770 宫廷爱人”）。
-    /// 保留已有自定义备注，仅在备注为空或尚未包含相同标签时追加。
-    /// </summary>
-    public (int NewlyProtectedCount, int AlreadyProtectedCount, int NotesUpdatedCount) AddProtectedRangeWithNote(
-        IEnumerable<uint> itemIds,
-        string? appendTagNote)
-    {
-        var distinctIds = itemIds.Where(static id => id > 0).Distinct().ToList();
-        var preProtected = distinctIds.Where(this.IsProtected).ToHashSet();
-        var (_, _, notesUpdated) = this.AddRangeToGroup(distinctIds, BuiltInWhitelistGroups.DefaultGroupId, appendTagNote);
-        var newlyProtected = distinctIds.Count(id => !preProtected.Contains(id));
-        return (newlyProtected, preProtected.Count, notesUpdated);
-    }
-
     public int RemoveProtectionRange(IEnumerable<uint> itemIds)
     {
-        var changedCount = 0;
-        var now = DateTime.UtcNow;
-        foreach (var itemId in itemIds)
-        {
-            if (itemId == 0 || !this.entries.TryGetValue(itemId, out var entry) || (!entry.IsProtected && entry.GroupIds.Count == 0))
-            {
-                continue;
-            }
-
-            entry.IsProtected = false;
-            entry.GroupIds.Clear();
-            entry.UpdatedAtUtc = now;
-            this.CleanupIfEmpty(itemId, entry);
-            changedCount++;
-        }
-
+        var changedCount = this.RemoveGroupMemberships(itemIds, null);
         if (changedCount > 0)
         {
             this.Revision++;
@@ -353,9 +278,9 @@ public sealed partial class ManualOverrideStore
         IEnumerable<ManualItemOverrideEntry>? source,
         IEnumerable<WhitelistGroupDefinition>? sourceGroups = null)
     {
+        var (normEntries, normGroups) = NormalizeAll(source, sourceGroups);
         this.entries.Clear();
         this.groups.Clear();
-        var (normEntries, normGroups) = NormalizeAll(source, sourceGroups);
         this.groups.AddRange(normGroups);
         foreach (var entry in normEntries)
         {
@@ -393,12 +318,13 @@ public sealed partial class ManualOverrideStore
                     groupIds.Add(gid);
                 }
 
-                var isProtected = raw.IsProtected || groupIds.Count > 0;
-                if (isProtected && groupIds.Count == 0)
+                // 兼容旧版保护标记。配置缺少有效分组时仍保留明确设置的保护。
+                if (raw.IsProtected && groupIds.Count == 0)
                 {
                     groupIds.Add(BuiltInWhitelistGroups.DefaultGroupId);
                 }
 
+                var isProtected = groupIds.Count > 0;
                 var overrideVal = Enum.IsDefined(raw.VerdictOverride)
                     ? raw.VerdictOverride
                     : ManualVerdictOverride.None;
@@ -417,7 +343,7 @@ public sealed partial class ManualOverrideStore
                 {
                     ItemId = raw.ItemId,
                     IsProtected = isProtected,
-                    GroupIds = isProtected ? groupIds : [],
+                    GroupIds = groupIds,
                     VerdictOverride = overrideVal,
                     Note = note,
                     UpdatedAtUtc = raw.UpdatedAtUtc == default ? DateTime.UtcNow : raw.UpdatedAtUtc,
@@ -456,6 +382,22 @@ public readonly record struct AppliedManualResult(
 
 public static class ManualOverrideEvaluator
 {
+    public static bool IsProtected(ManualItemOverrideEntry? manual, bool autoProtectSpecialWeapon) =>
+        manual?.IsProtected == true
+        || (autoProtectSpecialWeapon && manual?.VerdictOverride != ManualVerdictOverride.ForceLowDifficulty);
+
+    public static VerdictResult ApplyVerdict(VerdictResult automatic, ManualVerdictOverride manualVerdict) =>
+        manualVerdict switch
+        {
+            ManualVerdictOverride.ForceLowDifficulty => automatic with
+            {
+                Verdict = RuleVerdict.LowDifficulty,
+                DifficultyScore = null,
+            },
+            ManualVerdictOverride.ForceHighDifficulty => automatic with { Verdict = RuleVerdict.HighDifficulty },
+            _ => automatic,
+        };
+
     public static AppliedManualResult Apply(
         ItemEvaluationResult autoEvaluation,
         ItemKnowledgeProfile profile,
@@ -470,11 +412,8 @@ public static class ManualOverrideEvaluator
         var manualProtected = manual?.IsProtected == true;
         var manualVerdict = manual?.VerdictOverride ?? ManualVerdictOverride.None;
         var manualNote = manual?.Note ?? string.Empty;
-        var autoProtected = !manualProtected
-            && autoProtectSpecialWeapons
-            && profile.IsSpecialWeapon
-            && manualVerdict != ManualVerdictOverride.ForceLowDifficulty;
-        var effectiveProtected = manualProtected || autoProtected;
+        var effectiveProtected = IsProtected(manual, autoProtectSpecialWeapons && profile.IsSpecialWeapon);
+        var autoProtected = !manualProtected && effectiveProtected;
 
         var hasManual = manual is not null && !manual.IsEmpty;
         if (!hasManual && !autoProtected && (specialWeaponLocations is null || specialWeaponLocations.Count == 0))
@@ -489,19 +428,7 @@ public static class ManualOverrideEvaluator
                 false);
         }
 
-        var effectiveVerdict = manualVerdict switch
-        {
-            ManualVerdictOverride.ForceLowDifficulty => autoEvaluation.Verdict with
-            {
-                Verdict = RuleVerdict.LowDifficulty,
-                DifficultyScore = null,
-            },
-            ManualVerdictOverride.ForceHighDifficulty => autoEvaluation.Verdict with
-            {
-                Verdict = RuleVerdict.HighDifficulty,
-            },
-            _ => autoEvaluation.Verdict,
-        };
+        var effectiveVerdict = ApplyVerdict(autoEvaluation.Verdict, manualVerdict);
 
         string compactLabel;
         if (manualProtected)

@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Linq;
 using Dalamud.Bindings.ImGui;
 using StockMate.Presentation;
@@ -27,7 +26,7 @@ internal sealed partial class OrganizationView
             onSelectAll: null,
             onClear: () =>
             {
-                rule.IncludeSpecialWeapons = false;
+                rule.SetSpecialWeaponSelection(false);
                 rule.SpecialWeaponGroups.Clear();
                 rule.SpecialWeaponRoles.Clear();
             },
@@ -37,7 +36,7 @@ internal sealed partial class OrganizationView
                 var totalSw = this.plugin.SpecialWeapons.Catalog.TotalKnownItemCount;
                 if (DrawToggleChip($"特殊武器（{totalSw} 项）##wlSwToggle", rule.IncludeSpecialWeapons))
                 {
-                    rule.IncludeSpecialWeapons = !rule.IncludeSpecialWeapons;
+                    rule.SetSpecialWeaponSelection(!rule.IncludeSpecialWeapons);
                     c = true;
                 }
 
@@ -115,7 +114,7 @@ internal sealed partial class OrganizationView
                     }
                 }
             },
-            onClear: () => rule.WhitelistGroupIds.Clear(),
+            onClear: () => rule.RemoveWhitelistGroups(),
             rightEdge =>
             {
                 var c = false;
@@ -135,7 +134,7 @@ internal sealed partial class OrganizationView
                     {
                         if (active)
                         {
-                            rule.WhitelistGroupIds.RemoveAll(id => string.Equals(id, grp.GroupId, StringComparison.Ordinal));
+                            rule.RemoveWhitelistGroups(grp.GroupId);
                         }
                         else
                         {
@@ -156,30 +155,17 @@ internal sealed partial class OrganizationView
         changed |= grpChg;
         shouldSave |= grpSave;
 
+        if (rule.WhitelistMode == WhitelistMatchMode.None)
+        {
+            UiFormat.DrawColoredTextWrapped(UiFormat.ColorWarning, "请选择分组或特殊武器。其他物品类型仍按原条件匹配。");
+            if (ImGui.SmallButton("包含全部白名单与特殊武器##wlMatchAll"u8))
+            {
+                rule.RequireWhitelistSelection = false;
+                changed = true;
+                shouldSave = true;
+            }
+        }
+
         return (changed, shouldSave);
-    }
-
-    private string BuildWhitelistBundleStatusText(RetainerOrganizationRule rule)
-    {
-        if (!rule.IncludeSpecialWeapons && rule.WhitelistGroupIds.Count == 0)
-        {
-            return "未选分组时，包含全部白名单物品和特殊武器";
-        }
-
-        var parts = new List<string>();
-        if (rule.IncludeSpecialWeapons)
-        {
-            parts.Add(rule.SpecialWeaponGroups.Count > 0 ? $"特殊武器（{rule.SpecialWeaponGroups.Count} 个系列分组）" : "特殊武器");
-        }
-
-        if (rule.WhitelistGroupIds.Count > 0)
-        {
-            var names = rule.WhitelistGroupIds.Select(this.plugin.ManualOverrides.GetGroupName).Take(3).ToList();
-            parts.Add(rule.WhitelistGroupIds.Count > 3
-                ? $"{string.Join("、", names)} 等 {rule.WhitelistGroupIds.Count} 组"
-                : string.Join("、", names));
-        }
-
-        return string.Join(" · ", parts);
     }
 }

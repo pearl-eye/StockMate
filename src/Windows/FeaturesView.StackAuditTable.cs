@@ -51,7 +51,7 @@ internal sealed partial class FeaturesView
             ImGui.TableNextColumn();
             var mixedEligible = false;
             var mixedBlockedReason = string.Empty;
-            var isItemProtected = this.plugin.ManualOverrides.IsProtected(group.ItemId);
+            var isItemProtected = this.plugin.IsItemProtected(group.ItemId);
             if (group.IsAutoMergeSupported && group.IsHq.HasValue)
             {
                 var key = (group.ItemId, (bool?)group.IsHq.Value);
@@ -208,7 +208,7 @@ internal sealed partial class FeaturesView
                 {
                     UiFormat.DrawColoredText(
                         UiFormat.ColorMuted,
-                        this.allowLowerQualityMerge ? (isItemProtected ? "白名单保护" : "保留 HQ") : "手动降低品质");
+                        this.allowLowerQualityMerge ? (isItemProtected ? "受保护" : "保留 HQ") : "手动降低品质");
                 }
             }
             else if (group.IssueKind == StackAuditIssueKind.SameLocationFragmented)

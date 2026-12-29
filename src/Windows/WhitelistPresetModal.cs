@@ -417,7 +417,7 @@ internal sealed class WhitelistPresetModal
         ImGui.SameLine(0f, UiTheme.Scaled(10f));
         if (this.createGroupByPresetName)
         {
-            var existing = store.Groups.FirstOrDefault(g => string.Equals(g.Name, defaultGroupName, StringComparison.OrdinalIgnoreCase));
+            var existing = store.FindGroupByName(defaultGroupName);
             UiFormat.DrawColoredText(
                 UiFormat.ColorMuted,
                 existing is not null
@@ -426,7 +426,7 @@ internal sealed class WhitelistPresetModal
         }
         else
         {
-            var targetGrp = store.FindGroup(this.targetExistingGroupId) ?? store.Groups[0];
+            var targetGrp = store.FindGroup(this.targetExistingGroupId) ?? store.DefaultGroup;
             this.targetExistingGroupId = targetGrp.GroupId;
             ImGui.AlignTextToFramePadding();
             ImGui.TextUnformatted("目标分组：");
@@ -453,17 +453,10 @@ internal sealed class WhitelistPresetModal
         {
             var targetGroup = this.createGroupByPresetName
                 ? store.GetOrCreateGroupByName(defaultGroupName)
-                : store.FindGroup(this.targetExistingGroupId) ?? store.Groups[0];
+                : store.FindGroup(this.targetExistingGroupId) ?? store.DefaultGroup;
             var noteTag = this.appendPresetNote ? preset.ShortTag : null;
-            var (addedToGroup, alreadyInGroup, notesUpdated) = store.AddRangeToGroup(addIds, targetGroup.GroupId, noteTag);
-            if (addedToGroup > 0 || notesUpdated > 0 || this.createGroupByPresetName)
-            {
-                this.plugin.SaveConfiguration();
-            }
-
-            var msg = addedToGroup > 0
-                ? $"已将 {addedToGroup} 种物品加入「{targetGroup.Name}」{(alreadyInGroup > 0 ? $"，另有 {alreadyInGroup} 种已在该组" : string.Empty)}。"
-                : $"所选物品均已在「{targetGroup.Name}」中{(notesUpdated > 0 ? $"，已更新 {notesUpdated} 条备注" : string.Empty)}。";
+            var result = this.plugin.AddToWhitelist(addIds, targetGroup.GroupId, noteTag);
+            var msg = result.FormatSummary(targetGroup.Name);
             this.inlineToast = msg;
             this.inlineToastTick = Environment.TickCount64;
             this.onAppliedToast?.Invoke(msg);

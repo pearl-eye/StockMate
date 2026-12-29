@@ -172,7 +172,7 @@ public sealed class Configuration : IPluginConfiguration
         var (normOverrides, normGroups) = ManualOverrideStore.NormalizeAll(this.ManualOverrides, this.WhitelistGroups);
         this.ManualOverrides = normOverrides;
         this.WhitelistGroups = normGroups;
-        this.OrganizationRulesByCharacter = RetainerOrganizationStore.NormalizeDictionary(this.OrganizationRulesByCharacter);
+        this.OrganizationRulesByCharacter = RetainerOrganizationStore.NormalizeDictionary(this.OrganizationRulesByCharacter, normGroups);
     }
 
     public int GetEffectivePolicyVersion() => Math.Max(0, Math.Min(this.Version, this.RulePolicyVersion));
@@ -180,9 +180,10 @@ public sealed class Configuration : IPluginConfiguration
     public RulePolicy CreatePolicy() => new(this.Rules, this.GetEffectivePolicyVersion(),
         this.LowDifficultyMaxScore, this.PriorityKeepMinScore, this.NpcGilPurchaseMaxUnitPrice, this.ExpensiveNpcGilWeight);
 
-    public ManualOverrideStore CreateManualOverrides() => new(this.ManualOverrides, this.WhitelistGroups);
+    public ManualOverrideStore CreateManualOverrides(RetainerOrganizationStore? organizationRules = null) =>
+        new(this.ManualOverrides, this.WhitelistGroups, organizationRules);
 
-    public RetainerOrganizationStore CreateOrganizationStore() => new(this.OrganizationRulesByCharacter);
+    public RetainerOrganizationStore CreateOrganizationStore() => new(this.OrganizationRulesByCharacter, this.WhitelistGroups);
 
     public void ApplyPolicy(RulePolicy policy)
     {

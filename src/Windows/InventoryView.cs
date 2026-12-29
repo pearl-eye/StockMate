@@ -264,18 +264,11 @@ internal sealed partial class InventoryView
 
         if (ImGui.Button("加入白名单"u8))
         {
-            var uniqueItemIds = selectedRows.Select(static r => r.ItemId).Distinct().ToList();
-            var added = this.plugin.ManualOverrides.AddProtectedRange(uniqueItemIds);
-            if (added > 0)
-            {
-                this.plugin.SaveConfiguration();
-            }
-
+            var result = this.plugin.AddToWhitelist(selectedRows.Select(static r => r.ItemId));
+            var groupName = this.plugin.ManualOverrides.DefaultGroup.Name;
             this.model.RemoveSelectionKeys(selectedRows.Select(static r => r.SelectionKey));
 
-            this.actionToastMessage = added > 0
-                ? $"已将 {added} 种物品加入默认白名单。"
-                : "所选物品都已加入白名单。";
+            this.actionToastMessage = result.FormatSummary(groupName);
             this.actionToastTick = Environment.TickCount64;
         }
 
@@ -283,7 +276,7 @@ internal sealed partial class InventoryView
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
         {
             ImGui.SetTooltip(
-                "将所选物品加入默认白名单，保护所有位置的同种物品。\n"
+                $"将所选物品加入「{this.plugin.ManualOverrides.DefaultGroup.Name}」，保护所有位置的同种物品。\n"
                 + "受保护的物品无法勾选、售卖或丢弃。可在“白名单”页解除保护。");
         }
 

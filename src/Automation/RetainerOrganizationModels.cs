@@ -264,7 +264,8 @@ public static class WhitelistRuleConflictDetector
         IReadOnlyList<RetainerOrganizationRule> rules,
         ManualOverrideStore whitelistStore,
         Func<RetainerOrganizationRule, string>? resolveRuleTitle = null,
-        Func<RetainerOrganizationRule, IEnumerable<uint>>? resolveSpecialWeaponItemIds = null)
+        Func<RetainerOrganizationRule, IEnumerable<uint>>? resolveSpecialWeaponItemIds = null,
+        Func<uint, OrganizationItemFact>? resolveFact = null)
     {
         var activeSets = new List<(int Index, RetainerOrganizationRule Rule, HashSet<uint> Items, List<string> GroupNames)>();
 
@@ -282,7 +283,7 @@ public static class WhitelistRuleConflictDetector
 
             if (hasWhitelistBundle)
             {
-                if (!rule.IncludeSpecialWeapons && rule.WhitelistGroupIds.Count == 0)
+                if (rule.WhitelistMode == WhitelistMatchMode.All)
                 {
                     foreach (var grp in whitelistStore.Groups)
                     {
@@ -296,7 +297,7 @@ public static class WhitelistRuleConflictDetector
 
                     groupNames.Add("全部白名单与特殊武器");
                 }
-                else
+                else if (rule.WhitelistMode == WhitelistMatchMode.Selected)
                 {
                     if (rule.IncludeSpecialWeapons)
                     {
@@ -332,6 +333,7 @@ public static class WhitelistRuleConflictDetector
         }
 
         var conflicts = new List<WhitelistRuleConflict>();
+        var facts = new Dictionary<uint, OrganizationItemFact>();
         for (var a = 0; a < activeSets.Count; a++)
         {
             for (var b = a + 1; b < activeSets.Count; b++)
@@ -341,10 +343,26 @@ public static class WhitelistRuleConflictDetector
                 var overlap = new List<uint>();
                 foreach (var itemId in higher.Items)
                 {
-                    if (lower.Items.Contains(itemId))
+                    if (!lower.Items.Contains(itemId))
                     {
-                        overlap.Add(itemId);
+                        continue;
                     }
+
+                    if (resolveFact is not null)
+                    {
+                        if (!facts.TryGetValue(itemId, out var fact))
+                        {
+                            facts[itemId] = fact = resolveFact(itemId);
+                        }
+
+                        if (!RetainerOrganizationPlanner.MatchesRule(higher.Rule, fact)
+                            || !RetainerOrganizationPlanner.MatchesRule(lower.Rule, fact))
+                        {
+                            continue;
+                        }
+                    }
+
+                    overlap.Add(itemId);
                 }
 
                 if (overlap.Count == 0)

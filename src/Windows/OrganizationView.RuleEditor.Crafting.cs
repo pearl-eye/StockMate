@@ -42,7 +42,7 @@ internal sealed partial class OrganizationView
             "白名单与保护组",
             RetainerOrganizationRule.GetMaterialCategoryTooltip(MaterialCategoryGroup.WhitelistBundle),
             rule.MaterialCategories.Contains(MaterialCategoryGroup.WhitelistBundle),
-            this.BuildWhitelistBundleStatusText(rule),
+            rule.FormatWhitelistSelection(this.plugin.ManualOverrides.GetGroupName),
             innerWidth,
             on => ToggleCategoryGroup(rule, MaterialCategoryGroup.WhitelistBundle, !on),
             w => this.DrawWhitelistBundleBody(rule, w));

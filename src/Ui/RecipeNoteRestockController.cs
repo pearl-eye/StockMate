@@ -256,13 +256,11 @@ internal sealed class RecipeNoteRestockController
         }
 
         seen.Remove(data.ResultItemId);
-        var added = this.plugin.ManualOverrides.AddProtectedRange(seen);
-        if (added > 0)
-        {
-            this.plugin.SaveConfiguration();
-        }
-
-        this.Notify($"配方材料共 {seen.Count} 种，新增白名单保护 {added} 种。");
+        var result = this.plugin.AddToWhitelist(seen);
+        var groupName = this.plugin.ManualOverrides.DefaultGroup.Name;
+        this.Notify(result.Changed
+            ? $"已将 {result.AddedToGroupCount} 种材料加入「{groupName}」，其中新增保护 {result.NewlyProtectedCount} 种。"
+            : $"没有需要加入「{groupName}」的材料。");
     }
 
     public bool CanStartWithdraw(RecipeRestockSummary data)

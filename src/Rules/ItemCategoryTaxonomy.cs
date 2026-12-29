@@ -554,7 +554,7 @@ public static class ItemCategoryTaxonomy
         MaterialCategoryGroup.Housing => "包括家具、庭具、房屋内外装、房产证书和绘画作品等。",
         MaterialCategoryGroup.Collectibles => "包括宠物、坐骑、九宫幻卡、乐谱、发型和配饰等。",
         MaterialCategoryGroup.Remaining => "未选子分类时，包含制作材料、特殊武器、收藏道具和房屋家具以外的可移动物品。",
-        MaterialCategoryGroup.WhitelistBundle => "可按白名单分组或特殊武器筛选。未选分组时，两者都包含。",
+        MaterialCategoryGroup.WhitelistBundle => "可按白名单分组或特殊武器筛选。清空选择后，本项暂不匹配。",
         MaterialCategoryGroup.PartsOther => "包含部件、触媒、半魔晶石等其余制作材料",
         _ => GetMaterialCategoryDisplayName(group),
     };

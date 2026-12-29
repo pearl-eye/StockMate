@@ -570,21 +570,21 @@ internal sealed partial class SpecialWeaponsView
         var store = this.plugin.ManualOverrides;
         var isManuallyProtected = store.IsProtected(ctx.ItemId);
         var target = ctx.ShieldItemId != 0 ? "武器和配套盾牌" : "武器";
-        var label = isManuallyProtected ? $"将{target}移出所有个人白名单分组" : $"将{target}加入个人白名单";
+        var label = isManuallyProtected ? $"将{target}移出所有个人白名单分组" : $"将{target}加入白名单「{store.DefaultGroup.Name}」";
         if (ImGui.MenuItem(label))
         {
-            var changed = store.SetProtected(ctx.ItemId, !isManuallyProtected);
-            if (ctx.ShieldItemId != 0)
+            uint[] itemIds = ctx.ShieldItemId == 0 ? [ctx.ItemId] : [ctx.ItemId, ctx.ShieldItemId];
+            if (isManuallyProtected)
             {
-                changed |= store.SetProtected(ctx.ShieldItemId, !isManuallyProtected);
+                if (store.RemoveProtectionRange(itemIds) > 0)
+                {
+                    this.plugin.SaveConfiguration();
+                    this.ShowToast($"已将{target}移出所有个人白名单分组。");
+                }
             }
-
-            if (changed)
+            else if (this.plugin.AddToWhitelist(itemIds).Changed)
             {
-                this.plugin.SaveConfiguration();
-                this.ShowToast(isManuallyProtected
-                    ? $"已将{target}移出所有个人白名单分组。"
-                    : $"已将{target}加入个人白名单。");
+                this.ShowToast($"已将{target}加入「{store.DefaultGroup.Name}」。");
             }
         }
 

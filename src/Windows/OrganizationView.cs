@@ -377,7 +377,8 @@ internal sealed partial class OrganizationView
                     rules,
                     this.plugin.ManualOverrides,
                     this.FormatRuleTitle,
-                    this.ResolveRuleSpecialWeaponItemIds);
+                    this.ResolveRuleSpecialWeaponItemIds,
+                    this.ResolveItemFact);
             }
 
             // 勾选来源变动也会重建计划，即使数据版本未变。
@@ -427,7 +428,7 @@ internal sealed partial class OrganizationView
         var profile = this.plugin.Knowledge.GetProfile(itemId);
         var autoEval = this.plugin.Knowledge.EvaluateItem(itemId, this.plugin.Policy);
         var manual = this.plugin.ManualOverrides.Get(itemId);
-        var applied = ManualOverrideEvaluator.Apply(autoEval, profile, manual, meta.Name);
+        var verdict = ManualOverrideEvaluator.ApplyVerdict(autoEval.Verdict, manual?.VerdictOverride ?? ManualVerdictOverride.None);
 
         IReadOnlyList<AcquisitionSourceType> effectiveSources;
         if (autoEval.ResolvedViaSubRecipe)
@@ -463,10 +464,10 @@ internal sealed partial class OrganizationView
             profile.IsMaterialInScope,
             profile.Usage,
             effectiveSources,
-            applied.EffectiveVerdict.Verdict,
+            verdict.Verdict,
             manual?.IsProtected == true,
-            applied.ManualNote,
-            applied.EffectiveVerdict.DifficultyScore,
+            manual?.Note ?? string.Empty,
+            verdict.DifficultyScore,
             ItemLevel: meta.ItemLevel,
             IsAlwaysCollectable: meta.IsAlwaysCollectable,
             IsUnique: meta.IsUnique,
@@ -485,7 +486,7 @@ internal sealed partial class OrganizationView
             return [];
         }
 
-        if (!rule.IncludeSpecialWeapons && rule.WhitelistGroupIds.Count == 0)
+        if (rule.WhitelistMode == WhitelistMatchMode.All)
         {
             return byItemId.Keys;
         }

@@ -524,11 +524,8 @@ internal sealed partial class WhitelistView
             {
                 if (ImGui.Selectable($"{grp.Name} ({store.GetGroupItemCount(grp.GroupId)})##bGrp_{grp.GroupId}"))
                 {
-                    var (added, already, _) = store.AddRangeToGroup(this.selectedItemIds.ToList(), grp.GroupId);
-                    if (added > 0) this.plugin.SaveConfiguration();
-                    this.ShowToast(added > 0
-                        ? $"已将 {added} 种物品加入「{grp.Name}」{(already > 0 ? $"（另有 {already} 种已在该组）" : string.Empty)}。"
-                        : $"所选 {already} 种物品均已在「{grp.Name}」中。");
+                    var result = this.plugin.AddToWhitelist(this.selectedItemIds, grp.GroupId);
+                    this.ShowToast(result.FormatSummary(grp.Name));
                 }
             }
 

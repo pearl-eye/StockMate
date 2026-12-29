@@ -456,7 +456,7 @@ internal sealed partial class InventoryView
             ImGui.Separator();
         }
 
-        var protLabel = isProtected ? "移出所有白名单分组" : "加入默认白名单";
+        var protLabel = isProtected ? "移出所有白名单分组" : $"加入白名单「{store.DefaultGroup.Name}」";
         if (ImGui.MenuItem(protLabel))
         {
             if (store.SetProtected(row.ItemId, !isProtected))

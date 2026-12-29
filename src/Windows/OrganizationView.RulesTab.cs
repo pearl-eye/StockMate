@@ -248,7 +248,9 @@ internal sealed partial class OrganizationView
                 ImGui.SetTooltip(isCollapsed ? "展开规则" : "收起规则");
             }
 
-            var summaryColor = rule.HasAnyCondition ? UiFormat.ColorAccent : UiFormat.ColorWarning;
+            var emptyWhitelist = rule.MaterialCategories.Contains(MaterialCategoryGroup.WhitelistBundle)
+                && rule.WhitelistMode == WhitelistMatchMode.None;
+            var summaryColor = rule.HasAnyCondition && !emptyWhitelist ? UiFormat.ColorAccent : UiFormat.ColorWarning;
             UiFormat.DrawColoredTextWrapped(summaryColor, ruleSummary);
 
             if (isCollapsed)

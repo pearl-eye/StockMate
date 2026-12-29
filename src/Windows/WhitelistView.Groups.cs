@@ -199,7 +199,7 @@ internal sealed partial class WhitelistView
         var grp = store.FindGroup(this.activeGroupFilterId);
         if (grp is null)
         {
-            this.activeGroupFilterId = string.Empty;
+            this.SelectActiveGroup(string.Empty);
             return;
         }
 
@@ -432,6 +432,34 @@ internal sealed partial class WhitelistView
         this.deleteGroupPopupOpen = true;
     }
 
+    private void DrawAffectedRules(ManualOverrideStore store, string groupId)
+    {
+        var currentKey = this.plugin.Inventory.CurrentSnapshot?.CharacterKey;
+        var references = this.plugin.OrganizationRules.GetWhitelistGroupReferences(groupId);
+        var details = new List<string>();
+        var otherCharacters = 0;
+        foreach (var character in references.GroupBy(static reference => reference.CharacterKey))
+        {
+            var label = character.Key == currentKey ? "当前角色" : $"其他角色 {++otherCharacters}";
+            foreach (var (_, index, rule) in character)
+            {
+                var title = rule.GetEffectiveTitle(
+                    this.plugin.Knowledge.GetUiCategoryName,
+                    id => UiFormat.ResolveItemDisplayName(id, this.plugin.Inventory.GetItemMetadata(id).Name),
+                    store.GetGroupName);
+                var losesSelection = rule.MaterialCategories.Contains(MaterialCategoryGroup.WhitelistBundle)
+                    && !rule.IncludeSpecialWeapons && rule.WhitelistGroupIds.All(id => id == groupId);
+                details.Add($"{label} #{index + 1} · {title}{(losesSelection ? "（白名单匹配将暂停）" : string.Empty)}");
+            }
+        }
+
+        if (details.Count > 0)
+        {
+            UiFormat.DrawSkippedDetailsPanel("将从以下分仓规则移除此组", details, "##wlAffectedRules", UiFormat.ColorWarning, 175f);
+            ImGui.TextWrapped("没有其他选择时，白名单与保护组将暂停匹配。其他条件和指定物品不变。");
+        }
+    }
+
     private void DrawGroupCrudModals(ManualOverrideStore store)
     {
         if (this.requestCreateGroupPopup)
@@ -447,7 +475,13 @@ internal sealed partial class WhitelistView
             var submitted = ImGui.InputTextWithHint("##wlNewGrpName"u8, "例如：零式爆发药、潜水艇修船…"u8, ref this.createGroupNameInput, 36, ImGuiInputTextFlags.EnterReturnsTrue);
             ImGui.Spacing();
 
-            var valid = !string.IsNullOrWhiteSpace(this.createGroupNameInput);
+            var duplicate = store.FindGroupByName(this.createGroupNameInput) is not null;
+            var valid = !string.IsNullOrWhiteSpace(this.createGroupNameInput) && !duplicate;
+            if (duplicate)
+            {
+                UiFormat.DrawColoredText(UiFormat.ColorWarning, "已有同名分组。");
+            }
+
             ImGui.BeginDisabled(!valid);
             UiFormat.PushGoldButtonStyle();
             if (ImGui.Button("创建##wlNewGrpOk"u8, new Vector2(UiTheme.Scaled(120f), 0f)) || (submitted && valid))
@@ -487,7 +521,14 @@ internal sealed partial class WhitelistView
             var submitted = ImGui.InputText("##wlRenGrpName"u8, ref this.renameGroupNameInput, 36, ImGuiInputTextFlags.EnterReturnsTrue);
             ImGui.Spacing();
 
-            var valid = !string.IsNullOrWhiteSpace(this.renameGroupNameInput);
+            var existing = store.FindGroupByName(this.renameGroupNameInput);
+            var duplicate = existing is not null && existing.GroupId != this.renameTargetGroupId;
+            var valid = !string.IsNullOrWhiteSpace(this.renameGroupNameInput) && !duplicate;
+            if (duplicate)
+            {
+                UiFormat.DrawColoredText(UiFormat.ColorWarning, "已有同名分组。");
+            }
+
             ImGui.BeginDisabled(!valid);
             UiFormat.PushGoldButtonStyle();
             if (ImGui.Button("保存##wlRenGrpOk"u8, new Vector2(UiTheme.Scaled(120f), 0f)) || (submitted && valid))
@@ -522,6 +563,7 @@ internal sealed partial class WhitelistView
             this.requestDeleteGroupPopup = false;
         }
 
+        ImGui.SetNextWindowSize(new Vector2(UiTheme.Scaled(480f), 0f), ImGuiCond.Always);
         if (ImGui.BeginPopupModal(DeleteGroupPopupId, ref this.deleteGroupPopupOpen, ImGuiWindowFlags.AlwaysAutoResize))
         {
             var target = store.FindGroup(this.deleteTargetGroupId);
@@ -533,9 +575,10 @@ internal sealed partial class WhitelistView
             else
             {
                 var count = store.GetGroupItemCount(target.GroupId);
-                UiFormat.DrawColoredText(UiFormat.ColorDanger, $"「{target.Name}」共 {count} 种物品");
+                UiFormat.DrawColoredTextWrapped(UiFormat.ColorDanger, $"「{target.Name}」共 {count} 种物品");
                 ImGui.Spacing();
                 ImGui.TextWrapped("删除后，仅属于本组的物品将失去白名单保护。手动标记和备注会保留。");
+                this.DrawAffectedRules(store, target.GroupId);
                 ImGui.Spacing();
 
                 UiFormat.PushDangerButtonStyle();

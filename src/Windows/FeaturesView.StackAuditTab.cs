@@ -576,7 +576,7 @@ internal sealed partial class FeaturesView
     {
         var profile = this.plugin.Knowledge.GetProfile(group.ItemId);
         usage = profile.Usage;
-        var isProtected = this.plugin.ManualOverrides.IsProtected(group.ItemId);
+        var isProtected = this.plugin.IsItemProtected(group.ItemId);
         return StackMergePlanner.IsEligibleForLowerQuality(
             usage.MaxExpansionBand,
             this.lowerQualityScope,
