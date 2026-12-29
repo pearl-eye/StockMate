@@ -155,7 +155,6 @@ internal sealed partial class InventoryView
                     ImGui.TableNextRow();
                     ImGui.PushID(row.SelectionKey);
 
-                    // 1. 复选框（已加入永久保护名单的物品锁定不可勾选）
                     ImGui.TableNextColumn();
                     if (row.IsProtected)
                     {
@@ -188,7 +187,6 @@ internal sealed partial class InventoryView
                         }
                     }
 
-                    // 2. 物品图标 + 名称（支持右键快捷设置白名单/覆盖）
                     ImGui.TableNextColumn();
                     var cellTopY = ImGui.GetCursorPosY();
                     var iconOffsetY = MathF.Max(0f, (rowHeight - UiTheme.Scaled(20f)) * 0.5f);
@@ -235,12 +233,10 @@ internal sealed partial class InventoryView
                             $"{row.DisplayName} {UiFormat.FormatQualityTag(row.IsHq)}\n物品 ID：{row.ItemId}{specialNote}\n{priceNote}{indisposableNote}{usageBrief}\n左键复制名称，右键设置保护、修改建议或添加备注。\n\n{row.SourceSummary}");
                     }
 
-                    // 3. 品质 NQ / HQ
                     ImGui.TableNextColumn();
                     ImGui.AlignTextToFramePadding();
                     UiFormat.DrawColoredText(row.IsHq ? UiFormat.ColorHq : UiFormat.ColorMuted, row.QualityLabel);
 
-                    // 4. 数量（千分位，靠右排列）
                     ImGui.TableNextColumn();
                     DrawRightAlignedText(InventoryUiHelpers.FormatCount(row.TotalQuantity));
                     if (row.Slots.Count > 1 && ImGui.IsItemHovered())
@@ -248,7 +244,6 @@ internal sealed partial class InventoryView
                         ImGui.SetTooltip($"分布在 {row.Slots.Count} 个格子：{row.FormatPageSummary()}");
                     }
 
-                    // 5. 来源（雇员 / 页）+ 分散堆叠省格角标
                     ImGui.TableNextColumn();
                     ImGui.AlignTextToFramePadding();
                     var locationText = row.FormatLocation();
@@ -292,13 +287,11 @@ internal sealed partial class InventoryView
                         ImGui.SetTooltip(tip);
                     }
 
-                    // 6. npc商店售卖单价（千分位，靠右排列）
                     ImGui.TableNextColumn();
                     DrawRightAlignedText(
                         InventoryUiHelpers.FormatNpcUnitPrice(row.NpcSellPrice),
                         row.CanSellToNpc ? null : UiFormat.ColorMuted);
 
-                    // 7. 市场最低价（千分位，靠右排列，点击打开各服比价）
                     if (showPrice)
                     {
                         ImGui.TableNextColumn();
@@ -331,7 +324,6 @@ internal sealed partial class InventoryView
                         }
                     }
 
-                    // 8. 用途 / 版本
                     ImGui.TableNextColumn();
                     var usageLabel = row.Usage.FormatCompactLabel();
                     if (row.Usage.HasUsage)
@@ -357,7 +349,6 @@ internal sealed partial class InventoryView
                         ImGui.SetTooltip(row.UsageTooltip);
                     }
 
-                    // 9. 重要程度 / 整理建议（支持右键快捷设置白名单/覆盖）
                     ImGui.TableNextColumn();
                     ImGui.AlignTextToFramePadding();
                     var verdictColor = row.IsProtected

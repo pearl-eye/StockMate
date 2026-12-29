@@ -202,8 +202,8 @@ public sealed partial class ItemKnowledgeService
         }
 
         // 2. 纯游戏表雇员 1 小时筹集委托（RetainerTask + RetainerTaskNormal）：
-        //    - 记录为“支持雇员 1 小时筹集代收”备注，不与 18 小时探索委托混淆；
-        //    - 若属于战斗职业狩猎筹集且 mob-drops.csv 尚未覆盖（如新版本掉落），自动补全为游戏表怪物掉落证据。
+        //    - 写入“雇员筹集委托（耗时 1 小时）”补充说明，不纳入 18 小时探索委托来源；
+        //    - 若属于战斗职业狩猎筹集且 mob-drops.csv 尚未覆盖，补充为游戏表怪物掉落证据。
         var taskSheet = this.dataManager.GetExcelSheet<RetainerTask>();
         var normalTaskSheet = this.dataManager.GetExcelSheet<RetainerTaskNormal>();
         if (taskSheet is null || normalTaskSheet is null)

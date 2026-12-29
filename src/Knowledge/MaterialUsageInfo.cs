@@ -231,7 +231,7 @@ public sealed class MaterialUsageSummary
 }
 
 /// <summary>
-/// 用于向纯逻辑构建器投喂的原始单条配方原料引用。
+/// 传入 MaterialUsageIndexBuilder 构建反向用途索引的单条原始配方原料记录。
 /// </summary>
 public readonly record struct RawRecipeUsageRecord(
     uint IngredientItemId,

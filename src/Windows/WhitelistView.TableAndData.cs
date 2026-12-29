@@ -75,7 +75,6 @@ internal sealed partial class WhitelistView
                     ImGui.TableNextRow();
                     ImGui.PushID((int)entry.ItemId);
 
-                    // 1. 复选框
                     ImGui.TableNextColumn();
                     var isSelected = this.selectedItemIds.Contains(entry.ItemId);
                     if (ImGui.Checkbox("##wlChk"u8, ref isSelected))
@@ -85,7 +84,6 @@ internal sealed partial class WhitelistView
                         this.selectionRevision++;
                     }
 
-                    // 2. 物品图标 + 名称（多组归属时末尾轻标 +N组）
                     ImGui.TableNextColumn();
                     var cellTopY = ImGui.GetCursorPosY();
                     if (iconOffsetY > 0f)
@@ -135,7 +133,6 @@ internal sealed partial class WhitelistView
                             + "点击复制物品名称");
                     }
 
-                    // 3. 操作（分组 / 编辑 / 移出）
                     ImGui.TableNextColumn();
                     if (ImGui.SmallButton("分组##wlBtnGrp"u8))
                     {
@@ -184,7 +181,6 @@ internal sealed partial class WhitelistView
                             : "删除这条记录，将物品移出所有分组并清除手动标记和备注。");
                     }
 
-                    // 4. 用途 / 版本（点击打开反查弹窗）
                     ImGui.TableNextColumn();
                     ImGui.AlignTextToFramePadding();
                     var usage = row.Profile.Usage;
@@ -209,7 +205,6 @@ internal sealed partial class WhitelistView
                         ImGui.SetTooltip(row.UsageTooltip);
                     }
 
-                    // 5. 自动建议（含非默认手动标记轻提示）
                     ImGui.TableNextColumn();
                     ImGui.AlignTextToFramePadding();
                     var verdictDisplay = entry.VerdictOverride switch
@@ -226,7 +221,6 @@ internal sealed partial class WhitelistView
                         ImGui.SetTooltip(row.AutoTooltip);
                     }
 
-                    // 6. 所属分组（仅在「全部记录」总览显示）
                     if (showGroupCol)
                     {
                         ImGui.TableNextColumn();

@@ -5,7 +5,7 @@ using Dalamud.Bindings.ImGui;
 namespace StockMate.Windows;
 
 /// <summary>
-/// 工具与策略下的独立【指令】页：集中展示插件全部聊天栏命令并支持一键复制。
+/// 【指令】页面：集中展示插件全部聊天栏命令并支持一键复制。
 /// </summary>
 internal sealed class CommandsView
 {

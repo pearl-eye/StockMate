@@ -25,7 +25,6 @@ internal sealed partial class OrganizationView
         var rightPaneWidth = Math.Clamp(avail.X * 0.36f, UiTheme.Scaled(290f), UiTheme.Scaled(380f));
         var leftPaneWidth = MathF.Max(UiTheme.Scaled(360f), avail.X - rightPaneWidth - UiTheme.Scaled(10f));
 
-        // 左侧：可组合规则块列表与仓库接收槽
         if (ImGui.BeginChild("StockMateOrgRulesLeftPane"u8, new Vector2(leftPaneWidth, 0f), false, ImGuiWindowFlags.None))
         {
             ImGui.BeginDisabled(orgRunning);
@@ -71,7 +70,6 @@ internal sealed partial class OrganizationView
 
         ImGui.SameLine(0f, UiTheme.Scaled(10f));
 
-        // 右侧：未分配仓库池 + 仓库预期占位看板
         if (ImGui.BeginChild("StockMateOrgRightPane"u8, new Vector2(0f, 0f), true, ImGuiWindowFlags.None))
         {
             this.DrawRightRetainerPoolAndDashboard(charKey, storageTargets, rules, orgRunning);
@@ -122,7 +120,6 @@ internal sealed partial class OrganizationView
             ImGui.Dummy(new Vector2(0f, UiTheme.Scaled(4f)));
             ImGui.Indent(UiTheme.Scaled(8f));
 
-            // 规则卡标题行：拖拽排序把手 / 启用 / 名称 / 上下移 / 折叠 / 复制 / 删除
             ImGui.BeginDisabled(orgRunning);
             if (ImGui.SmallButton("::##rDrag"u8))
             {
@@ -225,7 +222,6 @@ internal sealed partial class OrganizationView
             UiFormat.PopButtonStyle();
             ImGui.EndDisabled();
 
-            // 右上角规则折叠按钮（折叠后仅展示名称、摘要与仓库简介）
             var isCollapsed = this.collapsedRuleIds.Contains(rule.RuleId);
             var rightTargetX = cardMin.X + cardWidth - UiTheme.Scaled(8f) - arrowSize;
             ImGui.SameLine(0f, UiTheme.Scaled(6f));
@@ -252,7 +248,6 @@ internal sealed partial class OrganizationView
                 ImGui.SetTooltip(isCollapsed ? "展开规则" : "收起规则");
             }
 
-            // 规则条件摘要
             var summaryColor = rule.HasAnyCondition ? UiFormat.ColorAccent : UiFormat.ColorWarning;
             UiFormat.DrawColoredTextWrapped(summaryColor, ruleSummary);
 
@@ -275,7 +270,6 @@ internal sealed partial class OrganizationView
 
                 ImGui.Spacing();
 
-                // 仓库接收槽（可直接拖入雇员或陆行鸟鞍囊卡片）
                 this.DrawRuleRetainerDropZone(
                     rule,
                     storageTargets,
@@ -304,7 +298,7 @@ internal sealed partial class OrganizationView
             UiFormat.DrawStripeCardFrame(cardMin, cardMax, stripe, hasOverflow ? UiFormat.ColorDanger : null);
             cardDrawList.ChannelsMerge();
 
-            // 整个规则卡片同时支持接受“规则拖拽排序”与“雇员拖拽归入”
+            // 整个规则卡片同时接受规则排序和雇员或陆行鸟鞍囊仓库的拖入。
             if (!orgRunning && ImGui.BeginDragDropTarget())
             {
                 if (ImGuiDragDrop.TryAcceptOrgRulePayload(out var fromIdx) && fromIdx != i)
@@ -653,7 +647,6 @@ internal sealed partial class OrganizationView
         ImGui.Separator();
         ImGui.Spacing();
 
-        // 下半部：实时预期占位看板
         UiFormat.DrawColoredText(UiFormat.ColorGold, "仓库预计用量");
         ImGui.SameLine(0f, UiTheme.Scaled(8f));
         if (ImGui.SmallButton(this.dashboardPreviewMode == OrganizationPlanMode.CrossRetainerReorganize

@@ -31,8 +31,8 @@ public sealed record KnowledgeIndexStats(
     long BuildElapsedMs);
 
 /// <summary>
-/// 基于本地 Lumina 游戏表与内置掉落索引构建制作材料过滤器与五大获取来源证据库。
-/// 全程只读本地数据，不发送网络请求。
+/// 基于本地 Lumina 游戏表与内置数据表构建材料范围判定、配方用途反查、十类获取来源证据库与全物品检索目录。
+/// 仅读取本地数据，不发送网络请求。
 /// </summary>
 public sealed partial class ItemKnowledgeService : IDisposable
 {

@@ -5,7 +5,7 @@ using Dalamud.Bindings.ImGui;
 namespace StockMate.Windows;
 
 /// <summary>
-/// 复刻 icon_c_emblem.png 视觉语言的多层精工金属内嵌边框渲染器：
+/// 呼应插件徽章图标风格的多层精工金属内嵌边框渲染器：
 /// 外侧冷钢倒角高光 → 哑光深岩外翻边 → 外凹阴影槽 → 香槟哑金各向异性高光嵌线 → 内凹暗槽。
 /// 窗口边框以空心环包裹在窗体外缘，零像素侵入标题栏文字、关闭按钮或内部表格。
 /// </summary>
@@ -121,12 +121,12 @@ internal static class UiEmblemFrame
             UiTheme.RgbU32(bezel.CardBottomRight),
             UiTheme.RgbU32(bezel.CardBottomLeft));
 
-        // 3. 内嵌外翻边底带（对应 icon_c_emblem.png 外缘哑光深岩边框带）
+        // 3. 内嵌外翻边底带
         var outerLipCenter = 3.2f * s;
         var outerLipThick = 6.2f * s;
         DrawInsetRing(draw, min, max, radius, outerLipCenter, outerLipThick, RingShaderKind.CollarLip, bezel);
 
-        // 4. 内嵌暗影凹槽 + 香槟哑金主嵌线 + 内部柔和沉降暗晕
+        // 4. 内嵌暗影凹槽与内部柔和沉降暗晕
         var wireInset = 6.6f * s;
         var wireThick = 2.15f * s;
         var grooveGap = (wireThick * 0.5f) + (0.6f * s);
@@ -461,7 +461,7 @@ internal static class UiEmblemFrame
 
     private static uint EvaluateBrassColor(float u, float v, Vector2 normal, UiBezelPalette bezel, float alphaScale)
     {
-        // 复刻 icon_c_emblem.png 香槟哑金流光：
+        // 香槟哑金各向异性流光：
         // - 顶边中段主高光（温暖象牙香槟色）
         // - 左上圆角柔和抬亮
         // - 左右中段拉丝青铜暗部

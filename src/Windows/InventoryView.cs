@@ -244,7 +244,6 @@ internal sealed partial class InventoryView
 
     private void DrawSelectionAndActionBar(IReadOnlyList<InventoryRowViewModel> visibleRows)
     {
-        // 第 1 行：市场板价格查询
         this.DrawMarketActions();
 
         // 第 2 行：物品处置（与市价刷新分开，未勾选物品时减弱按钮视觉存在感）

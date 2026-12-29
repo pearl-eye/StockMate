@@ -17,7 +17,6 @@ internal sealed partial class SpecialWeaponsView
         var series = seriesProgress.Series;
         var stageCount = series.Stages.Count;
 
-        // 按状态筛选可见职业行
         var visibleJobIndices = new List<int>(series.JobIds.Count);
         for (var j = 0; j < series.JobIds.Count; j++)
         {

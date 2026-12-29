@@ -64,7 +64,7 @@ public enum ItemSpecialSubtype
 }
 
 /// <summary>
-/// 四大物品类型（制作材料 / 收藏道具 / 房屋家具 / 剩余类型）的最小原生分类与二次拆分子类型定义表。
+/// 物品分类与分仓规则类型定义表：包含制作材料、收藏道具、房屋家具、剩余类型的原生分类与二次细分子类型，以及特殊武器形态映射与分仓大类展示文案。
 /// </summary>
 public static class ItemCategoryTaxonomy
 {

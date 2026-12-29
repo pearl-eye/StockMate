@@ -8,7 +8,7 @@ using StockMate.Knowledge;
 namespace StockMate.Windows;
 
 /// <summary>
-/// 材料反向制作用途完整清单弹窗：点击库存列表中的“用途 / 版本”列即可打开。
+/// 材料反向制作用途完整清单弹窗，可从库存列表、白名单列表的「用途 / 版本」列或背包右键菜单打开。
 /// </summary>
 internal sealed class UsageDetailModal
 {
@@ -59,7 +59,6 @@ internal sealed class UsageDetailModal
             return;
         }
 
-        // 顶部材料信息概览
         UiFormat.DrawGameIcon(this.plugin.TextureProvider, this.itemIconId, this.itemIsHq, 28f);
         UiFormat.TryCopyItemNameOnClick(this.itemName);
         ImGui.SameLine(0f, UiTheme.Scaled(10f));
@@ -116,7 +115,6 @@ internal sealed class UsageDetailModal
 
     private void DrawUsageTable()
     {
-        // 弹窗内搜索与特殊配方筛选
         ImGui.SetNextItemWidth(UiTheme.Scaled(260f));
         ImGui.InputTextWithHint("##usageSearch"u8, "成品名称、制作职业或成品 ID…"u8, ref this.searchText, 128);
 
@@ -172,7 +170,6 @@ internal sealed class UsageDetailModal
             {
                 ImGui.TableNextRow();
 
-                // 1. 成品图标与名称
                 ImGui.TableNextColumn();
                 UiFormat.DrawGameIcon(this.plugin.TextureProvider, entry.ResultIconId, false, 18f);
                 UiFormat.TryCopyItemNameOnClick(entry.ResultItemName);
@@ -185,7 +182,6 @@ internal sealed class UsageDetailModal
                     ImGui.SetTooltip($"{entry.ResultItemName}\n物品 ID：{entry.ResultItemId}\n左键点击复制成品名称");
                 }
 
-                // 2. 等级 / 版本
                 ImGui.TableNextColumn();
                 var band = MaterialUsageSummary.GetExpansionBand(entry.RecipeLevel);
                 var expShort = MaterialUsageSummary.GetExpansionShortLabel(band);
@@ -193,15 +189,12 @@ internal sealed class UsageDetailModal
                     UiFormat.GetExpansionColor(band),
                     $"{entry.FormatLevelTag()} · {expShort}");
 
-                // 3. 职业
                 ImGui.TableNextColumn();
                 ImGui.TextUnformatted(string.IsNullOrEmpty(entry.CraftJobSummary) ? "-" : entry.CraftJobSummary);
 
-                // 4. 每次消耗
                 ImGui.TableNextColumn();
                 ImGui.TextUnformatted($"×{entry.AmountRequired.ToString(CultureInfo.InvariantCulture)}");
 
-                // 5. 特征标签
                 ImGui.TableNextColumn();
                 if (entry.IsExpert)
                 {

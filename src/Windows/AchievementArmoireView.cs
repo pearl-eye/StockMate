@@ -10,10 +10,9 @@ using StockMate.Presentation;
 namespace StockMate.Windows;
 
 /// <summary>
-/// 一级页面【成就收藏柜】：
-/// 仅展示当前角色已达成的道具奖励成就（覆盖全部 192 个成就界面道具奖励：94 个可入收藏柜 + 98 个坐骑/宠物/鸟甲/幻卡等），
-/// 区分待领取、待存入收藏柜、已领取未使用、疑似丢弃（附失物管理人回购指引）、待确认收藏柜与已入柜/已解锁，
-/// 并支持每行一键定位游戏内对应成就。
+/// 【成就收藏柜】页面：展示当前角色已达成的道具奖励成就，
+/// 区分待领取、待存入收藏柜、已领取待使用、可回购或下落待查、待核对收藏柜及已处理状态，
+/// 并支持定位游戏内对应成就。
 /// </summary>
 internal sealed partial class AchievementArmoireView
 {
@@ -463,7 +462,6 @@ internal sealed partial class AchievementArmoireView
         var itemGap = UiTheme.Scaled(10f);
         var framePadX = ImGui.GetStyle().FramePadding.X * 2f;
 
-        // 第 1 行：搜索 / 范围 / 分类 / 回购商店
         var firstInRow = true;
 
         var searchWidth = UiTheme.Scaled(168f);
@@ -552,7 +550,6 @@ internal sealed partial class AchievementArmoireView
             ImGui.SetTooltip("选择失物管理人的商店分页，查看该页可回购的奖励。");
         }
 
-        // 第 2 行：排序 / 按商店分组 / 重置筛选 / 复制待处理清单
         ImGui.Spacing();
         firstInRow = true;
 

@@ -21,7 +21,6 @@ internal sealed partial class OrganizationView
         this.autoBell.Draw(this.plugin);
         var exec = this.plugin.RetainerOrganization;
 
-        // 第 1 行：独立整理来源复选框 + 快捷预设
         var availableMask = GetAvailableSourceMask(storageTargets);
         var effectiveSources = this.activeSourceScopes & availableMask;
 
@@ -97,12 +96,10 @@ internal sealed partial class OrganizationView
             UiFormat.DrawColoredTextWrapped(UiFormat.ColorWarning, this.cachedSaddleBagHint);
         }
 
-        // 顶部紧凑预期占位预览条（随勾选实时变化！）
         ImGui.Separator();
         this.DrawCompactCapacityStrip();
         ImGui.Separator();
 
-        // 筛选与勾选行
         ImGui.AlignTextToFramePadding();
         ImGui.TextUnformatted("筛选：");
         ImGui.SameLine(0f, UiTheme.Scaled(4f));
@@ -206,7 +203,6 @@ internal sealed partial class OrganizationView
 
         ImGui.EndDisabled();
 
-        // 执行按钮与状态行
         ImGui.BeginDisabled(exec.IsRunning);
         ImGui.Checkbox("搬运后自动排序##orgAutoSortOpt"u8, ref this.orgAutoSortOption);
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
@@ -400,7 +396,6 @@ internal sealed partial class OrganizationView
             ImGui.TableNextRow();
             ImGui.PushID(move.EntryKey);
 
-            // 1. 勾选
             ImGui.TableNextColumn();
             if (move.CanExecute)
             {
@@ -418,7 +413,6 @@ internal sealed partial class OrganizationView
                 UiFormat.DrawColoredText(UiFormat.ColorDanger, "已满");
             }
 
-            // 2. 物品
             ImGui.TableNextColumn();
             UiFormat.DrawGameIcon(this.plugin.TextureProvider, move.IconId, move.IsHq, 18f);
             UiFormat.TryCopyItemNameOnClick(move.DisplayName);
@@ -432,23 +426,18 @@ internal sealed partial class OrganizationView
                 ImGui.SetTooltip($"左键点击复制「{move.DisplayName}」。");
             }
 
-            // 3. 品质
             ImGui.TableNextColumn();
             UiFormat.DrawColoredText(move.IsHq ? UiFormat.ColorHq : UiFormat.ColorMuted, move.IsHq ? "HQ" : "NQ");
 
-            // 4. 数量
             ImGui.TableNextColumn();
             ImGui.TextUnformatted($"{move.TotalQuantity} ({move.SourceSlotCount}格)");
 
-            // 5. 命中规则
             ImGui.TableNextColumn();
             UiFormat.DrawColoredText(UiFormat.ColorGold, move.MatchedRuleName);
 
-            // 6. 搬运路线
             ImGui.TableNextColumn();
             ImGui.TextUnformatted($"{move.SourceName} → {move.TargetRetainerName}");
 
-            // 7. 预计状态
             ImGui.TableNextColumn();
             var manual = RetainerOrganizationService.InvolvesSaddleBag(move);
             switch (move.Effect)

@@ -20,8 +20,8 @@ internal enum WhitelistSortField
 }
 
 /// <summary>
-/// 左侧【工具与策略】下与【功能】【指令】同级的独立【白名单】页。
-/// 支持全套独立筛选（搜索/标记类型/自动结论/来源/版本多选/等级上下限/配方特征）、排序、复选框批量移除与一键清空。
+/// 【白名单】页面：包含物品列表（含内置特殊武器保护组与白名单分组管理、筛选排序与批量操作）、
+/// 装备与爆发药预设与搜索全部物品三个子页。
 /// </summary>
 internal sealed partial class WhitelistView
 {
@@ -171,7 +171,6 @@ internal sealed partial class WhitelistView
         var leftWidth = Math.Clamp(avail.X * 0.21f, UiTheme.Scaled(168f), UiTheme.Scaled(240f));
         var rightWidth = MathF.Max(UiTheme.Scaled(320f), avail.X - leftWidth - UiTheme.Scaled(10f));
 
-        // 左侧窄栏：全部白名单 + 内置特殊武器保护组 + 自定义白名单组
         if (ImGui.BeginChild("StockMateWlGroupsLeftPane"u8, new Vector2(leftWidth, 0f), true, ImGuiWindowFlags.None))
         {
             this.DrawWhitelistGroupsSidebar(store);
@@ -181,7 +180,6 @@ internal sealed partial class WhitelistView
 
         ImGui.SameLine(0f, UiTheme.Scaled(10f));
 
-        // 右侧主区域：选中分组的物品表（或内置特殊武器视图）
         if (ImGui.BeginChild("StockMateWlItemsRightPane"u8, new Vector2(rightWidth, 0f), false, ImGuiWindowFlags.None))
         {
             if (this.IsViewingSpecialWeaponsGroup)
@@ -248,7 +246,6 @@ internal sealed partial class WhitelistView
     {
         var activeAdvCount = this.CountActiveAdvancedFilters();
 
-        // 紧凑主筛选行：搜索 + 排序 + [高级筛选 ▼] + 按需 [重置]
         ImGui.AlignTextToFramePadding();
         ImGui.TextUnformatted("搜索：");
         ImGui.SameLine(0f, UiTheme.Scaled(4f));
@@ -344,7 +341,6 @@ internal sealed partial class WhitelistView
 
     private void DrawAdvancedFiltersPanel()
     {
-        // 高级筛选第 1 行：标记 / 自动建议 / 来源
         ImGui.AlignTextToFramePadding();
         ImGui.TextUnformatted("标记：");
         ImGui.SameLine(0f, UiTheme.Scaled(4f));
@@ -399,7 +395,6 @@ internal sealed partial class WhitelistView
             ImGui.EndCombo();
         }
 
-        // 高级筛选第 2 行：版本 / 等级 / 配方类型
         ImGui.AlignTextToFramePadding();
         ImGui.TextUnformatted("版本：");
         ImGui.SameLine(0f, UiTheme.Scaled(4f));
@@ -466,7 +461,6 @@ internal sealed partial class WhitelistView
         int scopeTotalCount,
         IReadOnlyList<WhitelistRow> visibleRows)
     {
-        // 合并为清爽单行：勾选 + 常用操作 + [更多 ▼]
         if (ImGui.SmallButton("全选当前列表##wlSelAll"u8))
         {
             var changed = false;
@@ -563,7 +557,6 @@ internal sealed partial class WhitelistView
 
         ImGui.EndDisabled();
 
-        // 低频与高危操作收纳至 [更多 ▼]
         ImGui.SameLine(0f, UiTheme.Scaled(6f));
         if (ImGui.SmallButton("更多 ▼##wlMoreOps"u8))
         {

@@ -23,7 +23,7 @@ public enum ExpansionMatchMode
 }
 
 /// <summary>
-/// 分仓规则作用的物品范围：仅制作材料（兼容旧规则默认）或全类型可移动物品。
+/// 用于迁移早期版本分仓规则的物品范围枚举；当前版本规则固定规范为 AllItems，实际范围由五大分类开关与筛选条件决定。
 /// </summary>
 public enum RuleItemScope
 {
@@ -32,8 +32,8 @@ public enum RuleItemScope
 }
 
 /// <summary>
-/// 物品所属的常用大类快捷分组（对应 Lumina ItemUICategory）。
-/// 1..6 为制作材料分组，10..18 为全类型模式常用分类快捷分组。
+/// 分仓规则使用的物品大类分组标识。
+/// 1..6 与 10..16 保留用于迁移早期规则配置；17..20 对应房屋家具、收藏道具、剩余类型与白名单与保护组。
 /// </summary>
 public enum MaterialCategoryGroup
 {
@@ -66,7 +66,7 @@ public enum OrganizationVerdictFilter
 }
 
 /// <summary>
-/// 单条雇员分仓规则：由多个积木条件块组成（不同维度 AND，同维度多选 OR），并可拖入一名或多名雇员组成容量池。
+/// 单条分仓规则：支持按五大物品分类、通用筛选条件与指定物品列表匹配，并可分配一个或多个仓库（雇员仓库或陆行鸟鞍囊）组成容量池。
 /// </summary>
 public sealed partial class RetainerOrganizationRule
 {
@@ -89,7 +89,7 @@ public sealed partial class RetainerOrganizationRule
     public RuleItemScope ItemScope { get; set; } = RuleItemScope.CraftingMaterialsOnly;
 
     /// <summary>
-    /// 拖入该规则下的雇员匿名标识列表（按优先顺序排列；满仓时自动顺延至下一名雇员）。
+    /// 分配给该规则的仓库标识列表（包含雇员匿名标识与陆行鸟鞍囊固定标识），按优先顺序排列，满仓时自动顺延至下一个仓库。
     /// </summary>
     public List<string> AssignedRetainerKeys { get; set; } = [];
 

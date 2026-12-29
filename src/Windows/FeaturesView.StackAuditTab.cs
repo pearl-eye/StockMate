@@ -86,7 +86,6 @@ internal sealed partial class FeaturesView
 
         ImGui.Separator();
 
-        // 第 1 行独立筛选：搜索 / 体检类型 / 涉及范围
         ImGui.AlignTextToFramePadding();
         ImGui.TextUnformatted("搜索：");
         ImGui.SameLine(0f, UiTheme.Scaled(4f));
@@ -173,7 +172,6 @@ internal sealed partial class FeaturesView
             ImGui.EndCombo();
         }
 
-        // 第 2 行：排序 / 仅显示制作材料 / 重置筛选
         ImGui.AlignTextToFramePadding();
         ImGui.TextUnformatted("排序：");
         ImGui.SameLine(0f, UiTheme.Scaled(4f));
@@ -232,7 +230,6 @@ internal sealed partial class FeaturesView
             this.auditOnlyCraftingMaterials = true;
         }
 
-        // 执行过滤与排序
         IEnumerable<StackMergeGroup> query = baseIssues;
         var term = this.auditSearchText.Trim();
         if (term.Length > 0)
@@ -338,7 +335,6 @@ internal sealed partial class FeaturesView
 
         ImGui.Separator();
 
-        // 老版本降质合并可选开关行（默认关闭 + 强制二次确认）
         ImGui.BeginDisabled(stackMerge.IsRunning);
         if (ImGui.Checkbox("允许将 HQ 降为 NQ 后合并##mergeAllowLowerQ"u8, ref this.allowLowerQualityMerge))
         {
@@ -386,7 +382,6 @@ internal sealed partial class FeaturesView
 
         ImGui.EndDisabled();
 
-        // 合并助手快捷勾选行
         var bagEmptySlots = stackMerge.GetLivePlayerBagEmptySlots();
         var visibleMergeable = visible.Where(static g => g.IsAutoMergeSupported && g.IsHq.HasValue).ToList();
         var visibleEligibleMixed = this.allowLowerQualityMerge
@@ -452,7 +447,6 @@ internal sealed partial class FeaturesView
             selectedRequests.Count > 0 ? UiFormat.ColorGold : UiFormat.ColorMuted,
             $"已选 {selectedRequests.Count} 项，预计节省 {selectedSaveSlots} 格{lowerCountText} | 背包空位 {bagEmptySlots} 格");
 
-        // 合并助手执行按钮与半自动选项行
         var canStartMerge = stackMerge.CanStart(selectedRequests, out var mergeBlockedReason);
         ImGui.BeginDisabled(!canStartMerge);
         UiFormat.PushGoldButtonStyle();

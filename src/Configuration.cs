@@ -37,7 +37,7 @@ public enum NativeWindowStylePreset
 }
 
 /// <summary>
-/// StockMate 的持久化配置（规则策略 + 个人白名单与人工覆盖）。
+/// StockMate 的持久化配置模型（界面设置、功能开关、特殊武器、市价、规则策略、白名单覆盖与分仓规则）。
 /// </summary>
 public sealed class Configuration : IPluginConfiguration
 {

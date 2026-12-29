@@ -18,7 +18,6 @@ internal sealed partial class OrganizationView
         var chipGap = UiTheme.Scaled(4f);
         var chipPadX = ImGui.GetStyle().FramePadding.X * 2f;
 
-        // 1. 内置保护组（特殊武器）
         var (swChg, swSave) = this.DrawSubGroupBox(
             "wl_builtin",
             "内置保护组",
@@ -98,7 +97,6 @@ internal sealed partial class OrganizationView
         shouldSave |= swSave;
         ImGui.Spacing();
 
-        // 2. 自定义白名单组
         var allGroups = wlStore.Groups;
         var selectedCount = allGroups.Count(g => rule.WhitelistGroupIds.Contains(g.GroupId, StringComparer.Ordinal));
         var (grpChg, grpSave) = this.DrawSubGroupBox(

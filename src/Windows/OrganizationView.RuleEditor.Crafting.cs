@@ -18,7 +18,6 @@ internal sealed partial class OrganizationView
         var changed = false;
         var shouldSave = false;
 
-        // 1. 制作材料
         var (cChg, cSave) = this.DrawBundleCardBox(
             rule.RuleId,
             "craft",
@@ -37,7 +36,6 @@ internal sealed partial class OrganizationView
         shouldSave |= cSave;
         ImGui.Spacing();
 
-        // 2. 白名单与保护组（内置特殊武器 + 自定义白名单组）
         var (wlChg, wlSave) = this.DrawBundleCardBox(
             rule.RuleId,
             "wl",
@@ -52,7 +50,6 @@ internal sealed partial class OrganizationView
         shouldSave |= wlSave;
         ImGui.Spacing();
 
-        // 3. 收藏道具
         var (colChg, colSave) = this.DrawBundleCardBox(
             rule.RuleId,
             "col",
@@ -67,7 +64,6 @@ internal sealed partial class OrganizationView
         shouldSave |= colSave;
         ImGui.Spacing();
 
-        // 3. 房屋家具
         var (hChg, hSave) = this.DrawBundleCardBox(
             rule.RuleId,
             "house",
@@ -82,7 +78,6 @@ internal sealed partial class OrganizationView
         shouldSave |= hSave;
         ImGui.Spacing();
 
-        // 4. 剩余类型
         var (rChg, rSave) = this.DrawBundleCardBox(
             rule.RuleId,
             "rem",

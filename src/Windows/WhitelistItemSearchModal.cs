@@ -21,9 +21,8 @@ internal sealed record CatalogItemPickerMode(
     bool ExcludeNonMovable = true);
 
 /// <summary>
-/// 【白名单 → 全物品搜索添加】全屏嵌入式面板（同时支持作为分仓规则指定物品选择器复用）：
-/// 支持检索游戏全量物品库（无论当前库存是否持有），可按名称/ID 批量勾选加入白名单或绑定到分仓规则，
-/// 白名单模式下还支持针对任意食物、爆发药、装备一键递归展开其全部制作材料。
+/// 【白名单 → 搜索全部物品】嵌入式面板（亦复用于分仓规则指定物品选择）：
+/// 支持检索游戏全量物品库并批量加入白名单或分仓规则；白名单模式下支持递归展开任意可制作物品的配方材料。
 /// </summary>
 internal sealed class WhitelistItemSearchModal
 {
@@ -108,7 +107,6 @@ internal sealed class WhitelistItemSearchModal
             picker?.IntroText ?? "勾选物品后可批量加入白名单，包括尚未持有的物品。点击「查看材料」可单独选择配方材料。");
         ImGui.Spacing();
 
-        // 第 1 行：唯一搜索框 + 分类快捷切换
         ImGui.AlignTextToFramePadding();
         ImGui.TextUnformatted("搜索：");
         ImGui.SameLine(0f, UiTheme.Scaled(6f));
@@ -131,7 +129,6 @@ internal sealed class WhitelistItemSearchModal
         ImGui.SameLine(0f, UiTheme.Scaled(4f));
         this.DrawCategoryPill("可制作成品", CatalogSearchCategory.CraftableOutputs);
 
-        // 第 2 行：目标白名单组 + 白名单备注（仅白名单模式）+ 快捷勾选与命中统计
         var store = this.plugin.ManualOverrides;
         var activeTargetGroup = store.FindGroup(this.targetGroupId) ?? store.Groups[0];
         this.targetGroupId = activeTargetGroup.GroupId;
@@ -220,7 +217,6 @@ internal sealed class WhitelistItemSearchModal
                 ImGui.TableNextRow();
                 ImGui.PushID((int)item.ItemId);
 
-                // 1. 勾选
                 ImGui.TableNextColumn();
                 var isChecked = this.checkedItemIds.Contains(item.ItemId);
                 if (ImGui.Checkbox("##catChk"u8, ref isChecked))
@@ -235,7 +231,6 @@ internal sealed class WhitelistItemSearchModal
                     }
                 }
 
-                // 2. 物品图标与名称
                 ImGui.TableNextColumn();
                 UiFormat.DrawGameIcon(this.plugin.TextureProvider, item.IconId, false, 18f);
                 UiFormat.TryCopyItemNameOnClick(item.Name);
@@ -259,14 +254,12 @@ internal sealed class WhitelistItemSearchModal
                     ImGui.SetTooltip($"{item.Name}（ID：{item.ItemId}）\n物品等级：{item.ItemLevel}{(item.EquipLevel > 0 ? $" · 装备等级：{item.EquipLevel}" : string.Empty)}\n点击复制物品名称");
                 }
 
-                // 3. 分类 / 装等
                 ImGui.TableNextColumn();
                 var catText = item.ItemLevel > 0
                     ? $"{item.UiCategoryName} · i{item.ItemLevel}"
                     : item.UiCategoryName;
                 UiFormat.DrawColoredText(UiFormat.ColorMuted, catText);
 
-                // 4. 当前库存
                 ImGui.TableNextColumn();
                 if (ownedMap.TryGetValue(item.ItemId, out var qty) && qty > 0)
                 {
@@ -277,7 +270,6 @@ internal sealed class WhitelistItemSearchModal
                     UiFormat.DrawColoredText(UiFormat.ColorMuted, "未持有");
                 }
 
-                // 5. 状态
                 ImGui.TableNextColumn();
                 if (isSelectedTarget)
                 {
@@ -288,7 +280,6 @@ internal sealed class WhitelistItemSearchModal
                     UiFormat.DrawColoredText(UiFormat.ColorMuted, "-");
                 }
 
-                // 6. 快捷操作
                 ImGui.TableNextColumn();
                 if (picker is not null)
                 {
@@ -357,7 +348,6 @@ internal sealed class WhitelistItemSearchModal
 
         ImGui.Spacing();
 
-        // 底部操作栏
         var selectedCount = this.checkedItemIds.Count;
         ImGui.BeginDisabled(selectedCount == 0);
         UiFormat.PushGoldButtonStyle();

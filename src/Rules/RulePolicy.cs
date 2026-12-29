@@ -122,7 +122,7 @@ public sealed class RulePolicy
     };
 
     /// <summary>
-    /// 每次策略被修改（换档、改权重、重置默认）时递增，供知识库递归评估缓存自动失效。
+    /// 每次策略参数变更（调整档位、修改来源难度、修改判定阈值、修改金币购买设置或重置默认）时递增，供知识库递归评估缓存自动失效。
     /// </summary>
     public int Revision { get; private set; } = 1;
 

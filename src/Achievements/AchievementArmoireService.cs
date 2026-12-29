@@ -16,11 +16,8 @@ namespace StockMate.Achievements;
 
 /// <summary>
 /// 成就奖励与收藏柜检索服务：
-/// 1) 从本地游戏表构建全部 192 个「成就界面道具奖励」目录（含 94 个可入收藏柜装备与 98 个坐骑/宠物/鸟甲/幻卡等其他道具，以及失物管理人回购信息）；
-/// 2) 复用共享全容器持有读取器与共享成就读取器，评估每个道具奖励的领取、入柜、持有与解锁状态；
-/// 3) 生成「待领取 / 待存入收藏柜 / 已领取未使用 / 疑似丢弃可回购 / 待确认收藏柜 / 已入收藏柜 / 已解锁」分类报告；
-/// 4) 支持调用 AgentAchievement.OpenById 一键定位到游戏内对应成就。
-/// 全程只读本地游戏状态与数据表，不会自动领取奖励或移动任何物品。
+/// 从本地游戏表动态构建道具奖励成就目录与回购商店信息，结合角色容器持有状态、成就完成与领取状态以及消耗品解锁状态生成分类报告，
+/// 并支持请求角色成就数据及打开或定位游戏内成就界面；不会自动领取奖励或移动任何物品。
 /// </summary>
 public sealed class AchievementArmoireService
 {
@@ -33,7 +30,6 @@ public sealed class AchievementArmoireService
     /// <summary>奖励领取位图字节长度（26 字节 = 208 位，当前国服版本有效索引为 0~197）。</summary>
     private const int RewardBitmapByteLength = 26;
 
-    /// <summary>奖励领取位图可用位数（26 字节 × 8）。</summary>
     private const int RewardBitmapCapacityBits = RewardBitmapByteLength * 8;
 
     private const string RepurchaseShopNamePrefix = "再次购买成就报酬";
@@ -67,7 +63,7 @@ public sealed class AchievementArmoireService
         this.achievementReader = achievementReader;
     }
 
-    /// <summary>是否已成功读取到当前角色的成就完成位图（需先请求成就列表或打开过游戏内成就界面）。</summary>
+    /// <summary>是否拥有可用的当前角色成就数据（游戏实时已加载或存在本地持久化缓存）。</summary>
     public bool IsAchievementDataLoaded => this.achievementReader.IsLoaded;
 
     /// <summary>是否正在等待服务端返回角色成就数据。</summary>
@@ -108,7 +104,7 @@ public sealed class AchievementArmoireService
         this.lastEvaluatedSnapshotRevision = -1;
     }
 
-    /// <summary>进入本页时自动请求一次成就数据（复用共享成就读取器）。</summary>
+    /// <summary>按节流策略自动请求角色成就数据（最多重试 3 次，实时已加载时同步本地缓存）。</summary>
     public void EnsureAchievementDataRequested()
     {
         this.HandleCharacterChangeIfNeeded();
@@ -447,7 +443,7 @@ public sealed class AchievementArmoireService
         var liveUnlockedIds = new List<uint>();
         var observedLiveUnlock = false;
 
-        // 复用共享全容器持有定位器（收藏柜单独按 InArmoire 判定，不重复混入 HeldLocations，与历史语义一致）。
+        // 收藏柜单独按 InArmoire 字段判定，不混入 HeldLocations。
         var ownership = this.ownershipReader.Capture(
             nowUtc,
             filterItemIds: achievementLoaded ? data.ItemIds : [],

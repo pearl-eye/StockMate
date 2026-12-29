@@ -19,7 +19,6 @@ internal sealed partial class InventoryView
         var rowRightEdge = ImGui.GetWindowPos().X + ImGui.GetWindowContentRegionMax().X;
         var itemGap = UiTheme.Scaled(10f);
 
-        // 第 1 行：基础定位（搜索、雇员、品质、来源、整理建议、重要值）
         var firstInRow = true;
         this.DrawSearchFilter(ref firstInRow, rowRightEdge, itemGap);
         if (this.scope == InventoryScope.Retainer)
@@ -32,7 +31,6 @@ internal sealed partial class InventoryView
         this.DrawVerdictFilter(ref firstInRow, rowRightEdge, itemGap);
         this.DrawImportanceScoreFilter(ref firstInRow, rowRightEdge, itemGap);
 
-        // 第 2 行：配方与状态（版本、配方等级、配方特征、个人标记、堆叠、市场特征）
         ImGui.Spacing();
         firstInRow = true;
         this.DrawExpansionFilter(ref firstInRow, rowRightEdge, itemGap);
@@ -45,7 +43,6 @@ internal sealed partial class InventoryView
             this.DrawMarketFeatureFilter(ref firstInRow, rowRightEdge, itemGap);
         }
 
-        // 第 3 行：排序、范围开关与重置筛选
         ImGui.Spacing();
         firstInRow = true;
         this.DrawSortControls(ref firstInRow, rowRightEdge, itemGap);

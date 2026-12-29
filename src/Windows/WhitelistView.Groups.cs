@@ -51,7 +51,6 @@ internal sealed partial class WhitelistView
         UiFormat.PopButtonStyle();
         ImGui.Spacing();
 
-        // 全部白名单总览
         var isAllSelected = string.IsNullOrEmpty(this.activeGroupFilterId);
         if (DrawSidebarGroupRow("wlGrpAll", "全部记录", store.Count, isAllSelected))
         {
@@ -62,7 +61,6 @@ internal sealed partial class WhitelistView
         ImGui.Separator();
         ImGui.Spacing();
 
-        // 内置保护组：特殊武器
         UiFormat.DrawColoredText(UiFormat.ColorMuted, "内置保护组");
         var ownedSwCount = this.CountOwnedSpecialWeapons();
         var swProtOn = this.plugin.Configuration.AutoProtectSpecialWeapons;
@@ -82,7 +80,6 @@ internal sealed partial class WhitelistView
         ImGui.Separator();
         ImGui.Spacing();
 
-        // 自定义白名单组
         var groups = store.Groups;
         UiFormat.DrawColoredText(UiFormat.ColorMuted, $"白名单分组 ({groups.Count})");
         int? pendingMoveFrom = null;
@@ -260,7 +257,6 @@ internal sealed partial class WhitelistView
             "受保护的物品无法在库存页进行 npc商店售卖或丢弃。标记为「强制可精简」可单独取消自动保护。");
         ImGui.Spacing();
 
-        // 筛选行：搜索 + 系列分组
         ImGui.AlignTextToFramePadding();
         ImGui.TextUnformatted("搜索：");
         ImGui.SameLine(0f, UiTheme.Scaled(4f));
@@ -438,7 +434,6 @@ internal sealed partial class WhitelistView
 
     private void DrawGroupCrudModals(ManualOverrideStore store)
     {
-        // 新建分组
         if (this.requestCreateGroupPopup)
         {
             ImGui.OpenPopup(CreateGroupPopupId);
@@ -479,7 +474,6 @@ internal sealed partial class WhitelistView
             ImGui.EndPopup();
         }
 
-        // 重命名分组
         if (this.requestRenameGroupPopup)
         {
             ImGui.OpenPopup(RenameGroupPopupId);
@@ -522,7 +516,6 @@ internal sealed partial class WhitelistView
             ImGui.EndPopup();
         }
 
-        // 删除分组
         if (this.requestDeleteGroupPopup)
         {
             ImGui.OpenPopup(DeleteGroupPopupId);

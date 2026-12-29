@@ -17,7 +17,6 @@ internal sealed partial class OrganizationView
         var shouldSave = false;
         var boxWidth = MathF.Max(UiTheme.Scaled(260f), ImGui.GetContentRegionAvail().X - UiTheme.Scaled(8f));
 
-        // 区块 1：物品类型（五大可折叠分类卡：制作材料 / 白名单与保护组 / 收藏道具 / 房屋家具 / 剩余类型）
         var (catChanged, catSave) = DrawRuleSectionBox(
             "1. 物品类型",
             "可多选，符合任一类型即可",
@@ -27,7 +26,6 @@ internal sealed partial class OrganizationView
         shouldSave |= catSave;
         ImGui.Spacing();
 
-        // 区块 2：缩小范围（可选，未填写时默认折叠，仅保留名称关键词与物品等级过滤）
         var hasNarrow = rule.HasUniversalFilterConditions;
         var narrowExpanded = hasNarrow || this.expandedNarrowRuleIds.Contains(rule.RuleId);
         var (genChanged, genSave) = DrawRuleSectionBox(
@@ -54,7 +52,6 @@ internal sealed partial class OrganizationView
         shouldSave |= genSave;
         ImGui.Spacing();
 
-        // 区块 3：指定物品直通（直接命中，无需满足上方条件）
         var (pinChanged, pinSave) = DrawRuleSectionBox(
             "3. 指定物品",
             "忽略本条规则的筛选条件，仍按规则顺序分仓",
@@ -179,7 +176,7 @@ internal sealed partial class OrganizationView
         var innerWidth = MathF.Max(UiTheme.Scaled(200f), boxWidth - (padX * 2f));
         var innerRight = boxMin.X + boxWidth - padX;
 
-        // 标题行：大类启用开关（全高按钮，与右侧折叠箭头等高对齐）+ 状态提示 + 右上角大类折叠按钮
+        // 使用全高按钮，与右侧折叠箭头保持等高。
         if (DrawToggleChip($"{title}##bnd_{bundleKey}", selected, compact: false))
         {
             var nextSelected = !selected;
@@ -293,7 +290,6 @@ internal sealed partial class OrganizationView
         ImGui.SetCursorScreenPos(new Vector2(boxMin.X + padX, boxMin.Y + padY));
         ImGui.BeginGroup();
 
-        // 标题行：左侧小类标题与计数，右侧对齐 [全选] [清空]（可选附带折叠箭头）
         UiFormat.DrawColoredText(UiFormat.ColorTextSoft, title);
         if (!string.IsNullOrEmpty(subtitle))
         {
@@ -432,7 +428,6 @@ internal sealed partial class OrganizationView
         var shouldSave = false;
         var gap = UiTheme.Scaled(10f);
 
-        // 第 1 行：名称关键词 + 物品等级区间（窄窗自动换行）
         ImGui.AlignTextToFramePadding();
         UiFormat.DrawColoredText(UiFormat.ColorMuted, "名称关键词：");
         ImGui.SameLine(0f, UiTheme.Scaled(4f));

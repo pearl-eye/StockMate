@@ -9,8 +9,8 @@ using StockMate.Knowledge;
 namespace StockMate.Windows;
 
 /// <summary>
-/// 【白名单 → 版本装备 / 爆发药预设】全屏嵌入式面板。
-/// 左侧按分类选择目标版本装备、爆发药或历代新手最高绿装，右侧实时递归展开全部子配方材料并一键加入白名单。
+/// 【白名单 → 装备与爆发药预设】嵌入式面板：
+/// 左侧按分类选择当前版本装备、战斗药水与生产采集药茶或历代满级制作装备预设，右侧递归展开配方材料并批量加入白名单。
 /// </summary>
 internal sealed class WhitelistPresetModal
 {
@@ -66,7 +66,6 @@ internal sealed class WhitelistPresetModal
         var footerHeight = UiTheme.Scaled(64f);
         var bodyHeight = MathF.Max(UiTheme.Scaled(220f), ImGui.GetContentRegionAvail().Y - footerHeight);
 
-        // 左侧预设分类列表
         if (ImGui.BeginChild("StockMatePresetLeftPane"u8, new Vector2(LeftPaneWidth, bodyHeight), true, ImGuiWindowFlags.None))
         {
             this.DrawPresetListPane(presets);
@@ -76,7 +75,6 @@ internal sealed class WhitelistPresetModal
 
         ImGui.SameLine(0f, UiTheme.Scaled(10f));
 
-        // 右侧材料预览与选项区
         var selected = presets.FirstOrDefault(p => string.Equals(p.PresetId, this.selectedPresetId, StringComparison.Ordinal))
             ?? presets[0];
         this.selectedPresetId = selected.PresetId;
@@ -188,7 +186,6 @@ internal sealed class WhitelistPresetModal
 
         ImGui.Separator();
 
-        // 递归展开选项行
         var optionsChanged = false;
         if (ImGui.Checkbox("显示制作半成品所需的材料##prSub"u8, ref this.includeSubRecipes))
         {
@@ -239,7 +236,6 @@ internal sealed class WhitelistPresetModal
             this.EnsureExpandedMaterials(preset);
         }
 
-        // 材料筛选与快捷勾选行
         var store = this.plugin.ManualOverrides;
         var ownedMap = this.plugin.Inventory.GetOwnedQuantityByItem();
         var term = this.materialSearchText.Trim();
@@ -324,7 +320,6 @@ internal sealed class WhitelistPresetModal
             ImGui.TableNextRow();
             ImGui.PushID((int)mat.ItemId);
 
-            // 1. 勾选
             ImGui.TableNextColumn();
             var isChecked = this.checkedMaterialIds.Contains(mat.ItemId);
             if (ImGui.Checkbox("##pmChk"u8, ref isChecked))
@@ -339,7 +334,6 @@ internal sealed class WhitelistPresetModal
                 }
             }
 
-            // 2. 材料图标与名称
             ImGui.TableNextColumn();
             UiFormat.DrawGameIcon(this.plugin.TextureProvider, mat.IconId, false, 18f);
             UiFormat.TryCopyItemNameOnClick(mat.DisplayName);
@@ -365,14 +359,12 @@ internal sealed class WhitelistPresetModal
                 ImGui.SetTooltip($"{mat.DisplayName}（ID：{mat.ItemId}）{sampleText}\n点击复制物品名称");
             }
 
-            // 3. 层级角色
             ImGui.TableNextColumn();
             var roleColor = mat.IsDirectIngredient
                 ? (mat.IsIntermediateCraftable ? UiFormat.ColorAccent : UiFormat.ColorSuccess)
                 : UiFormat.ColorMuted;
             UiFormat.DrawColoredText(roleColor, mat.FormatRoleBadge());
 
-            // 4. 覆盖成品数
             ImGui.TableNextColumn();
             ImGui.TextUnformatted($"{mat.UsedByTargetCount} 件");
             if (ImGui.IsItemHovered() && mat.SampleTargetNames.Count > 0)
@@ -380,7 +372,6 @@ internal sealed class WhitelistPresetModal
                 ImGui.SetTooltip($"可制作：{string.Join("、", mat.SampleTargetNames)}{(mat.UsedByTargetCount > mat.SampleTargetNames.Count ? $" 等 {mat.UsedByTargetCount} 件" : string.Empty)}");
             }
 
-            // 5. 当前库存
             ImGui.TableNextColumn();
             if (ownedMap.TryGetValue(mat.ItemId, out var qty) && qty > 0)
             {
@@ -391,7 +382,6 @@ internal sealed class WhitelistPresetModal
                 UiFormat.DrawColoredText(UiFormat.ColorMuted, "未持有");
             }
 
-            // 6. 白名单状态
             ImGui.TableNextColumn();
             if (isProtected)
             {

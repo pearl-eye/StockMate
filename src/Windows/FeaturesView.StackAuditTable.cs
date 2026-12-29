@@ -48,7 +48,6 @@ internal sealed partial class FeaturesView
             ImGui.TableNextRow();
             ImGui.PushID($"{group.ItemId}_{(int)group.IssueKind}_{(group.IsHq.HasValue ? (group.IsHq.Value ? 1 : 0) : 2)}");
 
-            // 1. 勾选
             ImGui.TableNextColumn();
             var mixedEligible = false;
             var mixedBlockedReason = string.Empty;
@@ -124,7 +123,6 @@ internal sealed partial class FeaturesView
                 }
             }
 
-            // 2. 物品
             ImGui.TableNextColumn();
             UiFormat.DrawGameIcon(this.plugin.TextureProvider, group.IconId, group.IsHq == true, 18f);
             UiFormat.TryCopyItemNameOnClick(group.DisplayName);
@@ -138,7 +136,6 @@ internal sealed partial class FeaturesView
                 ImGui.SetTooltip($"{group.DisplayName}（ID：{group.ItemId}，堆叠上限 {group.StackSize}）\n\n{group.FormatTooltip()}\n点击鼠标左键复制物品名称");
             }
 
-            // 3. 品质
             ImGui.TableNextColumn();
             var qColor = group.IsHq switch
             {
@@ -148,7 +145,6 @@ internal sealed partial class FeaturesView
             };
             UiFormat.DrawColoredText(qColor, group.QualityLabel);
 
-            // 4. 体检类型
             ImGui.TableNextColumn();
             var kColor = group.IssueKind switch
             {
@@ -158,18 +154,15 @@ internal sealed partial class FeaturesView
             };
             UiFormat.DrawColoredText(kColor, group.FormatIssueKindLabel());
 
-            // 5. 当前占格 -> 最少
             ImGui.TableNextColumn();
             ImGui.TextUnformatted($"{group.CurrentSlotCount} 格 → {group.MinSlotsNeeded} 格");
 
-            // 6. 可省格数
             ImGui.TableNextColumn();
             var saveText = group.IssueKind == StackAuditIssueKind.MixedQualitySplit
                 ? $"{group.SaveableSlots} 格"
                 : $"{group.SaveableSlots} 格";
             UiFormat.DrawColoredText(UiFormat.ColorGold, saveText);
 
-            // 7. 汇入目标（支持跨处分散与已启用降质的 NQ+HQ 双占格自选目标位置）
             ImGui.TableNextColumn();
             if (group.IssueKind == StackAuditIssueKind.MixedQualitySplit)
             {
@@ -257,7 +250,6 @@ internal sealed partial class FeaturesView
                 ImGui.EndDisabled();
             }
 
-            // 8. 全部分布位置
             ImGui.TableNextColumn();
             ImGui.TextUnformatted(group.FormatDistributionSummary());
             if (ImGui.IsItemHovered())

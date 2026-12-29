@@ -24,7 +24,7 @@ public sealed class ManualItemOverrideEntry
     public uint ItemId { get; set; }
 
     /// <summary>
-    /// 永久保护白名单：禁止勾选、卖店与丢弃，且一键全选 / 一键勾选【可精简】及批量执行器均硬拦截跳过。
+    /// 是否处于白名单永久保护状态（与 GroupIds 非空保持同步）：禁止勾选、npc商店售卖与丢弃，批量勾选与清理执行器均自动跳过。
     /// </summary>
     public bool IsProtected { get; set; }
 
@@ -34,7 +34,7 @@ public sealed class ManualItemOverrideEntry
     public List<string> GroupIds { get; set; } = [];
 
     /// <summary>
-    /// 人工覆盖结论：覆盖自动规则给出的“可精简 / 建议保留”，悬停仍同时展示原自动结论对照。
+    /// 人工覆盖结论：覆盖自动规则得出的获取难度结论，悬停提示中仍保留原自动结论对照。
     /// </summary>
     public ManualVerdictOverride VerdictOverride { get; set; } = ManualVerdictOverride.None;
 
@@ -254,8 +254,8 @@ public sealed partial class ManualOverrideStore
     }
 
     /// <summary>
-    /// 批量加入永久保护白名单并可选追加来源备注（如“预设：i770 宫廷爱人战职绿装”）。
-    /// 不会覆盖已有自定义备注，仅在备注为空或尚未包含相同标签时温和追加。
+    /// 将物品批量加入默认白名单分组并可选追加来源备注（如“预设：物品等级 770 宫廷爱人”）。
+    /// 保留已有自定义备注，仅在备注为空或尚未包含相同标签时追加。
     /// </summary>
     public (int NewlyProtectedCount, int AlreadyProtectedCount, int NotesUpdatedCount) AddProtectedRangeWithNote(
         IEnumerable<uint> itemIds,
@@ -443,7 +443,7 @@ public sealed partial class ManualOverrideStore
 }
 
 /// <summary>
-/// 将个人白名单与人工覆盖叠加到自动评估结果上，并同时保留原自动结论与证据对照。
+/// 叠加个人白名单、特殊武器自动保护与人工覆盖后的最终判定结果，并在详细提示中保留原自动结论与来源依据。
 /// </summary>
 public readonly record struct AppliedManualResult(
     VerdictResult EffectiveVerdict,

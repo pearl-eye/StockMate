@@ -36,7 +36,6 @@ internal sealed partial class AchievementArmoireView
             return this.cachedVisibleEntries;
         }
 
-        // 仅纳入当前角色已达成的成就（未达成成就不展示）
         IEnumerable<AchievementRewardStatus> query = report.Entries.Where(static s => s.Completed);
 
         query = this.scopeFilter switch
@@ -372,7 +371,6 @@ internal sealed partial class AchievementArmoireView
         ImGui.TableNextRow();
         ImGui.PushID((int)entry.AchievementId);
 
-        // 1. 状态
         ImGui.TableNextColumn();
         ImGui.AlignTextToFramePadding();
         UiFormat.DrawColoredText(GetStateColor(status.State), GetStateLabel(status));
@@ -381,7 +379,6 @@ internal sealed partial class AchievementArmoireView
             ImGui.SetTooltip(GetStateTooltip(status));
         }
 
-        // 2. 奖励道具（20px 居中图标 + 道具名 + 收藏柜/类型标注）
         ImGui.TableNextColumn();
         var cellTopY = ImGui.GetCursorPosY();
         var iconOffsetY = MathF.Max(0f, (rowHeight - UiTheme.Scaled(20f)) * 0.5f);
@@ -416,7 +413,6 @@ internal sealed partial class AchievementArmoireView
             ImGui.SetTooltip($"{entry.ItemName}{uiCat}{storeInfo}\n左键点击复制道具名称");
         }
 
-        // 3. 成就
         ImGui.TableNextColumn();
         ImGui.AlignTextToFramePadding();
         ImGui.TextUnformatted(entry.AchievementName);
@@ -427,7 +423,6 @@ internal sealed partial class AchievementArmoireView
                 $"{entry.AchievementName}\n{entry.CategoryPath} · {entry.Points} 点{description}\n奖励状态：{GetStateLabel(status)}");
         }
 
-        // 4. 分类
         ImGui.TableNextColumn();
         ImGui.AlignTextToFramePadding();
         if (entry.CategoryPath.Length > 0)
@@ -444,7 +439,6 @@ internal sealed partial class AchievementArmoireView
             ImGui.SetTooltip($"{entry.KindName}\n{entry.CategoryName}\n成就点：{entry.Points}");
         }
 
-        // 5. 当前持有
         ImGui.TableNextColumn();
         ImGui.AlignTextToFramePadding();
         if (status.HeldLocations.Count > 0)
@@ -480,12 +474,10 @@ internal sealed partial class AchievementArmoireView
             UiFormat.DrawColoredText(UiFormat.ColorMuted, "-");
         }
 
-        // 6. 处理建议 / 回购信息
         ImGui.TableNextColumn();
         ImGui.AlignTextToFramePadding();
         this.DrawAdviceCell(status);
 
-        // 7. 一键定位游戏内对应成就
         ImGui.TableNextColumn();
         bool locateClicked;
         if (status.State == AchievementRewardState.Unclaimed)

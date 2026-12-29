@@ -275,8 +275,8 @@ public static class WhitelistPresetCatalogBuilder
 
         if (tinctures.Count > 0)
         {
-            // 当前版本最新 4 档爆发药全部展示（例如 4级/3级/2级/1级宝药），
-            // 再补充上一大版本最高爆发药（如 8级幻药）供绝本/旧高难玩家选用。
+            // 展示最新爆发药系列的全部档位（至少前 4 档），
+            // 并补充最多 2 个旧系列各自的最高档爆发药，供绝境战与旧版本高难度副本选用。
             var selectedTiers = new List<IGrouping<uint, CatalogItemEntry>>();
             var topSeriesSuffix = ExtractTinctureFamilySuffix(tinctures[0].Select(static i => i.Name).ToList());
             var addedLegacyFamilies = new HashSet<string>(StringComparer.Ordinal);
@@ -532,7 +532,7 @@ public static class WhitelistPresetCatalogBuilder
             return string.Empty;
         }
 
-        // 先找出现次数最多的 2 字词根，再尽可能向右延伸（只要覆盖率保持 >= 75%，就能把“宫廷”自动延展到“宫廷爱人”、“雀翎”延展到“雀翎巧匠”）
+        // 先找出现次数最多的 2 字词根，再按候选覆盖率（初筛 >= 40%，延续 >= 65% 或匹配巧匠/大地分支）向右延伸。
         var seed = countsByLength
             .Where(static kv => kv.Key.Length == 2)
             .OrderByDescending(static kv => kv.Value)
@@ -561,13 +561,13 @@ public static class WhitelistPresetCatalogBuilder
                 break;
             }
 
-            // 如果去掉“之”字尾则停止（避免把“宫廷爱人之”当作系列名）
+            // 延伸候选以“之”字结尾时停止，避免将“宫廷爱人之”当作系列名。
             if (next.Key.EndsWith('之'))
             {
                 break;
             }
 
-            // 只有当延伸后的最长候选依然代表主分支（>= 65% 或明显拆分出“雀翎巧匠”/“雀翎大地”等对称双分支）时才继续
+            // 仅当频次最高的下一位候选覆盖率 >= 65%，或匹配“巧匠”“大地”等双分支后缀时继续延伸。
             if (next.Value * 100 >= currentCount * 65
                 || next.Key.EndsWith("巧匠", StringComparison.Ordinal)
                 || next.Key.EndsWith("大地", StringComparison.Ordinal)
@@ -583,7 +583,7 @@ public static class WhitelistPresetCatalogBuilder
             }
         }
 
-        // 防止停在半截“雀翎巧”上：若未能收束到完整词，回退一位
+        // 若初始 2 字词根以“之”字结尾，截去末尾“之”字并重新统计匹配数量。
         if (current.EndsWith('之'))
         {
             current = current[..^1];

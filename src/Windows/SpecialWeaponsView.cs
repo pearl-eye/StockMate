@@ -142,7 +142,6 @@ internal sealed partial class SpecialWeaponsView
         UiFormat.DrawColoredText(UiFormat.ColorMuted, "查询范围：");
         ImGui.SameLine(0f, UiTheme.Scaled(4f));
 
-        // 1. 成就状态
         if (report.AchievementDataLive)
         {
             UiFormat.DrawColoredText(UiFormat.ColorSuccess, "成就（实时）");
@@ -196,7 +195,6 @@ internal sealed partial class SpecialWeaponsView
 
         DrawPipeSeparator();
 
-        // 2. 收藏柜
         if (report.CabinetDataLive)
         {
             UiFormat.DrawColoredText(UiFormat.ColorSuccess, "收藏柜（实时）");
@@ -212,7 +210,6 @@ internal sealed partial class SpecialWeaponsView
 
         DrawPipeSeparator();
 
-        // 3. 投影台
         if (report.GlamourDresserDataLive)
         {
             UiFormat.DrawColoredText(UiFormat.ColorSuccess, "投影台（实时）");
@@ -228,7 +225,6 @@ internal sealed partial class SpecialWeaponsView
 
         DrawPipeSeparator();
 
-        // 4. 雇员缓存
         var retainerColor = report.CachedRetainerCount > 0 ? UiFormat.ColorTextSoft : UiFormat.ColorMuted;
         UiFormat.DrawColoredText(
             retainerColor,
