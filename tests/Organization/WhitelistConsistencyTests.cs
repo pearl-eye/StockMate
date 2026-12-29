@@ -15,6 +15,32 @@ public sealed class WhitelistConsistencyTests
     private const string SecondCharacter = "character-b";
 
     [Fact]
+    public void CountsFollowGroupMembershipsAndManualOverrides()
+    {
+        var items = new ManualOverrideStore();
+        var group = items.CreateGroup("材料").GroupId;
+        Assert.Equal(0, items.GetGroupItemCount(group));
+        items.SetVerdictOverride(1001, ManualVerdictOverride.ForceLowDifficulty);
+        Assert.Equal(1, items.VerdictOverrideCount);
+        items.AddRangeToGroup([1001, 1002, 1002], group);
+        items.AddRangeToGroup([1001], Default);
+        Assert.Equal(0, items.VerdictOverrideCount);
+        Assert.Equal(2, items.ProtectedCount);
+        Assert.Equal(1, items.GetGroupItemCount(Default));
+        Assert.Equal(2, items.GetGroupItemCount(group));
+
+        items.SetVerdictOverride(1002, ManualVerdictOverride.ForceHighDifficulty);
+        items.DeleteGroup(group);
+        Assert.Equal(0, items.GetGroupItemCount(group));
+        Assert.Equal(1, items.ProtectedCount);
+        Assert.Equal(1, items.VerdictOverrideCount);
+        items.ClearAll();
+        Assert.Equal(0, items.ProtectedCount);
+        Assert.Equal(0, items.VerdictOverrideCount);
+        Assert.Equal(0, items.GetGroupItemCount(Default));
+    }
+
+    [Fact]
     public void DeleteUpdatesAllCharactersIncludingDisabledAndHiddenSelections()
     {
         var rules = new RetainerOrganizationStore();

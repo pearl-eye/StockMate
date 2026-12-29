@@ -52,6 +52,9 @@ internal sealed partial class InventoryView
 
     public int SelectedCount => this.model.SelectedCount;
 
+    private bool HasSuggestions => this.plugin.Knowledge.IsReady
+        && (this.model.AllRows.Count == 0 || this.model.AllRows[0].IsKnowledgeReady);
+
     public void FocusItem(uint itemId)
         => this.model.FocusItem(itemId, this.plugin.Knowledge.GetProfile(itemId).IsMaterialInScope);
 
@@ -103,7 +106,9 @@ internal sealed partial class InventoryView
             }
             else if (this.model.OnlyCraftingMaterials && this.model.Stats.MaterialCount == 0)
             {
-                ImGui.TextWrapped("这里没有制作材料。取消勾选“仅显示制作材料”可查看其他物品。");
+                ImGui.TextWrapped(this.HasSuggestions
+                    ? "这里没有制作材料。取消勾选“仅显示制作材料”可查看其他物品。"
+                    : "取消勾选“仅显示制作材料”可浏览库存。");
             }
             else
             {
@@ -137,11 +142,13 @@ internal sealed partial class InventoryView
             inventory.RequestImmediateRefresh();
         }
 
-        if (!this.plugin.Knowledge.IsReady)
+        if (!this.HasSuggestions)
         {
             UiFormat.DrawColoredText(
                 UiFormat.ColorWarning,
-                "正在加载配方和整理建议…");
+                this.plugin.Knowledge.HasFailed
+                    ? "配方和整理建议加载失败，无法售卖或丢弃。请重新加载插件。"
+                    : "正在加载配方和整理建议，暂时无法售卖或丢弃。");
         }
 
         if (this.scope == InventoryScope.PremiumSaddleBag
@@ -309,7 +316,7 @@ internal sealed partial class InventoryView
 
         UiFormat.DrawInlineVerticalDivider(UiTheme.Scaled(12f));
 
-        var disableDisposalButtons = !hasSelection || anyAutomationRunning;
+        var disableDisposalButtons = !hasSelection || anyAutomationRunning || !this.HasSuggestions;
         ImGui.BeginDisabled(disableDisposalButtons);
 
         if (this.scope == InventoryScope.Retainer)
@@ -402,6 +409,7 @@ internal sealed partial class InventoryView
         }
 
         ImGui.SameLine();
+        ImGui.BeginDisabled(!this.HasSuggestions);
         if (ImGui.SmallButton("勾选可精简物品"u8))
         {
             this.model.SelectLowDifficultyVisible(visibleRows);
@@ -412,6 +420,7 @@ internal sealed partial class InventoryView
         {
             ImGui.SetTooltip("勾选当前列表中所有可精简的物品，自动跳过受保护的物品。");
         }
+        ImGui.EndDisabled();
 
         ImGui.SameLine();
         if (ImGui.SmallButton("反向选择"u8))

@@ -57,7 +57,7 @@ internal sealed class DisposalConfirmModal
         Func<IReadOnlyList<InventoryRowViewModel>>? getRows = null,
         Func<int>? unselectHighValue = null)
     {
-        if (selectedRows.Count == 0)
+        if (!this.plugin.Knowledge.IsReady || selectedRows.Count == 0 || selectedRows.Any(static row => !row.IsKnowledgeReady))
         {
             return;
         }
@@ -109,9 +109,7 @@ internal sealed class DisposalConfirmModal
         UiFormat.DrawColoredText(isSell ? UiFormat.ColorWarning : UiFormat.ColorDanger, title);
         ImGui.Separator();
 
-        var actionableRows = isSell
-            ? this.rows.Where(static row => !row.IsProtected && row.CanSellToNpc).ToList()
-            : this.rows.Where(static row => !row.IsProtected && !row.IsIndisposable).ToList();
+        var actionableRows = this.rows.Where(row => row.CanDispose(isSell)).ToList();
         var protectedSkippedCount = this.rows.Count(static row => row.IsProtected);
         var skippedCount = this.rows.Count - actionableRows.Count;
         var totalActionableQuantity = actionableRows.Sum(static row => row.TotalQuantity);
@@ -204,7 +202,12 @@ internal sealed class DisposalConfirmModal
 
         string blockedReason;
         bool canStart;
-        if (actionableRows.Count == 0)
+        if (!this.plugin.Knowledge.IsReady)
+        {
+            canStart = false;
+            blockedReason = "整理建议暂不可用。";
+        }
+        else if (actionableRows.Count == 0)
         {
             canStart = false;
             blockedReason = isSell
@@ -376,9 +379,7 @@ internal sealed class DisposalConfirmModal
             this.rows = this.getRows?.Invoke() ?? [];
             this.lastRiskSnapshot = BuildRiskSnapshot(this.rows);
             this.riskRevision++;
-            items = isSell
-                ? this.rows.Where(static row => !row.IsProtected && row.CanSellToNpc).ToList()
-                : this.rows.Where(static row => !row.IsProtected && !row.IsIndisposable).ToList();
+            items = this.rows.Where(row => row.CanDispose(isSell)).ToList();
             if (items.Count == 0)
             {
                 this.plugin.PrintNotice($"已取消勾选 {count} 项高市价物品，清单中已无可处理的物品。");
@@ -456,7 +457,7 @@ internal sealed class DisposalConfirmModal
 
         foreach (var row in this.rows)
         {
-            var willSkip = row.IsProtected || (isSell ? !row.CanSellToNpc : row.IsIndisposable);
+            var willSkip = !row.CanDispose(isSell);
             var isRisky = !willSkip && row.Verdict.Verdict != RuleVerdict.LowDifficulty;
 
             ImGui.TableNextRow();

@@ -190,16 +190,8 @@ public sealed partial class ManualOverrideStore
             return 0;
         }
 
-        var count = 0;
-        foreach (var entry in this.entries.Values)
-        {
-            if (entry.IsProtected && entry.GroupIds.Contains(groupId, StringComparer.Ordinal))
-            {
-                count++;
-            }
-        }
-
-        return count;
+        this.GetCounts();
+        return this.groupCounts.GetValueOrDefault(groupId);
     }
 
     public HashSet<uint> GetGroupItemIds(string groupId)

@@ -69,6 +69,8 @@ public sealed partial class ManualOverrideStore
 {
     private readonly Dictionary<uint, ManualItemOverrideEntry> entries = [];
     private readonly RetainerOrganizationStore? organizationRules;
+    private readonly Dictionary<string, int> groupCounts = new(StringComparer.Ordinal);
+    private (long Revision, int Protected, int Marked) counts;
 
     public ManualOverrideStore(
         IEnumerable<ManualItemOverrideEntry>? initialEntries = null,
@@ -83,9 +85,40 @@ public sealed partial class ManualOverrideStore
 
     public int Count => this.entries.Count;
 
-    public int ProtectedCount => this.entries.Values.Count(static e => e.IsProtected);
+    public int ProtectedCount => this.GetCounts().Protected;
 
-    public int VerdictOverrideCount => this.entries.Values.Count(static e => e.VerdictOverride != ManualVerdictOverride.None);
+    public int VerdictOverrideCount => this.GetCounts().Marked;
+
+    private (long Revision, int Protected, int Marked) GetCounts()
+    {
+        if (this.counts.Revision == this.Revision)
+        {
+            return this.counts;
+        }
+
+        this.groupCounts.Clear();
+        var protectedCount = 0;
+        var markedCount = 0;
+        foreach (var entry in this.entries.Values)
+        {
+            if (entry.VerdictOverride != ManualVerdictOverride.None)
+            {
+                markedCount++;
+            }
+
+            if (entry.IsProtected)
+            {
+                protectedCount++;
+                foreach (var groupId in entry.GroupIds)
+                {
+                    this.groupCounts[groupId] = this.groupCounts.GetValueOrDefault(groupId) + 1;
+                }
+            }
+        }
+
+        this.counts = (this.Revision, protectedCount, markedCount);
+        return this.counts;
+    }
 
     public ManualItemOverrideEntry? Get(uint itemId)
     {
@@ -382,6 +415,22 @@ public readonly record struct AppliedManualResult(
 
 public static class ManualOverrideEvaluator
 {
+    private static readonly VerdictResult Pending = new(RuleVerdict.PendingReview, null, [], [], []);
+
+    // 保留手动标记供用户查看，配方与来源载入完成后才应用精简建议。
+    public static AppliedManualResult PendingReview(ManualItemOverrideEntry? manual, bool autoProtectSpecialWeapon)
+    {
+        var isProtected = IsProtected(manual, autoProtectSpecialWeapon);
+        return new AppliedManualResult(
+            Pending,
+            isProtected ? "[保护] 待确认" : "待确认",
+            "材料用途和整理建议暂不可用。",
+            isProtected,
+            manual?.VerdictOverride ?? ManualVerdictOverride.None,
+            manual?.Note ?? string.Empty,
+            isProtected && manual?.IsProtected != true);
+    }
+
     public static bool IsProtected(ManualItemOverrideEntry? manual, bool autoProtectSpecialWeapon) =>
         manual?.IsProtected == true
         || (autoProtectSpecialWeapon && manual?.VerdictOverride != ManualVerdictOverride.ForceLowDifficulty);
@@ -404,10 +453,11 @@ public static class ManualOverrideEvaluator
         ManualItemOverrideEntry? manual,
         string displayName,
         bool autoProtectSpecialWeapons = false,
-        IReadOnlyList<string>? specialWeaponLocations = null)
+        IReadOnlyList<string>? specialWeaponLocations = null,
+        bool includeTooltip = true)
     {
         var autoCompact = autoEvaluation.FormatCompactVerdictLabel(profile);
-        var autoTooltip = autoEvaluation.FormatDetailedTooltip(profile, displayName);
+        var autoTooltip = includeTooltip ? autoEvaluation.FormatDetailedTooltip(profile, displayName) : string.Empty;
 
         var manualProtected = manual?.IsProtected == true;
         var manualVerdict = manual?.VerdictOverride ?? ManualVerdictOverride.None;
@@ -456,6 +506,12 @@ public static class ManualOverrideEvaluator
         else
         {
             compactLabel = autoCompact;
+        }
+
+        if (!includeTooltip)
+        {
+            return new AppliedManualResult(
+                effectiveVerdict, compactLabel, string.Empty, effectiveProtected, manualVerdict, manualNote, autoProtected);
         }
 
         var sb = new StringBuilder();

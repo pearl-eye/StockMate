@@ -235,11 +235,11 @@ internal sealed partial class InventoryView
                             ? $"\n特殊武器分类：{row.SpecialWeaponClassificationText}"
                             : string.Empty;
                         var priceNote = InventoryPageModelBinder.PriceTooltip(row, this.plugin);
-                        var usageBrief = row.Usage.HasUsage
+                        var usageBrief = !row.IsKnowledgeReady ? "\n材料用途暂不可用。" : row.Usage.HasUsage
                             ? $"\n制作用途：{row.Usage.FormatCompactLabel()}（点击“用途 / 版本”查看全部配方）"
                             : "\n暂无制作用途";
                         ImGui.SetTooltip(
-                            $"{row.DisplayName} {UiFormat.FormatQualityTag(row.IsHq)}\n物品 ID：{row.ItemId}{specialNote}\n{priceNote}{indisposableNote}{usageBrief}\n左键复制名称，右键设置保护、修改建议或添加备注。\n\n{row.SourceSummary}");
+                            $"{row.DisplayName} {UiFormat.FormatQualityTag(row.IsHq)}\n物品 ID：{row.ItemId}{specialNote}\n{priceNote}{indisposableNote}{usageBrief}\n左键复制名称，右键设置保护、修改建议或添加备注。\n\n{InventoryPageModelBinder.GetSourceSummary(row, this.plugin)}");
                     }
 
                     ImGui.TableNextColumn();
@@ -338,8 +338,8 @@ internal sealed partial class InventoryView
                     }
 
                     ImGui.TableNextColumn();
-                    var usageLabel = row.Usage.FormatCompactLabel();
-                    if (row.Usage.HasUsage)
+                    var usageLabel = row.IsKnowledgeReady ? row.Usage.FormatCompactLabel() : "待确认";
+                    if (row.IsKnowledgeReady && row.Usage.HasUsage)
                     {
                         ImGui.PushStyleVar(ImGuiStyleVar.SelectableTextAlign, new Vector2(0f, 0.5f));
                         ImGui.PushStyleColor(ImGuiCol.Text, UiFormat.GetExpansionColor(row.Usage.MaxExpansionBand));
@@ -376,7 +376,7 @@ internal sealed partial class InventoryView
 
                     if (ImGui.IsItemHovered())
                     {
-                        ImGui.SetTooltip(InventoryPageModelBinder.PriceTooltip(row, this.plugin) + "\n" + row.SourceSummary);
+                        ImGui.SetTooltip(InventoryPageModelBinder.PriceTooltip(row, this.plugin) + "\n" + InventoryPageModelBinder.GetSourceSummary(row, this.plugin));
                     }
 
                     if (row.IsCheapMarketAlternative)

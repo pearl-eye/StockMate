@@ -82,13 +82,30 @@ internal static class InventoryPageModelBinder
         return true;
     }
 
+    // 行随规则、白名单和索引版本一同更新。长说明及特殊武器持有位置只在悬停时读取。
+    public static string GetSourceSummary(InventoryRowViewModel row, Plugin plugin)
+    {
+        if (row.SourceSummary.Length == 0)
+        {
+            row.SourceSummary = ManualOverrideEvaluator.Apply(
+                plugin.Knowledge.EvaluateItem(row.ItemId, plugin.Policy),
+                plugin.Knowledge.GetProfile(row.ItemId),
+                plugin.ManualOverrides.Get(row.ItemId),
+                row.DisplayName,
+                plugin.Configuration.AutoProtectSpecialWeapons,
+                row.IsSpecialWeapon ? plugin.SpecialWeapons.GetOwnershipLocations(row.ItemId) : null).DetailedTooltip;
+        }
+
+        return row.SourceSummary;
+    }
+
     public static string PriceTooltip(InventoryRowViewModel row, Plugin plugin)
     {
         static string Gil(long? value) => value is long amount ? UiFormat.FormatGil(amount) : "—";
 
         var text = new StringBuilder();
         text.AppendLine($"持有数量  {row.TotalQuantity:N0} 件（{row.QualityLabel}）");
-        text.AppendLine($"npc商店售卖单价  {(row.CanSellToNpc ? Gil(row.NpcSellPrice) : "无法售卖")}");
+        text.AppendLine($"npc商店售卖单价  {(row.NpcSellPrice > 0 ? Gil(row.NpcSellPrice) : "无法售卖")}");
         if (row.NpcBuyUnitPrice > 0)
         {
             text.AppendLine($"NPC 商店购买单价  {Gil(row.NpcBuyUnitPrice)}{(row.NpcBuyHasGate ? "（需要解锁）" : "")}");
@@ -155,6 +172,8 @@ internal static class InventoryPageModelBinder
         totalQuantity = 0;
 
         var auditReport = inventory.GetStackFragmentationReport();
+        // 本轮全部行采用同一就绪状态。若构建在遍历中完成，下一帧按索引版本重建。
+        var knowledgeReady = plugin.Knowledge.IsReady;
         var map = new Dictionary<string, InventoryRowViewModel>(StringComparer.Ordinal);
         foreach (var container in containers)
         {
@@ -198,18 +217,12 @@ internal static class InventoryPageModelBinder
                 {
                     var displayName = InventoryKeys.ResolveItemDisplayName(stack.ItemId, meta.Name, stack.ItemName);
                     var profile = plugin.Knowledge.GetProfile(stack.ItemId);
-                    var evaluation = plugin.Knowledge.EvaluateItem(stack.ItemId, plugin.Policy);
+                    var evaluation = knowledgeReady ? plugin.Knowledge.EvaluateItem(stack.ItemId, plugin.Policy) : null;
                     var manualEntry = plugin.ManualOverrides.Get(stack.ItemId);
-                    var specialLocations = profile.IsSpecialWeapon
-                        ? plugin.SpecialWeapons.GetOwnershipLocations(stack.ItemId)
-                        : null;
-                    var applied = ManualOverrideEvaluator.Apply(
-                        evaluation,
-                        profile,
-                        manualEntry,
-                        displayName,
-                        plugin.Configuration.AutoProtectSpecialWeapons,
-                        specialLocations);
+                    var autoProtect = plugin.Configuration.AutoProtectSpecialWeapons;
+                    var applied = evaluation is null
+                        ? ManualOverrideEvaluator.PendingReview(manualEntry, autoProtect && profile.IsSpecialWeapon)
+                        : ManualOverrideEvaluator.Apply(evaluation, profile, manualEntry, displayName, autoProtect, includeTooltip: false);
 
                     row = new InventoryRowViewModel
                     {
@@ -219,6 +232,7 @@ internal static class InventoryPageModelBinder
                         RetainerName = retainerName,
                         RetainerOrder = retainerOrder,
                         ItemId = stack.ItemId,
+                        IsKnowledgeReady = knowledgeReady,
                         ItemName = displayName,
                         IconId = meta.IconId,
                         IsHq = stack.IsHq,
@@ -241,7 +255,7 @@ internal static class InventoryPageModelBinder
                         IsProtected = applied.IsProtected,
                         ManualVerdict = applied.ManualVerdict,
                         ManualNote = applied.ManualNote,
-                        ResolvedViaSubRecipe = evaluation.ResolvedViaSubRecipe,
+                        ResolvedViaSubRecipe = evaluation?.ResolvedViaSubRecipe == true,
                         ExclusionReason = profile.ExclusionReason,
                         Evidences = profile.Evidences,
                         BaseVerdict = applied.EffectiveVerdict,
@@ -250,7 +264,6 @@ internal static class InventoryPageModelBinder
                         CompactVerdictLabel = applied.CompactVerdictLabel,
                         SourceSummary = applied.DetailedTooltip,
                         Usage = profile.Usage,
-                        UsageTooltip = profile.Usage.FormatUsageTooltip(),
                         MergeGroup = auditReport.FindMergeGroup(stack.ItemId, stack.IsHq),
                         MixedQualityGroup = auditReport.FindMixedQualityGroup(stack.ItemId),
                     };

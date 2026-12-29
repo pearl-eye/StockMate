@@ -140,7 +140,13 @@ internal sealed class InventoryRowViewModel
 
     public uint NpcSellPrice { get; set; }
 
-    public bool CanSellToNpc => this.NpcSellPrice > 0;
+    public bool IsKnowledgeReady { get; init; }
+
+    public bool CanSellToNpc => this.IsKnowledgeReady && this.NpcSellPrice > 0;
+
+    public bool CanDispose(bool isSell) =>
+        this.IsKnowledgeReady && !this.IsProtected && !this.IsUnavailableHistorical
+        && (isSell ? this.CanSellToNpc : !this.IsIndisposable);
 
     public bool IsIndisposable { get; set; }
 
@@ -222,7 +228,10 @@ internal sealed class InventoryRowViewModel
 
     public MaterialUsageSummary Usage { get; set; } = MaterialUsageSummary.Empty;
 
-    public string UsageTooltip { get; set; } = string.Empty;
+    private string? usageTooltip;
+    public string UsageTooltip => this.usageTooltip ??= this.IsKnowledgeReady
+        ? this.Usage.FormatUsageTooltip()
+        : "材料用途暂不可用。";
 
     public StackMergeGroup? MergeGroup { get; set; }
 
