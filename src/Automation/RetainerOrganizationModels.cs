@@ -272,6 +272,23 @@ public sealed class OrganizationPlanResult
 
     public IReadOnlyDictionary<string, int> OverflowByRuleId { get; }
 
+    // 现有仓库能腾出的格数与只能通过添加目标解决的缺口分开显示。
+    internal IReadOnlyDictionary<string, int> AdditionalSlotsByRuleId { get; init; } = new Dictionary<string, int>();
+
+    internal string? CapacityWarning(string ruleId)
+    {
+        var clear = this.OverflowByRuleId.GetValueOrDefault(ruleId);
+        var extra = this.AdditionalSlotsByRuleId.GetValueOrDefault(ruleId);
+        if (extra == 0)
+        {
+            return clear > 0 ? $"还需 {clear} 格空位。请腾出空间或添加仓库。" : null;
+        }
+
+        return clear == 0
+            ? $"现有仓库无法容纳，请添加目标仓库，合计还需 {extra} 格空位。"
+            : $"共缺 {clear + extra} 格。现有仓库可腾出 {clear} 格，还需添加目标仓库提供 {extra} 格。";
+    }
+
     public int AlreadyInPlaceCount { get; }
 
     public int UnmatchedMaterialCount { get; }

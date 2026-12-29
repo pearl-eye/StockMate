@@ -97,7 +97,8 @@ internal sealed partial class OrganizationView
             var rule = rules[i];
             ImGui.PushID(rule.RuleId);
 
-            var hasOverflow = this.cachedDashPlan.OverflowByRuleId.TryGetValue(rule.RuleId, out var overflowSlots) && overflowSlots > 0;
+            var capacityWarning = this.cachedDashPlan.CapacityWarning(rule.RuleId);
+            var hasOverflow = capacityWarning != null;
             var stripe = hasOverflow ? UiFormat.ColorDanger : !rule.Enabled ? UiFormat.ColorMuted : (i % 4) switch
             {
                 0 => UiFormat.ColorGold,
@@ -269,11 +270,9 @@ internal sealed partial class OrganizationView
                     ref pendingUnassignRetainer);
             }
 
-            if (hasOverflow)
+            if (capacityWarning != null)
             {
-                UiFormat.DrawColoredTextWrapped(
-                    UiFormat.ColorDanger,
-                    $"还需 {overflowSlots} 格空位。请腾出空间或添加仓库。");
+                UiFormat.DrawColoredTextWrapped(UiFormat.ColorDanger, capacityWarning);
             }
 
             ImGui.Unindent(UiTheme.Scaled(8f));
