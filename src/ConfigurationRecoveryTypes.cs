@@ -151,12 +151,21 @@ public sealed partial class ConfigurationStore
 
     private static int? TryReadIntProperty(JObject root, string propertyName)
     {
-        if (!root.TryGetValue(propertyName, StringComparison.OrdinalIgnoreCase, out var token))
+        if (!root.TryGetValue(propertyName, StringComparison.OrdinalIgnoreCase, out var token)
+            || token.Type != JTokenType.Integer)
         {
             return null;
         }
 
-        return token.Type == JTokenType.Integer ? token.Value<int>() : null;
+        try
+        {
+            var raw = token.Value<long>();
+            return raw is >= int.MinValue and <= int.MaxValue ? (int)raw : null;
+        }
+        catch (Exception ex) when (ex is OverflowException or FormatException or InvalidCastException)
+        {
+            return null;
+        }
     }
 
     private static string SerializeCanonicalPayload(Configuration config) =>
