@@ -161,6 +161,8 @@ public sealed partial class InventoryScanService : IDisposable
 
     public long SnapshotRevision => this.lifecycle.SnapshotRevision;
 
+    public long CacheCatalogRevision => this.lifecycle.CacheCatalogRevision;
+
     public bool HasUnsavedChanges => this.lifecycle.HasUnsavedChanges;
 
     public string? ActiveRetainerName { get; private set; }
@@ -177,6 +179,37 @@ public sealed partial class InventoryScanService : IDisposable
         && id != 0
         && ((id == this.activeContentId && this.CurrentSnapshot is not null)
             || this.lifecycle.IsCurrentCharacter(id));
+
+    internal bool IsCharacterTransitioning =>
+        (this.clientState.IsLoggedIn && !this.IsCurrentCharacterReady)
+        || (!this.clientState.IsLoggedIn && (this.ActiveCharacterKey is not null || this.activeContentId != 0));
+
+    internal InventoryCacheManagementService CreateCacheManagementService(
+        Func<bool> isAutomationRunning,
+        Func<bool> isShuttingDown) =>
+        new(
+            this.lifecycle,
+            this.store,
+            isAutomationRunning,
+            () => this.disposed || isShuttingDown(),
+            () => this.IsCurrentCharacterReady,
+            () => this.IsCharacterTransitioning,
+            () => this.IsCurrentCharacterReady ? this.GetLiveContext() : null,
+            () => this.IsCurrentCharacterReady ? Automation.LocalInventoryRuntime.IsSaddleBagUnlocked() : null,
+            this.NotifyActiveCharacterCacheMutated);
+
+    internal void NotifyActiveCharacterCacheMutated(bool premiumSaddleBagCleared)
+    {
+        this.liveContextCache.Invalidate();
+        this.cachedRetainers = null;
+        this.cachedAuditRevision = -1;
+        this.cachedOwnedQtyRevision = -1;
+        this.retainerEquippedChangeVersion++;
+        if (premiumSaddleBagCleared)
+        {
+            this.lastSaddleWindowCheckUtc = DateTime.MinValue;
+        }
+    }
 
     public uint CurrentHomeWorldId
     {
@@ -658,6 +691,10 @@ public sealed partial class InventoryScanService : IDisposable
 
     private sealed class NativeLiveContextProbe : IInventoryLiveProbe
     {
+        private bool lastReadComplete;
+
+        public bool LastRetainerReadWasComplete => this.lastReadComplete;
+
         public bool IsRetainerManagerReady() => InventoryScanService.IsRetainerManagerReady();
 
         public bool? TryGetPremiumSaddleBagAvailability() => InventoryScanService.TryGetPremiumSaddleBagAvailability();
@@ -667,17 +704,25 @@ public sealed partial class InventoryScanService : IDisposable
             var retainerManager = RetainerManager.Instance();
             if (retainerManager is null || !retainerManager->IsReady)
             {
+                this.lastReadComplete = false;
                 return 0;
             }
 
             var count = retainerManager->GetRetainerCount();
+            var complete = count <= buffer.Length;
             var written = 0;
             for (uint i = 0; i < count && written < buffer.Length; i++)
             {
                 var retainer = retainerManager->GetRetainerBySortedIndex(i);
                 if (retainer is null || retainer->RetainerId == 0)
                 {
+                    complete = false;
                     continue;
+                }
+
+                if (retainer->Name.IsEmpty || retainer->Name[0] == 0)
+                {
+                    complete = false;
                 }
 
                 buffer[written++] = LiveRetainerFingerprint.Create(
@@ -688,6 +733,12 @@ public sealed partial class InventoryScanService : IDisposable
                     retainer->Name);
             }
 
+            if (written != count)
+            {
+                complete = false;
+            }
+
+            this.lastReadComplete = complete;
             return written;
         }
 
