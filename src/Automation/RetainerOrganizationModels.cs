@@ -115,7 +115,10 @@ internal sealed class OrganizationBlockers
             this.namesByReason[key] = names = [];
         }
 
-        names.Add(name);
+        if (!names.Contains(name))
+        {
+            names.Add(name);
+        }
     }
 
     public override string ToString() => string.Join("。", this.namesByReason.Select(

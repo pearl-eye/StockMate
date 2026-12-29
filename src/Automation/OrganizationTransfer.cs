@@ -65,6 +65,7 @@ internal sealed class OrganizationTransfer
     private HashSet<(int ContainerKey, int Slot)> ProtectedPlayerBagSlots { get; } = [];
     internal bool Skipped { get; set; }
     internal bool Done => this.Skipped || (this.Remaining.Count == 0 && this.Transit.Count == 0);
+    internal bool HasBlockers => this.blockers != null;
     internal OrganizationBlockers Blockers => this.blockers ??= new();
 
     internal bool AdvanceTarget()
