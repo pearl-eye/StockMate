@@ -265,6 +265,7 @@ public sealed class OrganizationSelectionTests
     [InlineData(Player, 1)]
     public void SessionTransitionResetsOnlyTheOldSelections(string player, int seconds)
     {
+        this.selection.Sources = OrganizationSourceScopes.All;
         this.AddPages(InventoryScope.PlayerBag)[0].Items.Add(Stack(Keep, 2));
         var move = Assert.Single(this.Plan(this.Rules()).Moves);
         this.selection.SetSelected(move, false);
@@ -274,6 +275,66 @@ public sealed class OrganizationSelectionTests
         Assert.True(this.selection.UpdateSession(player, Session.AddSeconds(seconds)));
         Assert.False(this.selection.IsCurrent(Player, Session));
         Assert.False(this.selection.HasExclusions);
+        Assert.Equal(OrganizationSourceScopes.PlayerBag, this.selection.Sources);
+    }
+
+    [Fact]
+    public void ChangingOneSourceDoesNotForgetAPendingSourceOrItsExclusions()
+    {
+        this.AddPages(InventoryScope.SaddleBag)[0].Items.Add(Stack(Keep, 2));
+        var bag = this.AddPages(InventoryScope.PlayerBag)[0];
+        bag.Items.Add(Stack(Move, 3));
+        var rules = this.Rules();
+        var selection = this.selection;
+        selection.SetSource(OrganizationSourceScopes.SaddleBag, true);
+        var both = selection.Sources;
+        var keep = Assert.Single(this.Plan(rules, scopes: both).Moves, m => m.ItemId == Keep);
+        selection.SetSelected(keep, false);
+        this.targets[2] = Target(SaddleBagKey) with { IsScannedThisSession = false };
+        var pending = this.Rules();
+        selection.Reconcile(this.snapshot, Ready, pending.Available);
+        selection.SetSource(OrganizationSourceScopes.PlayerBag, false);
+        Assert.Equal(OrganizationSourceScopes.SaddleBag, selection.Sources);
+        Assert.Empty(this.Plan(pending, scopes: selection.Sources).Moves);
+        selection.SetSource(OrganizationSourceScopes.PlayerBag, true);
+        this.targets[2] = Target(SaddleBagKey);
+        selection.Reconcile(this.snapshot, Ready, rules.Available);
+        Assert.Equal(both, selection.Sources);
+        Assert.Equal(Move, Assert.Single(this.Plan(rules, scopes: selection.Sources).Moves).ItemId);
+        selection.Sources = OrganizationSourceScopes.PlayerBag;
+        selection.Sources |= OrganizationSourceScopes.All;
+        Assert.True(selection.IsExcluded(keep));
+        selection.Reset();
+        Assert.Equal(OrganizationSourceScopes.All, selection.Sources);
+        Assert.Equal(2, this.Plan(rules, scopes: selection.Sources).Moves.Count);
+    }
+
+    [Theory]
+    [InlineData(" 20002 ", "", "")]
+    [InlineData("物品20002", "", "")]
+    [InlineData("", Second, "")]
+    [InlineData("", "", Second)]
+    public void BulkSelectionChangesOnlyVisibleItems(string search, string rule, string target)
+    {
+        this.AddPages(InventoryScope.PlayerBag)[0].Items.AddRange([Stack(Keep, 2), Stack(Move, 5, 1)]);
+        var rules = new OrganizationRuleSet(
+            [new() { RuleId = First, AssignedRetainerKeys = [First], TargetItemIds = [Keep] },
+             new() { RuleId = Second, AssignedRetainerKeys = [Second], TargetItemIds = [Move] }], this.targets);
+        var rows = this.Plan(rules).Moves;
+        var filter = new OrganizationMoveFilter(search, rule, target);
+        var visible = filter.Apply(rows);
+        Assert.Equal(Move, Assert.Single(visible).ItemId);
+        var hidden = Assert.Single(rows, m => m.ItemId == Keep);
+        foreach (var row in visible) this.selection.SetSelected(row, false);
+        Assert.Equal(Keep, Assert.Single(this.Plan(rules).Moves).ItemId);
+        this.selection.SetSelected(hidden, false);
+        this.selection.Reconcile(this.snapshot, Ready, rules.Available);
+        foreach (var row in visible) this.selection.SetSelected(row, true);
+        Assert.True(this.selection.IsExcluded(hidden));
+        Assert.Equal(Move, Assert.Single(this.Plan(rules).Moves).ItemId);
+        Assert.Null(this.selection.SelectedKeys(visible));
+        this.selection.Reset();
+        Assert.Equal(2, this.Plan(rules).Moves.Count);
     }
 
     private static ItemStackSnapshot Stack(uint id, int quantity, int slot = 0, bool hq = false) =>

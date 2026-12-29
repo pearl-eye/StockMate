@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using StockMate.Inventory;
 
 namespace StockMate.Automation;
@@ -35,6 +36,11 @@ internal sealed class OrganizationSelection
 
     internal long Revision { get; private set; }
     internal bool HasExclusions => this.excluded.Count != 0;
+    internal OrganizationSourceScopes Sources { get; set; } = OrganizationSourceScopes.PlayerBag;
+
+    // 只修改玩家点击的来源，保留其他正在等待刷新的来源。
+    internal void SetSource(OrganizationSourceScopes source, bool enabled) =>
+        this.Sources = enabled ? this.Sources | source : this.Sources & ~source;
 
     internal bool IsCurrent(string? character, DateTime session) =>
         character != null && this.characterKey == character && this.session == session;
@@ -48,6 +54,7 @@ internal sealed class OrganizationSelection
 
         this.characterKey = character;
         this.session = session;
+        this.Sources = OrganizationSourceScopes.PlayerBag;
         this.Reset();
         return true;
     }
@@ -162,5 +169,31 @@ internal sealed class OrganizationSelection
         }
 
         return selected;
+    }
+}
+
+/// <summary>搜索和筛选只改变列表及批量勾选的范围，不改变参与整理的来源。</summary>
+internal readonly record struct OrganizationMoveFilter(string Search, string Rule, string Target)
+{
+    internal List<OrganizationMoveEntry> Apply(IReadOnlyList<OrganizationMoveEntry> moves)
+    {
+        var term = this.Search.Trim();
+        var visible = new List<OrganizationMoveEntry>();
+        foreach (var move in moves)
+        {
+            if (this.Rule.Length != 0 && move.MatchedRuleId != this.Rule
+                || this.Target.Length != 0 && move.TargetRetainerKey != this.Target)
+            {
+                continue;
+            }
+
+            if (term.Length == 0 || move.DisplayName.Contains(term, StringComparison.OrdinalIgnoreCase)
+                || move.ItemId.ToString(CultureInfo.InvariantCulture).Contains(term, StringComparison.Ordinal))
+            {
+                visible.Add(move);
+            }
+        }
+
+        return visible;
     }
 }
