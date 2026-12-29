@@ -58,6 +58,12 @@ public sealed class InventoryLiveContext
     /// <summary>游戏雇员列表是否已就绪；为 false 时不把缓存雇员判定为已解雇。</summary>
     public bool RetainerListReady { get; init; }
 
+    /// <summary>
+    /// 雇员列表是否完整无残缺（所有槽位均已填充有效编号与名称且未发生截断）；
+    /// 为 false 时不得把未出现在列表中的缓存雇员判定为已解雇或自动清理。
+    /// </summary>
+    public bool RetainerListComplete { get; init; } = true;
+
     public IReadOnlyDictionary<string, LiveRetainerState>? LiveRetainers { get; init; }
 
     /// <summary>
@@ -186,6 +192,11 @@ public static class InventoryValidityEvaluator
                     return live.IsAvailable
                         ? InventoryContainerAvailability.Available
                         : InventoryContainerAvailability.Unavailable;
+                }
+
+                if (!context.RetainerListComplete)
+                {
+                    return InventoryContainerAvailability.Unconfirmed;
                 }
 
                 return InventoryContainerAvailability.Removed;

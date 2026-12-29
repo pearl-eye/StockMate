@@ -164,6 +164,7 @@ public sealed partial class InventoryLifecycleCoordinator
         }
 
         this.SnapshotRevision++;
+        this.CacheCatalogRevision++;
         this.playerBagState = new ScopeRefreshState { Needed = true, EventUtc = nowUtc.AddSeconds(-1d), LastAttemptUtc = DateTime.MinValue };
         this.saddleBagState = new ScopeRefreshState { Needed = true, EventUtc = nowUtc.AddSeconds(-1d), LastAttemptUtc = DateTime.MinValue };
         this.premiumSaddleBagState = new ScopeRefreshState { Needed = true, EventUtc = nowUtc.AddSeconds(-1d), LastAttemptUtc = DateTime.MinValue };
@@ -182,6 +183,7 @@ public sealed partial class InventoryLifecycleCoordinator
         this.activeCharacterKey = null;
         this.currentSnapshot = null;
         this.SnapshotRevision++;
+        this.CacheCatalogRevision++;
         this.playerBagState = default;
         this.saddleBagState = default;
         this.premiumSaddleBagState = default;
@@ -578,47 +580,6 @@ public sealed partial class InventoryLifecycleCoordinator
         this.retainerEventUtc = DateTime.MinValue;
         this.lastRetainerAttemptUtc = effectiveNow;
         capturedStacks = totalStacks;
-        return true;
-    }
-
-    /// <summary>
-    /// 在已确认当前角色的实时雇员列表后，清理已解雇雇员的仓库页与装备栏残留记录。
-    /// </summary>
-    public bool PruneRemovedRetainers(IReadOnlySet<string> liveRetainerKeys, DateTime nowUtc)
-    {
-        if (this.currentSnapshot is null)
-        {
-            return false;
-        }
-
-        var removedContainers = this.currentSnapshot.Containers.RemoveAll(container =>
-            container.Scope == InventoryScope.Retainer
-            && !string.IsNullOrEmpty(container.RetainerKey)
-            && !liveRetainerKeys.Contains(container.RetainerKey));
-
-        var removedEquippedKeys = new List<string>();
-        foreach (var key in this.currentSnapshot.RetainerEquippedByKey.Keys)
-        {
-            if (!liveRetainerKeys.Contains(key))
-            {
-                removedEquippedKeys.Add(key);
-            }
-        }
-
-        for (var i = 0; i < removedEquippedKeys.Count; i++)
-        {
-            this.currentSnapshot.RetainerEquippedByKey.Remove(removedEquippedKeys[i]);
-        }
-
-        if (removedContainers == 0 && removedEquippedKeys.Count == 0)
-        {
-            return false;
-        }
-
-        var effectiveNow = this.EnsureSessionTimestamp(nowUtc);
-        this.currentSnapshot.UpdatedAtUtc = effectiveNow;
-        this.MarkDirty(effectiveNow);
-        this.logDebug?.Invoke($"[StockMate] 已清理已解雇雇员缓存：{removedContainers} 页仓库，{removedEquippedKeys.Count} 条装备记录。");
         return true;
     }
 

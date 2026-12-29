@@ -78,10 +78,31 @@ public sealed partial class InventoryCacheStore
     /// <summary>仅供自动化测试模拟临时写入失败或同步阻塞。</summary>
     internal Action? BeforePrimaryReplaceHook { get; set; }
 
+    /// <summary>仅供自动化测试模拟备份文件写入受阻。</summary>
+    internal Action? BeforeBackupReplaceHook { get; set; }
+
     /// <summary>仅供自动化测试在进入写入锁前控制异步保存完成顺序。</summary>
     internal Func<long, CancellationToken, Task>? BeforeAcquireSaveLockHook { get; set; }
 
     internal long LastWrittenVersion => Volatile.Read(ref this.lastWrittenVersion);
+
+    /// <summary>按需读取主缓存文件大小（字节）；文件不存在或无法读取时返回 null。</summary>
+    public long? TryGetCacheFileSizeBytes()
+    {
+        try
+        {
+            var info = new FileInfo(this.filePath);
+            return info.Exists ? info.Length : null;
+        }
+        catch (IOException)
+        {
+            return null;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
 
     public InventoryCache Load()
     {
@@ -210,12 +231,19 @@ public sealed partial class InventoryCacheStore
     public bool SaveDetachedNow(InventoryCache detachedSnapshot, long snapshotVersion)
         => IsSuccessOutcome(this.SaveDetachedNowWithOutcome(detachedSnapshot, snapshotVersion));
 
-    internal InventorySaveOutcome SaveDetachedNowWithOutcome(InventoryCache detachedSnapshot, long snapshotVersion)
+    internal InventorySaveOutcome SaveDetachedNowWithOutcome(
+        InventoryCache detachedSnapshot,
+        long snapshotVersion,
+        bool explicitUserCleanup = false)
     {
         ArgumentNullException.ThrowIfNull(detachedSnapshot);
         try
         {
-            return this.WriteSnapshotLockedAsync(detachedSnapshot, snapshotVersion, CancellationToken.None).GetAwaiter().GetResult();
+            return this.WriteSnapshotLockedAsync(
+                detachedSnapshot,
+                snapshotVersion,
+                CancellationToken.None,
+                explicitUserCleanup).GetAwaiter().GetResult();
         }
         catch (Exception ex)
         {
@@ -296,7 +324,8 @@ public sealed partial class InventoryCacheStore
     private async Task<InventorySaveOutcome> WriteSnapshotLockedAsync(
         InventoryCache snapshot,
         long snapshotVersion,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool explicitUserCleanup = false)
     {
         if (this.BeforeAcquireSaveLockHook is { } preHook)
         {
@@ -332,13 +361,13 @@ public sealed partial class InventoryCacheStore
             }
 
             var hasMeaningful = HasMeaningfulData(snapshot);
-            if (!hasMeaningful && this.HasProtectedDiskData())
+            if (!explicitUserCleanup && !hasMeaningful && this.HasProtectedDiskData())
             {
                 this.logWarning?.Invoke($"[StockMate] 跳过写入空库存缓存，保留磁盘上已有数据：{this.filePath}");
                 return InventorySaveOutcome.SkippedEmptyProtected;
             }
 
-            this.WriteSnapshotAtomic(snapshot, cancellationToken);
+            this.WriteSnapshotAtomic(snapshot, cancellationToken, explicitUserCleanup);
             if (snapshotVersion > this.lastWrittenVersion)
             {
                 Volatile.Write(ref this.lastWrittenVersion, snapshotVersion);
@@ -368,7 +397,7 @@ public sealed partial class InventoryCacheStore
         || this.HasNonEmptyFile(this.filePath)
         || this.HasNonEmptyFile(this.backupPath);
 
-    private void WriteSnapshotAtomic(InventoryCache snapshot, CancellationToken cancellationToken)
+    private void WriteSnapshotAtomic(InventoryCache snapshot, CancellationToken cancellationToken, bool explicitUserCleanup)
     {
         var directory = Path.GetDirectoryName(this.filePath);
         if (!string.IsNullOrEmpty(directory))
@@ -384,8 +413,15 @@ public sealed partial class InventoryCacheStore
         {
             cancellationToken.ThrowIfCancellationRequested();
             WriteJsonFile(tempPath, snapshot, cancellationToken);
-
             cancellationToken.ThrowIfCancellationRequested();
+
+            if (explicitUserCleanup)
+            {
+                this.CommitExplicitCleanupAtomic(snapshot, tempPath, token, ref backupTempPath, cancellationToken);
+                tempPath = string.Empty;
+                return;
+            }
+
             this.BeforePrimaryReplaceHook?.Invoke();
 
             // 仅当磁盘上的主文件已验证有效时才轮转覆盖 .bak，保护最后一份有效备份不被损坏或空主文件覆盖。
@@ -393,6 +429,7 @@ public sealed partial class InventoryCacheStore
             {
                 backupTempPath = $"{this.backupPath}.{token}.tmp";
                 File.Copy(this.filePath, backupTempPath, overwrite: true);
+                this.BeforeBackupReplaceHook?.Invoke();
                 MoveWithRetry(backupTempPath, this.backupPath);
                 backupTempPath = null;
                 this.backupOnDiskVerifiedValid = true;
@@ -407,6 +444,7 @@ public sealed partial class InventoryCacheStore
             {
                 backupTempPath = $"{this.backupPath}.{token}.seed.tmp";
                 File.Copy(this.filePath, backupTempPath, overwrite: true);
+                this.BeforeBackupReplaceHook?.Invoke();
                 MoveWithRetry(backupTempPath, this.backupPath);
                 backupTempPath = null;
                 this.backupOnDiskVerifiedValid = true;
@@ -416,6 +454,90 @@ public sealed partial class InventoryCacheStore
         {
             TryDeleteSilent(tempPath);
             TryDeleteSilent(backupTempPath);
+        }
+    }
+
+    /// <summary>
+    /// 用户主动清理缓存后的原子落盘：将主文件与备份文件同步更新为清理后的新快照，
+    /// 防止重启或异常恢复时旧备份将已删除记录重新带回，并在主备任一替换失败时尽量保持原磁盘状态一致。
+    /// </summary>
+    private void CommitExplicitCleanupAtomic(
+        InventoryCache snapshot,
+        string primaryTempPath,
+        string token,
+        ref string? backupTempPath,
+        CancellationToken cancellationToken)
+    {
+        var hasMeaningful = HasMeaningfulData(snapshot);
+        backupTempPath = $"{this.backupPath}.{token}.cleanup.tmp";
+        File.Copy(primaryTempPath, backupTempPath, overwrite: true);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (this.primaryOnDiskVerifiedValid && this.HasNonEmptyFile(this.filePath))
+        {
+            // 当前主文件已验证健康：先替换 .bak，再替换主文件；若主文件替换失败，再从原主文件尽力还原 .bak。
+            this.BeforeBackupReplaceHook?.Invoke();
+            MoveWithRetry(backupTempPath, this.backupPath);
+            backupTempPath = null;
+
+            try
+            {
+                this.BeforePrimaryReplaceHook?.Invoke();
+                MoveWithRetry(primaryTempPath, this.filePath);
+            }
+            catch
+            {
+                this.TryRestoreFileBestEffort(this.filePath, this.backupPath, $"{this.backupPath}.{token}.rollback.tmp");
+                throw;
+            }
+        }
+        else
+        {
+            // 恢复态（尚无已验证健康主文件，仅依赖 .bak）：先替换主文件，再替换 .bak；若 .bak 失败则还原主文件。
+            this.BeforePrimaryReplaceHook?.Invoke();
+            MoveWithRetry(primaryTempPath, this.filePath);
+
+            try
+            {
+                this.BeforeBackupReplaceHook?.Invoke();
+                MoveWithRetry(backupTempPath, this.backupPath);
+                backupTempPath = null;
+            }
+            catch
+            {
+                if (this.HasNonEmptyFile(this.backupPath))
+                {
+                    this.TryRestoreFileBestEffort(this.backupPath, this.filePath, $"{this.filePath}.{token}.rollback.tmp");
+                }
+                else
+                {
+                    TryDeleteSilent(this.filePath);
+                }
+
+                throw;
+            }
+        }
+
+        this.primaryOnDiskVerifiedValid = hasMeaningful;
+        this.backupOnDiskVerifiedValid = hasMeaningful;
+    }
+
+    private void TryRestoreFileBestEffort(string sourcePath, string destinationPath, string tempPath)
+    {
+        try
+        {
+            if (!this.HasNonEmptyFile(sourcePath))
+            {
+                return;
+            }
+
+            File.Copy(sourcePath, tempPath, overwrite: true);
+            MoveWithRetry(tempPath, destinationPath);
+        }
+        catch (Exception ex)
+        {
+            this.logWarning?.Invoke($"[StockMate] 清理落盘失败后还原备份状态未完全成功：{ex.Message}");
+            TryDeleteSilent(tempPath);
         }
     }
 

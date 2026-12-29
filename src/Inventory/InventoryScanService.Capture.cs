@@ -64,7 +64,7 @@ public sealed partial class InventoryScanService
         capturedStacks = 0;
         usedFallback = false;
 
-        if (this.CurrentSnapshot is null || expectedRetainerId == 0)
+        if (!this.IsCurrentCharacterReady || expectedRetainerId == 0)
         {
             return false;
         }
@@ -107,9 +107,9 @@ public sealed partial class InventoryScanService
             confirmedInLiveList,
             out capturedStacks);
 
-        if (captured && confirmedInLiveList && liveRetainerKeys is not null)
+        if (captured && this.CanAutoPruneRetainers(confirmedInLiveList, liveRetainerKeys))
         {
-            this.lifecycle.PruneRemovedRetainers(liveRetainerKeys, now);
+            this.lifecycle.PruneRemovedRetainers(liveRetainerKeys!, now, retainerKey, retainerListComplete: true);
         }
 
         usedFallback = captured && !allPagesLoaded;
@@ -323,7 +323,7 @@ public sealed partial class InventoryScanService
             return;
         }
 
-        if (this.CurrentSnapshot is null || HasPendingInventoryOperations())
+        if (!this.IsCurrentCharacterReady || HasPendingInventoryOperations())
         {
             return;
         }
@@ -385,9 +385,9 @@ public sealed partial class InventoryScanService
                 confirmedInLiveList,
                 out _))
         {
-            if (confirmedInLiveList && liveRetainerKeys is not null)
+            if (this.CanAutoPruneRetainers(confirmedInLiveList, liveRetainerKeys))
             {
-                this.lifecycle.PruneRemovedRetainers(liveRetainerKeys, now);
+                this.lifecycle.PruneRemovedRetainers(liveRetainerKeys!, now, retainerKey, retainerListComplete: true);
             }
 
             this.log.Debug($"[StockMate] 已刷新雇员仓库：{retainerName}");
@@ -743,22 +743,30 @@ public sealed partial class InventoryScanService
         this.activeRetainerNamePending = string.Equals(name, UnnamedRetainer(key), StringComparison.Ordinal);
     }
 
+    private bool CanAutoPruneRetainers(bool confirmedInLiveList, HashSet<string>? liveRetainerKeys) =>
+        this.IsCurrentCharacterReady && !this.activeRetainerNamePending && confirmedInLiveList && liveRetainerKeys is { Count: > 0 };
+
     private (string Name, int? SortOrder, int? ExpectedItemCount, bool ConfirmedInLiveList, HashSet<string>? LiveKeys)
         ResolveRetainerDetails(ulong retainerId, string retainerKey, bool forceRefresh)
     {
-        this.GetLiveContextWithTargets(out var retainers, forceRefresh);
+        var liveContext = this.GetLiveContextWithTargets(out var retainers, forceRefresh);
         if (retainers.Count == 0)
         {
             return (UnnamedRetainer(retainerKey), null, null, false, null);
         }
 
+        var listCompleteAndReady = liveContext.RetainerListReady && liveContext.RetainerListComplete;
         HashSet<string>? keySet = null;
         AutoScanRetainerTarget? matched = null;
         for (var i = 0; i < retainers.Count; i++)
         {
             var r = retainers[i];
-            keySet ??= new HashSet<string>(retainers.Count, StringComparer.Ordinal);
-            keySet.Add(r.RetainerKey);
+            if (listCompleteAndReady)
+            {
+                keySet ??= new HashSet<string>(retainers.Count, StringComparer.Ordinal);
+                keySet.Add(r.RetainerKey);
+            }
+
             if (r.RetainerId == retainerId)
             {
                 matched = r;
@@ -767,7 +775,7 @@ public sealed partial class InventoryScanService
 
         if (matched is { } hit)
         {
-            return (hit.Name, hit.SortOrder, hit.ExpectedItemCount, true, keySet);
+            return (hit.Name, hit.SortOrder, hit.ExpectedItemCount, listCompleteAndReady, keySet);
         }
 
         return (UnnamedRetainer(retainerKey), null, null, false, null);

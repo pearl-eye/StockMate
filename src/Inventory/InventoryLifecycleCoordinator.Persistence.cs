@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -41,6 +42,11 @@ public sealed partial class InventoryLifecycleCoordinator
 
     public long PersistedVersion => Volatile.Read(ref this.persistedVersion);
 
+    /// <summary>
+    /// 缓存目录变化版本号（包含历史角色与雇员记录清理）；删除非当前历史角色时仅递增本版本，不递增 SnapshotRevision。
+    /// </summary>
+    public long CacheCatalogRevision { get; private set; } = 1;
+
     public bool IsImmediateSaveRequested => this.immediateSaveRequested;
 
     public bool ShouldAttemptRetainerRefresh(DateTime nowUtc)
@@ -70,9 +76,117 @@ public sealed partial class InventoryLifecycleCoordinator
 
     public void MarkDirty(DateTime nowUtc)
     {
-        this.dirtyVersion++;
+        this.dirtyVersion = Math.Max(this.dirtyVersion, this.store.LastWrittenVersion) + 1;
         this.SnapshotRevision++;
+        this.CacheCatalogRevision++;
         this.RecordDirtyTimestamp(nowUtc);
+    }
+
+    /// <summary>
+    /// 执行用户主动发起的库存缓存清理，并在同一版本与写入锁序列下同步更新主备文件。
+    /// 若写盘失败则回滚内存改动并返回 false；删除非当前历史角色时不改变 SnapshotRevision。
+    /// </summary>
+    public bool TryExecuteExplicitCleanup(
+        bool affectsActiveCharacter,
+        DateTime nowUtc,
+        Func<bool> applyMutation,
+        Action rollbackMutation,
+        bool resetPremiumSaddleFreshness = false)
+    {
+        ArgumentNullException.ThrowIfNull(applyMutation);
+        ArgumentNullException.ThrowIfNull(rollbackMutation);
+
+        this.PollPendingSaveCompletion(nowUtc);
+        if (!applyMutation())
+        {
+            return false;
+        }
+
+        var previousDirtyVersion = this.dirtyVersion;
+        var targetVersion = Math.Max(
+            Math.Max(this.dirtyVersion, this.inFlightSaveVersion),
+            this.store.LastWrittenVersion) + 1;
+        this.dirtyVersion = targetVersion;
+
+        if (this.pendingSaveTask is { IsCompleted: false })
+        {
+            // 取消并分离旧的后台保存，避免迟到的旧快照覆盖刚刚完成的显式清理。
+            this.DetachAndCancelObsoletePendingSave();
+        }
+
+        var detached = this.cache.CreateDetachedSnapshot();
+        var outcome = this.store.SaveDetachedNowWithOutcome(detached, targetVersion, explicitUserCleanup: true);
+        if (outcome == InventorySaveOutcome.Saved)
+        {
+            this.RecordSaveSuccess(targetVersion);
+            this.CacheCatalogRevision++;
+            if (affectsActiveCharacter)
+            {
+                this.SnapshotRevision++;
+                if (resetPremiumSaddleFreshness)
+                {
+                    this.premiumSaddleBagFreshThisSession = false;
+                    this.changedSaddleBags &= ~InventoryRefreshScopes.PremiumSaddleBag;
+                    this.premiumSaddleBagState = default;
+                }
+            }
+
+            return true;
+        }
+
+        rollbackMutation();
+        this.dirtyVersion = previousDirtyVersion;
+        return false;
+    }
+
+    /// <summary>
+    /// 在已确认当前角色的完整实时雇员列表后，清理已解雇雇员的仓库页与装备栏残留记录。
+    /// 列表未就绪、不完整、为空或不包含当前已打开雇员时一律跳过，避免误删历史缓存。
+    /// </summary>
+    public bool PruneRemovedRetainers(
+        IReadOnlySet<string> liveRetainerKeys,
+        DateTime nowUtc,
+        string? confirmedActiveRetainerKey = null,
+        bool retainerListComplete = true)
+    {
+        if (this.currentSnapshot is null
+            || !retainerListComplete
+            || liveRetainerKeys is null
+            || liveRetainerKeys.Count == 0
+            || (!string.IsNullOrEmpty(confirmedActiveRetainerKey) && !liveRetainerKeys.Contains(confirmedActiveRetainerKey)))
+        {
+            return false;
+        }
+
+        var removedContainers = this.currentSnapshot.Containers.RemoveAll(container =>
+            container.Scope == InventoryScope.Retainer
+            && !string.IsNullOrEmpty(container.RetainerKey)
+            && !liveRetainerKeys.Contains(container.RetainerKey));
+
+        var removedEquippedKeys = new List<string>();
+        foreach (var key in this.currentSnapshot.RetainerEquippedByKey.Keys)
+        {
+            if (!liveRetainerKeys.Contains(key))
+            {
+                removedEquippedKeys.Add(key);
+            }
+        }
+
+        for (var i = 0; i < removedEquippedKeys.Count; i++)
+        {
+            this.currentSnapshot.RetainerEquippedByKey.Remove(removedEquippedKeys[i]);
+        }
+
+        if (removedContainers == 0 && removedEquippedKeys.Count == 0)
+        {
+            return false;
+        }
+
+        var effectiveNow = this.EnsureSessionTimestamp(nowUtc);
+        this.currentSnapshot.UpdatedAtUtc = effectiveNow;
+        this.MarkDirty(effectiveNow);
+        this.logDebug?.Invoke($"[StockMate] 已清理已解雇雇员缓存：{removedContainers} 页仓库，{removedEquippedKeys.Count} 条装备记录。");
+        return true;
     }
 
     public void PollPendingSaveCompletion(DateTime nowUtc)

@@ -66,6 +66,12 @@ internal interface IInventoryLiveProbe
 
     /// <summary>仅在雇员指纹发生变化时读取该排序索引对应雇员的显示名称。</summary>
     string ReadRetainerName(int sortedSlotIndex, ulong retainerId);
+
+    /// <summary>
+    /// 指示最近一次 <see cref="ReadRetainerFingerprints"/> 是否读到了完整无残缺的雇员列表；
+    /// 存在空槽位、缺失名称或截断时应返回 false，防止部分加载触发误判已解雇。
+    /// </summary>
+    bool LastRetainerReadWasComplete => true;
 }
 
 /// <summary>
@@ -88,6 +94,7 @@ internal sealed class InventoryLiveContextCache
 
     private DateTime cachedSessionStartUtc;
     private bool cachedRetainerListReady;
+    private bool cachedRetainerListComplete;
     private bool? cachedPremiumSaddleBagAvailable;
     private InventoryLiveContext? cachedContext;
     private IReadOnlyList<AutoScanRetainerTarget> cachedTargets = EmptyTargets;
@@ -111,6 +118,7 @@ internal sealed class InventoryLiveContextCache
         this.cachedFrameToken = 0;
         this.cachedSessionStartUtc = default;
         this.cachedRetainerListReady = false;
+        this.cachedRetainerListComplete = false;
         this.cachedPremiumSaddleBagAvailable = null;
     }
 
@@ -135,11 +143,13 @@ internal sealed class InventoryLiveContextCache
         var premiumAvailable = probe.TryGetPremiumSaddleBagAvailability();
         Span<LiveRetainerFingerprint> liveFingerprints = stackalloc LiveRetainerFingerprint[MaxRetainerSlots];
         var count = retainerReady ? Math.Min(MaxRetainerSlots, probe.ReadRetainerFingerprints(liveFingerprints)) : 0;
+        var retainerComplete = retainerReady && probe.LastRetainerReadWasComplete;
 
         if (!forceRefresh
             && this.cachedContext is not null
             && this.cachedSessionStartUtc == sessionStartedAtUtc
             && this.cachedRetainerListReady == retainerReady
+            && this.cachedRetainerListComplete == retainerComplete
             && this.cachedPremiumSaddleBagAvailable == premiumAvailable
             && this.cachedFingerprintCount == count
             && liveFingerprints[..count].SequenceEqual(this.cachedFingerprints.AsSpan(0, count)))
@@ -156,6 +166,7 @@ internal sealed class InventoryLiveContextCache
         this.cachedFingerprintCount = count;
         this.cachedSessionStartUtc = sessionStartedAtUtc;
         this.cachedRetainerListReady = retainerReady;
+        this.cachedRetainerListComplete = retainerComplete;
         this.cachedPremiumSaddleBagAvailable = premiumAvailable;
 
         IReadOnlyDictionary<string, LiveRetainerState>? readOnlyRetainers = null;
@@ -200,6 +211,7 @@ internal sealed class InventoryLiveContextCache
         var signature = ComputeSignatureFromSortedTargets(
             sessionStartedAtUtc,
             retainerReady,
+            retainerComplete,
             premiumAvailable,
             builtTargets,
             readOnlyRetainers);
@@ -208,6 +220,7 @@ internal sealed class InventoryLiveContextCache
         {
             SessionStartedAtUtc = sessionStartedAtUtc,
             RetainerListReady = retainerReady,
+            RetainerListComplete = retainerComplete,
             LiveRetainers = readOnlyRetainers,
             PremiumSaddleBagAvailable = premiumAvailable,
             PrecomputedSignature = signature,
@@ -231,6 +244,7 @@ internal sealed class InventoryLiveContextCache
         var hash = new HashCode();
         hash.Add(context.SessionStartedAtUtc);
         hash.Add(context.RetainerListReady);
+        hash.Add(context.RetainerListComplete);
         hash.Add(context.PremiumSaddleBagAvailable);
         if (context.LiveRetainers is not null)
         {
@@ -273,6 +287,7 @@ internal sealed class InventoryLiveContextCache
     private static int ComputeSignatureFromSortedTargets(
         DateTime sessionStartedAtUtc,
         bool retainerListReady,
+        bool retainerListComplete,
         bool? premiumSaddleBagAvailable,
         IReadOnlyList<AutoScanRetainerTarget> sortedTargets,
         IReadOnlyDictionary<string, LiveRetainerState>? liveRetainers)
@@ -280,6 +295,7 @@ internal sealed class InventoryLiveContextCache
         var hash = new HashCode();
         hash.Add(sessionStartedAtUtc);
         hash.Add(retainerListReady);
+        hash.Add(retainerListComplete);
         hash.Add(premiumSaddleBagAvailable);
         if (liveRetainers is not null)
         {
