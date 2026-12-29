@@ -123,6 +123,14 @@ public sealed partial class OrganizationRuleConflictTests
         Assert.Equal(1, all.AlreadyInPlaceCount);
         Assert.Equal(6, Plan(set, targets, Fact(), OrganizationSourceScopes.PlayerBag, pages).MatchedQuantities[Bait]);
         Assert.Empty(Plan(set, targets, Fact(), OrganizationSourceScopes.PremiumSaddleBag, pages).MatchedQuantities);
+        var saddleOnly = all.Moves.First(m => m.SourceScope == InventoryScope.SaddleBag);
+        var selected = RetainerOrganizationPlanner.BuildPlan(OrganizationSourceScopes.All, set,
+            new() { CharacterKey = "player", Containers = [.. pages] }, targets, id => Fact(id),
+            new HashSet<string> { saddleOnly.SelectionKey });
+        var report = OrganizationConflictReport.ForPlan(set, selected);
+        Assert.Equal(10, report.Quantity);
+        Assert.Equal(1, report.InventoryKinds);
+        Assert.Equal(7, Assert.Single(selected.Moves).TotalQuantity);
         Assert.Equal(1, set.ResolvedCount);
     }
 

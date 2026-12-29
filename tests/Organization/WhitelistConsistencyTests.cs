@@ -338,10 +338,10 @@ public sealed class WhitelistConsistencyTests
         Assert.Equal(WhitelistMatchMode.All, first[2].WhitelistMode);
         Assert.True(RetainerOrganizationPlanner.MatchesRule(first[2], Fact(items, 1002)));
         Assert.True(RetainerOrganizationPlanner.MatchesRule(first[2], Fact(items, 1003) with { SpecialWeaponGroup = SpecialWeaponSeriesGroup.Ultimate }));
-        var conflict = Assert.Single(WhitelistRuleConflictDetector.FindConflicts(first, items));
+        var conflict = OrganizationRuleConflictTests.OnlyConfiguredPair(first, items, id => Fact(items, id));
         Assert.Equal([1001u], conflict.OverlappingItemIds);
-        Assert.Equal(first[1].RuleId, conflict.HigherRuleId);
-        Assert.Equal(first[2].RuleId, conflict.LowerRuleId);
+        Assert.Equal(first[1].RuleId, conflict.Higher.Rule.RuleId);
+        Assert.Equal(first[2].RuleId, conflict.Lower.Rule.RuleId);
     }
 
     [Fact]
@@ -364,8 +364,7 @@ public sealed class WhitelistConsistencyTests
         Assert.True(RetainerOrganizationPlanner.MatchesRule(rule, Fact(items, 1001)));
         Assert.False(RetainerOrganizationPlanner.MatchesRule(rule, Fact(items, 1002)));
         Assert.False(RetainerOrganizationPlanner.MatchesRule(rule, Fact(items, 1003)));
-        var conflict = Assert.Single(WhitelistRuleConflictDetector.FindConflicts(
-            [rule, GroupRule(Default)], items, resolveFact: id => Fact(items, id)));
+        var conflict = OrganizationRuleConflictTests.OnlyConfiguredPair([rule, GroupRule(Default)], items, id => Fact(items, id));
         Assert.Equal([1001u], conflict.OverlappingItemIds);
         rule.RequireWhitelisted = false;
         Assert.True(RetainerOrganizationPlanner.MatchesRule(rule, Fact(items, 1003)));

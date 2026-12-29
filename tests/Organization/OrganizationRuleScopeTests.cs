@@ -744,12 +744,12 @@ public sealed class OrganizationRuleScopeTests
         Assert.True(RetainerOrganizationPlanner.MatchesRule(rulePot, potOnlyMat));
         Assert.Equal("i770 绿装材料", ruleRaid.FormatConditionSummary(resolveWhitelistGroupName: store.GetGroupName));
 
-        var conflicts = WhitelistRuleConflictDetector.FindConflicts([swRule, ruleRaid, rulePot], store);
-        var conflict = Assert.Single(conflicts);
-        Assert.Equal("r_raid", conflict.HigherRuleId);
-        Assert.Equal(1, conflict.HigherRuleIndex);
-        Assert.Equal("r_pot", conflict.LowerRuleId);
-        Assert.Equal(2, conflict.LowerRuleIndex);
+        var conflict = OrganizationRuleConflictTests.OnlyConfiguredPair([swRule, ruleRaid, rulePot], store, id =>
+            id == sharedMat.ItemId ? sharedMat : throw new InvalidOperationException(), ultSword.ItemId);
+        Assert.Equal("r_raid", conflict.Higher.Rule.RuleId);
+        Assert.Equal(1, conflict.Higher.Index);
+        Assert.Equal("r_pot", conflict.Lower.Rule.RuleId);
+        Assert.Equal(2, conflict.Lower.Index);
         Assert.Equal([44002u], conflict.OverlappingItemIds);
     }
 

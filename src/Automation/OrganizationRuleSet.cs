@@ -93,7 +93,7 @@ internal sealed class OrganizationRuleState
     {
         if (rule.EffectiveIncludeCraftingMaterials
             || rule.TargetItemIds.Exists(static id => !RetainerOrganizationRule.IsNonMovableUiCategory(id, 0))
-            || rule.UiCategoryIds.Exists(static id => id is not (59 or 62 or 100)))
+            || rule.UiCategoryIds.Exists(static id => id is not (0 or 59 or 62 or 100)))
         {
             return true;
         }
@@ -149,6 +149,8 @@ internal sealed class OrganizationRuleSet
     internal IReadOnlySet<string> Available { get; }
     internal bool AllowNonMaterials { get; }
     internal int ResolvedCount => this.matches.Count;
+
+    internal OrganizationRuleMatch GetResolved(uint itemId) => this.matches[itemId];
 
     internal OrganizationRuleMatch Resolve(OrganizationItemFact fact)
     {

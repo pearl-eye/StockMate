@@ -33,21 +33,17 @@ public static class RetainerOrganizationPlanner
         var includeCrafting = rule.EffectiveIncludeCraftingMaterials;
         var hasOtherCategories = rule.HasNonCraftingCategoryFilter;
         var hasAnyCategory = includeCrafting || hasOtherCategories;
-        if (!hasAnyCategory && !rule.HasUniversalFilterConditions)
+        var nameKeywords = keywords ?? RetainerOrganizationRule.ParseNameKeywords(rule.NameKeywords);
+        if (!hasAnyCategory && nameKeywords.Count == 0 && !rule.HasUniversalFilterConditions)
         {
             // 未配置任何分类或通用条件时不匹配任何物品。
             return false;
         }
 
         // 通用筛选条件（适用于全部已选物品）
-        var nameKeywords = keywords ?? RetainerOrganizationRule.ParseNameKeywords(rule.NameKeywords);
-        if (nameKeywords.Count > 0)
+        if (nameKeywords.Count > 0 && !MatchesName(fact.DisplayName, nameKeywords))
         {
-            if (string.IsNullOrWhiteSpace(fact.DisplayName)
-                || !nameKeywords.Any(kw => fact.DisplayName.Contains(kw, StringComparison.OrdinalIgnoreCase)))
-            {
-                return false;
-            }
+            return false;
         }
 
         if (rule.MinItemLevel.HasValue && fact.ItemLevel < (uint)rule.MinItemLevel.Value)
@@ -106,6 +102,22 @@ public static class RetainerOrganizationPlanner
                         fact.WhitelistGroupIds,
                         fact.SpecialWeaponGroup,
                         fact.SpecialWeaponRole))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static bool MatchesName(string name, IReadOnlyList<string> keywords)
+    {
+        if (!string.IsNullOrWhiteSpace(name))
+        {
+            for (var i = 0; i < keywords.Count; i++)
+            {
+                if (name.Contains(keywords[i], StringComparison.OrdinalIgnoreCase))
                 {
                     return true;
                 }
@@ -325,13 +337,15 @@ public static class RetainerOrganizationPlanner
 
             // 统计当前来源实际匹配的件数，包含已归位和容量不足的物品，按物品种类合并各来源与品质。
             var selected = selectedEntryKeysFilter is null || selectedEntryKeysFilter.Contains(group.SelectionKey);
-            if (selected)
+            var inPlace = group.Source is not null
+                && rule.AssignedRetainerKeys.Contains(group.Source.Target.StorageKey, StringComparer.Ordinal);
+            if (selected || inPlace)
             {
                 var id = group.Fact.ItemId;
                 matchedQuantities[id] = matchedQuantities.GetValueOrDefault(id) + group.Slots.Sum(s => (long)s.Quantity);
             }
 
-            if (group.Source is not null && rule.AssignedRetainerKeys.Contains(group.Source.Target.StorageKey, StringComparer.Ordinal))
+            if (inPlace)
             {
                 alreadyInPlace++;
                 continue;
