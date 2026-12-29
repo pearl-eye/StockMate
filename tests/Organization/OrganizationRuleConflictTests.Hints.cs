@@ -130,7 +130,7 @@ public sealed partial class OrganizationRuleConflictTests
     }
 
     [Fact]
-    public void HintsExplainMissingGroupAndOnlyPauseTheRemovedSelection()
+    public void HintsOnlyPauseTheRemovedSelection()
     {
         var rules = new RetainerOrganizationStore();
         var store = new ManualOverrideStore(organizationRules: rules);
@@ -146,16 +146,39 @@ public sealed partial class OrganizationRuleConflictTests
         var summary = rule.FormatConditionSummary(resolveWhitelistGroupName: store.GetGroupName);
         Assert.Contains("尚未选择有效物品条件", OrganizationRuleHints.Status(paused, false, summary).Text);
         Assert.Contains("选择分组或特殊武器", OrganizationRuleHints.StatusTooltip(paused, false, byKey));
+        Assert.DoesNotContain("清空", OrganizationRuleHints.StatusTooltip(paused, false, byKey));
         rule.TargetItemIds.Add(Bait);
         var other = State();
         Assert.Contains("指定物品不受影响", OrganizationRuleHints.StatusTooltip(other, true, byKey));
         Assert.Equal(OrganizationRuleTone.Active, OrganizationRuleHints.Status(other, true, summary).Tone);
-        rule.WhitelistGroupIds.Add("missing-id");
+    }
+
+    [Fact]
+    public void HintsExplainHowToRemoveAnInvalidGroupWhenAnotherGroupIsSelected()
+    {
+        var store = new ManualOverrideStore();
+        var group = store.CreateGroup("鱼饵").GroupId;
+        var rule = Whitelist("list", A, "missing-id");
+        var targets = new[] { Target(A) };
+        var byKey = targets.ToDictionary(t => t.StorageKey);
+        OrganizationRuleState State() => new OrganizationRuleSet([rule], targets, store).States[0];
+        string Summary() => rule.FormatConditionSummary(resolveWhitelistGroupName: store.GetGroupName);
+
+        Assert.Contains("尚未选择有效物品条件", OrganizationRuleHints.Status(State(), false, Summary()).Text);
+        rule.WhitelistGroupIds.Add(group);
         var missing = State();
         var hint = OrganizationRuleHints.StatusTooltip(missing, false, byKey);
         Assert.Contains("白名单分组已失效", hint);
+        Assert.Contains("「白名单分组」", hint);
+        Assert.Contains("「清空」", hint);
         Assert.DoesNotContain("missing-id", hint);
-        Assert.Equal(OrganizationRuleTone.Muted, OrganizationRuleHints.Status(missing, false, summary).Tone);
+        Assert.Equal(OrganizationRuleTone.Muted, OrganizationRuleHints.Status(missing, false, Summary()).Tone);
+
+        rule.RemoveWhitelistGroups();
+        rule.WhitelistGroupIds.Add(group);
+        var restored = State();
+        Assert.Empty(OrganizationRuleHints.StatusTooltip(restored, true, byKey));
+        Assert.Equal(OrganizationRuleTone.Active, OrganizationRuleHints.Status(restored, true, Summary()).Tone);
     }
 
     [Fact]
@@ -242,6 +265,7 @@ public sealed partial class OrganizationRuleConflictTests
         Assert.Contains("本次预览有 1 种物品优先匹配规则 1", OrganizationRuleHints.RuleConflict(
             Assert.Single(matched.ByLowerRule[second.RuleId]), first.Name));
         Assert.Contains("本次预览中的物品", OrganizationRuleHints.ConfigurationHelp);
+        Assert.Contains("配方版本、获取来源", OrganizationRuleHints.ConfigurationHelp);
         Assert.Contains("不影响保存规则或开始整理", OrganizationRuleHints.ConfigurationHelp);
     }
 }

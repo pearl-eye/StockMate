@@ -25,10 +25,10 @@ internal static class OrganizationRuleHints
     internal const string ConfigurationHelp =
         "配置重复会检查指定物品、个人白名单（全部或指定分组）、\n"
         + "特殊武器（按系列和形态筛选）和旧版备注条件。\n"
-        + "如果至少两条有效规则通过这些条件选中同一物品，\n"
+        + "至少两条有效规则通过这些条件选中同一物品时，\n"
         + "即使当前没有库存，也会提示重复。\n"
-        + "仅按分类、名称、物品等级、配方版本、材料来源或难度等条件筛选时，\n"
-        + "需要结合本次预览中的物品判断重叠。\n"
+        + "分类、名称、物品等级、配方版本、获取来源和难度等条件的重叠，\n"
+        + "还需结合本次预览中的物品判断。\n"
         + OverlapAllowed;
     internal const string RuleSummaryHelp = Counts + ConfigurationHelp;
     internal const string PreviewSummaryHelp = Counts + Priority + "\n" + OverlapAllowed;
@@ -114,11 +114,13 @@ internal static class OrganizationRuleHints
             details.Add(waiting);
         }
 
-        if (state.PausedGroup || state.MissingGroup)
+        if (state.MissingGroup)
         {
-            var action = state.MissingGroup
-                ? "白名单分组已失效，请重新选择分组或特殊武器。"
-                : "白名单与保护组已暂停。请选择分组或特殊武器。";
+            details.Add("白名单分组已失效。请在「白名单分组」栏点击「清空」，\n再选回需要保留的分组。");
+        }
+        else if (state.PausedGroup)
+        {
+            const string action = "白名单与保护组已暂停。请选择分组或特殊武器。";
             details.Add(state.HasConditions ? action + "其他已选类型和指定物品不受影响。" : action);
         }
 
