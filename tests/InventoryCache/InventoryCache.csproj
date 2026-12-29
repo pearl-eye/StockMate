@@ -24,6 +24,10 @@
     <Compile Include="../../src/Inventory/InventoryLifecycleCoordinator.cs" />
     <Compile Include="../../src/Inventory/InventoryLifecycleCoordinator.Persistence.cs" />
     <Compile Include="../../src/Inventory/RetainerScanInfo.cs" />
+    <Compile Include="../../src/Inventory/AutoScanRetainerTarget.cs" />
+    <Compile Include="../../src/Inventory/InventoryLiveContextCache.cs" />
+    <Compile Include="../../src/Inventory/WardrobeSyncCoordinator.cs" />
+    <Compile Include="../../src/Inventory/CharacterItemOwnershipIndex.cs" />
     <Compile Include="../../src/Inventory/OrganizationStorageTarget.cs" />
     <Compile Include="../../src/Inventory/StackFragmentationAnalyzer.cs" />
     <Compile Include="../../src/Knowledge/MaterialUsageInfo.cs" />
