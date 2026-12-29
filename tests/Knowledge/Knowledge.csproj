@@ -27,5 +27,6 @@
     <Compile Include="../../src/Knowledge/KnowledgeCsv.cs" />
     <Compile Include="../../src/Knowledge/WhitelistPresetCatalog.cs" />
     <Compile Include="../../src/Knowledge/CatalogSearchIndex.cs" />
+    <Compile Include="../../src/Knowledge/RecipeProductIndex.cs" />
   </ItemGroup>
 </Project>

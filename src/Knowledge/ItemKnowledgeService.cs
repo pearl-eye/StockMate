@@ -123,6 +123,8 @@ public sealed partial class ItemKnowledgeService : IAsyncDisposable
     public IReadOnlyList<CraftingRecipeInfo> GetCraftingRecipes(uint itemId) =>
         this.index.Value?.RecipesByResultItem.TryGetValue(itemId, out var list) == true ? list : [];
 
+    internal uint? GetRestockRecipeId(uint itemId) => this.index.Value?.Products.GetRestockRecipeId(itemId);
+
     public ItemKnowledgeProfile GetProfile(uint itemId) =>
         this.index.Value is { } state
             ? this.GetProfileFromState(state, itemId)
@@ -140,7 +142,7 @@ public sealed partial class ItemKnowledgeService : IAsyncDisposable
         }
 
         var isIngredient = state.RecipeIngredientIds.Contains(itemId);
-        var isCraftable = state.CraftableItemIds.Contains(itemId);
+        var isCraftable = state.Products.IsCraftable(itemId);
         var known = this.ItemSheet.TryGetRow(itemId, out var row);
         string? reason;
         if (known && itemId != 0)
@@ -291,7 +293,7 @@ public sealed partial class ItemKnowledgeService : IAsyncDisposable
 
         public HashSet<uint> RecipeIngredientIds { get; } = [];
 
-        public HashSet<uint> CraftableItemIds { get; } = [];
+        public RecipeProductIndex Products { get; } = new();
 
         public HashSet<uint> UnobtainableItemIds { get; } = [];
 

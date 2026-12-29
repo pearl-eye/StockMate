@@ -28,14 +28,10 @@ public sealed partial class ItemKnowledgeService
         {
             token.ThrowIfCancellationRequested();
             var resultId = recipe.ItemResult.RowId;
-            if (resultId > 0)
-            {
-                target.CraftableItemIds.Add(resultId);
-            }
-
             var ingredientCount = Math.Min(recipe.Ingredient.Count, recipe.AmountIngredient.Count);
             nonCrystalIngredients.Clear();
             var isQuestExclusive = recipe.Quest.RowId != 0;
+            target.Products.Add(resultId, recipe.RowId, recipe.AmountResult, isQuestExclusive, recipe.IsExpert);
 
             for (var i = 0; i < ingredientCount; i++)
             {

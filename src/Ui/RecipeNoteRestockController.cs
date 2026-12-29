@@ -23,7 +23,7 @@ internal sealed class RecipeNoteRestockController
     private readonly IDataManager dataManager;
     private readonly IDalamudPluginInterface pluginInterface;
 
-    private Dictionary<uint, RecipeSubRecipeSpec>? subRecipes;
+    private readonly Dictionary<uint, RecipeSubRecipeSpec> subRecipes = [];
     private IReadOnlyList<RecipeRestockLine> missingMaterials = [];
     private bool lastEvaluatedRecursive;
     private RecipeRestockSummary? summary;
@@ -83,6 +83,12 @@ internal sealed class RecipeNoteRestockController
         get => this.recursiveProtect;
         set
         {
+            if (value && !this.plugin.Knowledge.IsReady)
+            {
+                this.Notify(this.plugin.Knowledge.HasFailed ? "配方加载失败，请重新加载插件。" : "正在加载配方，请稍后再试。");
+                return;
+            }
+
             if (this.recursiveProtect != value)
             {
                 this.recursiveProtect = value;
@@ -235,7 +241,7 @@ internal sealed class RecipeNoteRestockController
             }
 
             var recipes = this.plugin.Knowledge.GetCraftingRecipes(id);
-            if (recipes.Count == 0 && this.subRecipes != null && this.subRecipes.TryGetValue(id, out var subRecipe))
+            if (recipes.Count == 0 && this.GetSubRecipe(id) is { } subRecipe)
             {
                 foreach (var item in subRecipe.Ingredients)
                 {
@@ -323,23 +329,22 @@ internal sealed class RecipeNoteRestockController
         return $"水晶（背包 / 需求）：{string.Join("  ·  ", parts)}";
     }
 
-    private Dictionary<uint, RecipeSubRecipeSpec> BuildSubRecipes()
+    private RecipeSubRecipeSpec? GetSubRecipe(uint itemId)
     {
-        var selected = new Dictionary<uint, Recipe>();
-        foreach (var recipe in this.dataManager.GetExcelSheet<Recipe>())
+        if (this.subRecipes.TryGetValue(itemId, out var existing))
         {
-            var id = recipe.ItemResult.RowId;
-            if (id == 0 || id is >= 2 and <= 19 || recipe.AmountResult == 0)
-                continue;
-            if (!selected.TryGetValue(id, out var current) || Rank(recipe).CompareTo(Rank(current)) < 0)
-                selected[id] = recipe;
+            return existing;
         }
 
-        return selected.ToDictionary(pair => pair.Key, pair =>
-            new RecipeSubRecipeSpec(pair.Key, pair.Value.AmountResult, ReadIngredients(pair.Value)));
+        if (this.plugin.Knowledge.GetRestockRecipeId(itemId) is not uint recipeId
+            || !this.dataManager.GetExcelSheet<Recipe>().TryGetRow(recipeId, out var recipe))
+        {
+            return null;
+        }
 
-        static (bool Quest, bool Expert, uint RowId) Rank(Recipe recipe)
-            => (recipe.Quest.RowId != 0, recipe.IsExpert, recipe.RowId);
+        var spec = new RecipeSubRecipeSpec(itemId, recipe.AmountResult, ReadIngredients(recipe));
+        this.subRecipes.Add(itemId, spec);
+        return spec;
     }
 
     private static IReadOnlyList<RecipeIngredientSpec> ReadIngredients(Recipe row)
@@ -366,9 +371,8 @@ internal sealed class RecipeNoteRestockController
         var ingredients = ReadIngredients(row);
         if (this.recursiveProtect)
         {
-            var recipes = this.subRecipes ??= this.BuildSubRecipes();
             ingredients = RecipeRestockPlanner.ExpandIngredients(resultId, this.craftCount, ingredients,
-                id => recipes.GetValueOrDefault(id));
+                this.GetSubRecipe);
         }
 
         var crystals = new Dictionary<uint, int>();
