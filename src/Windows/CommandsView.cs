@@ -34,24 +34,19 @@ internal sealed class CommandsView
             }
         }
 
-        var tableHeight = MathF.Max(UiTheme.Scaled(140f), ImGui.GetContentRegionAvail().Y);
         if (ImGui.BeginTable(
-                "StockMateCommandsTableV3"u8,
+                "StockMateCommandsTableV4"u8,
                 3,
                 ImGuiTableFlags.BordersOuter
                     | ImGuiTableFlags.BordersInnerV
                     | ImGuiTableFlags.PadOuterX
                     | ImGuiTableFlags.RowBg
                     | ImGuiTableFlags.Resizable
-                    | ImGuiTableFlags.ScrollX
-                    | ImGuiTableFlags.ScrollY
-                    | ImGuiTableFlags.SizingFixedFit,
-                new Vector2(0f, tableHeight)))
+                    | ImGuiTableFlags.SizingStretchProp))
         {
-            ImGui.TableSetupScrollFreeze(0, 1);
-            ImGui.TableSetupColumn("指令"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(190f));
-            ImGui.TableSetupColumn("说明"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(420f));
-            ImGui.TableSetupColumn("操作"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(80f));
+            ImGui.TableSetupColumn("指令"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(210f));
+            ImGui.TableSetupColumn("说明"u8, ImGuiTableColumnFlags.WidthStretch, 1f);
+            ImGui.TableSetupColumn("操作"u8, ImGuiTableColumnFlags.WidthFixed | ImGuiTableColumnFlags.NoResize, UiTheme.Scaled(72f));
             ImGui.TableHeadersRow();
 
             this.DrawCommandRow("/stockmate", "打开或关闭主窗口");

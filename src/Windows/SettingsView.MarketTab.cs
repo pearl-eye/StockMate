@@ -82,13 +82,13 @@ internal sealed partial class SettingsView
         UiFormat.DrawSectionHeader("整理建议与提醒", "金额单位为金币。");
         Toggle("高价建议保留（仅适用于「可精简」的材料）", config.EnableHighMarketPromote, x => config.EnableHighMarketPromote = x);
         Amount("最低单价", config.HighMarketPromoteMinUnitPrice, x => config.HighMarketPromoteMinUnitPrice = x);
-        ImGui.SameLine();
+        ImGui.SameLine(0f, UiTheme.Scaled(18f));
         Amount("或最低估算总值", config.HighMarketPromoteMinTotalValue, x => config.HighMarketPromoteMinTotalValue = x);
         Toggle("为可低价购买的高难度材料标注「市场低价」", config.EnableCheapMarketBadge, x => config.EnableCheapMarketBadge = x);
         Amount("单价上限", config.CheapMarketMaxUnitPrice, x => config.CheapMarketMaxUnitPrice = x);
         Toggle("npc商店售卖或丢弃前提示高市价物品", config.EnableDisposalHighValueWarning, x => config.EnableDisposalHighValueWarning = x);
         Amount("单价下限", config.DisposalWarningMinUnitPrice, x => config.DisposalWarningMinUnitPrice = x);
-        ImGui.SameLine();
+        ImGui.SameLine(0f, UiTheme.Scaled(18f));
         Amount("且总差价下限（市价减去商店回收价）", config.DisposalWarningMinProfitDiff, x => config.DisposalWarningMinProfitDiff = x);
         ImGui.EndDisabled();
 
@@ -104,13 +104,17 @@ internal sealed partial class SettingsView
         UiFormat.DrawStatusPill(!config.Enabled ? "已关闭" : resume.HasValue
             ? $"{(status.IsCircuitOpen ? "连续查询失败" : "查询频繁")}，{resume.Value.ToLocalTime():HH:mm:ss} 恢复" : "已开启",
             !config.Enabled ? UiFormat.ColorMuted : resume.HasValue ? UiFormat.ColorWarning : UiFormat.ColorSuccess);
-        ImGui.SameLine();
-        ImGui.TextUnformatted($"本服  {(inventory.CurrentHomeWorldId == 0 ? "未登录" : inventory.CurrentHomeWorldName)}    已缓存 {status.CachedItemCount} 种    等待 {status.PendingCount}    查询中 {status.InFlightCount}");
+        ImGui.SameLine(0f, UiTheme.Scaled(10f));
+        var worldName = inventory.CurrentHomeWorldId == 0 ? "未登录" : inventory.CurrentHomeWorldName;
+        UiFormat.DrawColoredText(
+            UiFormat.ColorTextSoft,
+            $"本服：{worldName}  ·  已缓存 {status.CachedItemCount} 种  ·  等待 {status.PendingCount}  ·  查询中 {status.InFlightCount}");
         if (!string.IsNullOrEmpty(status.LastError))
         {
             UiFormat.DrawColoredTextWrapped(UiFormat.ColorWarning, status.LastError);
         }
 
+        ImGui.Spacing();
         ImGui.BeginDisabled(!config.Enabled || inventory.CurrentSnapshot == null);
         if (ImGui.Button("刷新库存中所有可交易物品的市价") && inventory.CurrentSnapshot is { } snapshot)
         {
@@ -120,11 +124,14 @@ internal sealed partial class SettingsView
         }
 
         ImGui.EndDisabled();
-        ImGui.SameLine();
-        if (UiControls.HoldButton("清空市价缓存", new Vector2(UiTheme.Scaled(160f), 0f)))
+        ImGui.SameLine(0f, UiTheme.Scaled(12f));
+        UiFormat.PushDangerButtonStyle();
+        if (UiControls.HoldButton("长按清空市价缓存##clearMarketCache", new Vector2(UiTheme.Scaled(164f), 0f), duration: 0.8f, holdTooltip: "按住鼠标左键约 0.8 秒清空本地已缓存的市价数据。"))
         {
             market.CancelBackgroundQueue();
             market.ClearCache();
         }
+
+        UiFormat.PopButtonStyle();
     }
 }

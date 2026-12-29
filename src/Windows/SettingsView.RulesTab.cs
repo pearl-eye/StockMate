@@ -28,12 +28,13 @@ internal sealed partial class SettingsView
         this.DrawInventoryImpact(policy);
         ImGui.Separator();
 
-        var height = MathF.Max(UiTheme.Scaled(120), ImGui.GetContentRegionAvail().Y - UiTheme.Scaled(48));
-        if (ImGui.BeginChild("StockMateRulesScroll"u8, new Vector2(0, height), false, ImGuiWindowFlags.None))
+        if (ImGui.BeginChild("StockMateRulesScroll"u8, Vector2.Zero, false, ImGuiWindowFlags.None))
         {
             DrawThresholds(policy);
             DrawNpcPrices(policy);
             DrawSourceCards(policy);
+            ImGui.Spacing();
+            this.DrawResetRules();
         }
 
         ImGui.EndChild();
@@ -42,7 +43,6 @@ internal sealed partial class SettingsView
             this.plugin.SaveConfiguration();
         }
 
-        this.DrawResetRules();
         this.rulesEdited |= revision != policy.Revision;
     }
 
