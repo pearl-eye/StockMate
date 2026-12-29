@@ -22,6 +22,7 @@ internal sealed class OrganizationRuleAnalysis(ManualOverrideStore store, Func<u
     private OrganizationPlanResult? dashboardPlan;
     private OrganizationConflictReport dashboard = OrganizationConflictReport.Empty;
 
+    internal bool KnowledgeReady => this.revision.Ready;
     internal OrganizationRuleSet RuleSet { get; private set; } = new([], []);
     internal IReadOnlyDictionary<uint, OrganizationRuleMatch> Configured { get; private set; } =
         new Dictionary<uint, OrganizationRuleMatch>();

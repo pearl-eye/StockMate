@@ -386,10 +386,16 @@ public static class RetainerOrganizationPlanner
         while (progressed && ordered.Any(static p => p.Group.Slots.Count > 0));
 
         var moves = new List<OrganizationMoveEntry>(pending.Count);
-        var overflowByRule = new Dictionary<string, int>(StringComparer.Ordinal);
+        var overflow = new OrganizationOverflow(player, storage);
         foreach (var allocation in ordered)
         {
-            allocation.AppendMoves(moves, overflowByRule);
+            allocation.ReserveOverflow(overflow);
+        }
+
+        overflow.Summarize();
+        foreach (var allocation in ordered)
+        {
+            allocation.AppendMoves(moves);
         }
 
         var projections = new List<RetainerCapacityProjection>(storage.Count);
@@ -412,7 +418,7 @@ public static class RetainerOrganizationPlanner
                 InboundNewSlots = sim.InboundNewSlots,
                 InboundStackedGroups = sim.InboundStackedGroups,
                 ProjectedUsedSlots = sim.ProjectedUsedSlots,
-                OverflowSlotCount = sim.OverflowSlotCount,
+                OverflowSlotCount = overflow.Count(sim),
             });
         }
 
@@ -420,8 +426,9 @@ public static class RetainerOrganizationPlanner
             .ThenBy(m => m.TargetRetainerKey is null ? int.MaxValue : storage[m.TargetRetainerKey].Target.SortOrder)
             .ThenBy(static m => m.DisplayName, StringComparer.CurrentCulture)
             .ToList();
-        return new OrganizationPlanResult(sorted, projections, overflowByRule, alreadyInPlace, unmatched)
+        return new OrganizationPlanResult(sorted, projections, overflow.ByRule, alreadyInPlace, unmatched)
         {
+            AdditionalSlotsByRuleId = overflow.AdditionalByRule,
             MatchedQuantities = matchedQuantities,
         };
     }
@@ -512,7 +519,7 @@ public static class RetainerOrganizationPlanner
     {
         private readonly Dictionary<(StorageSimState Target, int Round), Destination> assigned = [];
         private readonly List<string> candidateKeys = candidates.Select(static s => s.Target.StorageKey).ToList();
-        private string blockedReason = string.Empty;
+        private OrganizationOverflow.Shortage? shortage;
 
         public SourceGroup Group { get; } = group;
 
@@ -526,22 +533,18 @@ public static class RetainerOrganizationPlanner
             }
 
             var before = remaining.Count;
-            this.blockedReason = string.Empty;
             foreach (var target in candidates)
             {
-                var issue = player.CheckRoute(this.Group, target);
-                if (issue.Length > 0)
+                if (player.CheckRoute(this.Group, target).Length > 0)
                 {
-                    this.blockedReason = issue;
                     continue;
                 }
 
                 for (var i = 0; i < remaining.Count;)
                 {
                     var slot = remaining[i];
-                    if (this.Group.Fact.IsUnique && target.ItemIds.Contains(this.Group.Fact.ItemId))
+                    if (target.HasUniqueConflict(this.Group.Fact))
                     {
-                        this.blockedReason = "目标仓库已有同款珍稀物品";
                         break;
                     }
 
@@ -578,7 +581,15 @@ public static class RetainerOrganizationPlanner
             return before != remaining.Count;
         }
 
-        public void AppendMoves(List<OrganizationMoveEntry> moves, Dictionary<string, int> overflowByRule)
+        public void ReserveOverflow(OrganizationOverflow overflow)
+        {
+            if (this.Group.Slots.Count > 0)
+            {
+                this.shortage = overflow.Estimate(this.Group, rule);
+            }
+        }
+
+        public void AppendMoves(List<OrganizationMoveEntry> moves)
         {
             foreach (var ((target, round), destination) in this.assigned)
             {
@@ -592,22 +603,10 @@ public static class RetainerOrganizationPlanner
                     string.Empty, round));
             }
 
-            var remaining = this.Group.Slots;
-            if (remaining.Count == 0)
+            if (this.shortage != null)
             {
-                return;
+                moves.Add(this.CreateEntry(null, this.Group.Slots, 0, this.shortage.Effect, this.shortage.Format()));
             }
-
-            if (this.blockedReason.Length > 0)
-            {
-                moves.Add(this.CreateEntry(null, remaining, 0, OrganizationMoveEffect.Blocked, this.blockedReason));
-                return;
-            }
-
-            var needed = StackFragmentationAnalyzer.CalcMinSlots(remaining.Sum(static s => s.Quantity), this.Group.Fact.StackSize);
-            overflowByRule[rule.RuleId] = overflowByRule.GetValueOrDefault(rule.RuleId) + needed;
-            candidates[0].OverflowSlotCount += needed;
-            moves.Add(this.CreateEntry(null, remaining, 0, OrganizationMoveEffect.TargetPoolFull, "目标仓库没有足够空间"));
         }
 
         private OrganizationMoveEntry CreateEntry(
@@ -661,7 +660,7 @@ public static class RetainerOrganizationPlanner
 
     internal sealed class StorageSimState(OrganizationStorageTarget target)
     {
-        private readonly Dictionary<(uint ItemId, bool IsHq), long> stackSpace = [];
+        internal Dictionary<(uint ItemId, bool IsHq), OrganizationOverflow.StackSpace> Stacks { get; } = [];
 
         public OrganizationStorageTarget Target { get; } = target;
         public HashSet<uint> ItemIds { get; } = [];
@@ -670,7 +669,6 @@ public static class RetainerOrganizationPlanner
         public int OutboundSlots { get; private set; }
         public int InboundNewSlots { get; private set; }
         public int InboundStackedGroups { get; set; }
-        public int OverflowSlotCount { get; set; }
         public int ProjectedUsedSlots => this.CurrentUsedSlots - this.OutboundSlots + this.InboundNewSlots;
 
         public void CommitDepartures()
@@ -683,15 +681,22 @@ public static class RetainerOrganizationPlanner
         {
             if (stack.Quantity < stackSize)
             {
-                var key = (stack.ItemId, stack.IsHq);
-                this.stackSpace[key] = this.stackSpace.GetValueOrDefault(key) + stackSize - stack.Quantity;
+                this.GetStack((stack.ItemId, stack.IsHq)).AddOriginal(stackSize - stack.Quantity);
             }
+        }
+
+        public bool HasUniqueConflict(OrganizationItemFact fact) => fact.IsUnique && this.ItemIds.Contains(fact.ItemId);
+
+        private OrganizationOverflow.StackSpace GetStack((uint ItemId, bool IsHq) key)
+        {
+            return this.Stacks.TryGetValue(key, out var stack)
+                ? stack : this.Stacks[key] = new OrganizationOverflow.StackSpace();
         }
 
         public bool TryReceive(SourceGroup group, int quantity, out int newSlots)
         {
             var key = (group.Fact.ItemId, group.IsHq);
-            var space = this.stackSpace.GetValueOrDefault(key);
+            var space = this.Stacks.GetValueOrDefault(key)?.Room ?? 0;
             var stackSize = Math.Max(1u, group.Fact.StackSize);
             newSlots = quantity > space ? 1 : 0;
             if (quantity > stackSize || this.ProjectedUsedSlots + newSlots > this.Target.MaxSlots)
@@ -699,7 +704,7 @@ public static class RetainerOrganizationPlanner
                 return false;
             }
 
-            this.stackSpace[key] = space + newSlots * (long)stackSize - quantity;
+            this.GetStack(key).Receive(quantity, newSlots * (long)stackSize);
             this.ItemIds.Add(group.Fact.ItemId);
             this.InboundNewSlots += newSlots;
             return true;

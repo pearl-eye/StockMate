@@ -40,6 +40,7 @@ internal sealed class OrganizationTransfer
 
     private readonly string[] candidates;
     private int targetIndex;
+    private OrganizationBlockers? blockers;
 
     internal OrganizationTransfer(OrganizationMoveEntry item)
     {
@@ -64,6 +65,8 @@ internal sealed class OrganizationTransfer
     private HashSet<(int ContainerKey, int Slot)> ProtectedPlayerBagSlots { get; } = [];
     internal bool Skipped { get; set; }
     internal bool Done => this.Skipped || (this.Remaining.Count == 0 && this.Transit.Count == 0);
+    internal bool HasBlockers => this.blockers != null;
+    internal OrganizationBlockers Blockers => this.blockers ??= new();
 
     internal bool AdvanceTarget()
     {
@@ -134,7 +137,8 @@ internal sealed class OrganizationTransfer
     }
 
     // 在离开目标窗口前取得真实快照。已取出的同品质物品优先占用部分堆叠，其余按整格预留。
-    internal bool HasRoom(OrganizationSlot[] destination, IReadOnlyList<OrganizationTransfer> routes, int extra)
+    internal bool HasRoom(OrganizationSlot[] destination, IReadOnlyList<OrganizationTransfer> routes, int extra,
+        out string reason)
     {
         var incoming = routes.Where(r => r.Target == this.Target && (r.Transit.Count > 0 || r == this))
             .GroupBy(r => (r.Item.ItemId, r.Item.IsHq));
@@ -145,6 +149,7 @@ internal sealed class OrganizationTransfer
             var quantity = group.Sum(r => r.Transit.Values.Sum(n => (long)n) + (r == this ? extra : 0));
             if (item.IsUnique && (quantity > 1 || destination.Any(s => s.ItemId == item.ItemId)))
             {
+                reason = "仓库或待存入的物品中已有同款珍稀物品";
                 return false;
             }
 
@@ -154,6 +159,7 @@ internal sealed class OrganizationTransfer
             free -= (Math.Max(0L, quantity - available) + item.StackSize - 1) / item.StackSize;
         }
 
+        reason = free < 0 ? OrganizationBlockers.Full : string.Empty;
         return free >= 0;
     }
 }

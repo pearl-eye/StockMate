@@ -76,8 +76,7 @@ internal sealed class OrganizationExecution
     internal int Skipped { get; private set; }
     internal int Sorted { get; private set; }
 
-    internal IReadOnlyList<string> Remaining => this.routes.SelectMany(r => r.Transit.Select(t =>
-        $"{r.Label} ×{t.Value}（背包第 {t.Key.Page} 页第 {t.Key.Slot + 1} 格）")).Concat(this.transitNotes).ToArray();
+    internal IReadOnlyList<string> Remaining { get; private set; } = [];
 
     internal void Stop() => this.stop = true;
 
@@ -358,13 +357,13 @@ internal sealed class OrganizationExecution
 
         if (withdraw && task.Item.IsUnique && !this.game.CanCarryUnique(task.Item.ItemId, out var conflict))
         {
-            this.Skip(task, conflict, now);
+            this.Skip(task, now, $"{conflict}，无法经背包中转，请检查背包和装备后重试");
             return;
         }
 
         if (task.Item.IsUnique && (withdraw ? this.known[task.Target] : dst).Any(s => s.ItemId == task.Item.ItemId))
         {
-            this.Fallback(task, "目标已持有同款珍稀物品", now);
+            this.Fallback(task, OrganizationBlockers.Unique, now);
             return;
         }
 
@@ -379,7 +378,7 @@ internal sealed class OrganizationExecution
         {
             if (!withdraw)
             {
-                this.Fallback(task, "允许的目标仓库均无足够空间", now);
+                this.Fallback(task, OrganizationBlockers.Full, now);
             }
             else if (this.routes.Any(r => r.Transit.Count != 0))
             {
@@ -387,13 +386,13 @@ internal sealed class OrganizationExecution
             }
             else
             {
-                this.Skip(task, "背包中转空间不足，需保留 1 格空位", now);
+                this.Skip(task, now, $"背包中转空间不足，请至少留出 {BagReserve + 1} 格空位");
             }
 
             return;
         }
 
-        if (!deposit && !task.HasRoom(this.known[task.Target], this.routes, decision.Source.Quantity))
+        if (!deposit && !task.HasRoom(this.known[task.Target], this.routes, decision.Source.Quantity, out var issue))
         {
             if (withdraw && this.routes.Any(r => r.Transit.Count != 0))
             {
@@ -401,7 +400,7 @@ internal sealed class OrganizationExecution
             }
             else
             {
-                this.Fallback(task, "目标仓库空间不足", now);
+                this.Fallback(task, issue, now);
             }
 
             return;
@@ -465,11 +464,12 @@ internal sealed class OrganizationExecution
                 if (!this.stop && IsAnySaddleBagKey(move.From) && IsAnySaddleBagKey(move.To))
                 {
                     move.Route.UseSaddleTransit = true;
+                    move.Route.Blockers.Add(this.game.Name(move.To), "游戏未接受鞍囊之间的直接搬运");
                     this.Log.AppendLog($"{move.Route.Label} 未能直接移入鞍囊，改用背包中转");
                     return;
                 }
 
-                this.Skip(move.Route, "游戏未接受此次移动", now);
+                this.Skip(move.Route, now, "游戏未接受此次移动，请核对库存后重试");
                 return;
             }
         }
@@ -493,11 +493,12 @@ internal sealed class OrganizationExecution
 
     private void Fallback(OrganizationTransfer task, string reason, DateTime now)
     {
+        task.Blockers.Add(this.game.Name(task.Target), reason);
         while (task.AdvanceTarget())
         {
             if (!this.game.Extend(task.Target, out var unavailable))
             {
-                reason = unavailable;
+                task.Blockers.Add(this.game.Name(task.Target), unavailable);
                 continue;
             }
 
@@ -505,17 +506,24 @@ internal sealed class OrganizationExecution
             return;
         }
 
-        this.Skip(task, reason, now);
+        this.Skip(task, now);
     }
 
-    private void Skip(OrganizationTransfer task, string reason, DateTime now)
+    private void Skip(OrganizationTransfer task, DateTime now, string? reason = null)
     {
+        // 候选仓库耗尽时原因已全部记录。中转受阻或游戏拒绝移动时，还需补上当前目标。
+        if (reason != null)
+        {
+            task.Blockers.Add(this.game.Name(task.Target), reason);
+        }
+
+        var details = task.Blockers.ToString();
         this.Skipped++;
-        this.Log.RecordSkipped($"{task.Label}（{task.Item.SourceName}）{reason}");
+        this.Log.RecordSkipped($"{task.Label}（{task.Item.SourceName}）{details}");
         task.Skipped = true;
         if (task.Transit.Count > 0)
         {
-            this.End(OrganizationExecStatus.Aborted, reason, now);
+            this.End(OrganizationExecStatus.Aborted, details, now);
         }
     }
 
@@ -592,6 +600,13 @@ internal sealed class OrganizationExecution
     {
         this.Status = status;
         this.Step = $"{reason.TrimEnd('。')}，已存入 {this.Completed} 件，跳过 {this.Skipped} 项。";
+        // 安全检查中断时保留当前物品的顺延记录。已完成或已跳过的条目不再计入。
+        if (status == OrganizationExecStatus.Aborted && this.route is { Skipped: false, HasBlockers: true } task
+            && (!task.Done || this.pending != null))
+        {
+            this.Step += $"{task.Label} 转存至【{this.game.Name(task.Target)}】时中断。此前{task.Blockers}。";
+        }
+
         if (this.pending is { Withdraw: false, Deposit: false } move)
         {
             this.Step += $"{move.Route.Label} ×{move.Quantity} 的搬运结果待确认，请核对"
@@ -604,6 +619,8 @@ internal sealed class OrganizationExecution
             this.Step += $"有 {this.sortFailures} 个仓库未确认排序。";
         }
 
+        this.Remaining = this.routes.SelectMany(r => r.Transit.Select(t =>
+            $"{r.Label} ×{t.Value}（背包第 {t.Key.Page} 页第 {t.Key.Slot + 1} 格）")).Concat(this.transitNotes).ToArray();
         this.Log.AppendLog(this.Step);
         foreach (var detail in this.Remaining)
         {

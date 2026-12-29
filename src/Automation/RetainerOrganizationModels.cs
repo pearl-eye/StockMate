@@ -100,6 +100,31 @@ public enum OrganizationMoveEffect
     Blocked = 3,
 }
 
+/// <summary>同一物品顺延失败时，按原因合并仓库名称。</summary>
+internal sealed class OrganizationBlockers
+{
+    internal const string Unique = "目标仓库已有同款珍稀物品，请改存其他仓库";
+    internal const string Full = "空间不足，请腾出空位后重试";
+    private readonly Dictionary<string, List<string>> namesByReason = new(StringComparer.Ordinal);
+
+    internal void Add(string name, string reason)
+    {
+        var key = reason.TrimEnd('。');
+        if (!this.namesByReason.TryGetValue(key, out var names))
+        {
+            this.namesByReason[key] = names = [];
+        }
+
+        if (!names.Contains(name))
+        {
+            names.Add(name);
+        }
+    }
+
+    public override string ToString() => string.Join("。", this.namesByReason.Select(
+        pair => $"【{string.Join("、", pair.Value)}】{pair.Key}"));
+}
+
 /// <summary>
 /// 单件物品用于分仓规则匹配与容量模拟的快照事实（纯 C#，解耦游戏运行时）。
 /// </summary>
@@ -246,6 +271,23 @@ public sealed class OrganizationPlanResult
     public IReadOnlyList<RetainerCapacityProjection> RetainerProjections { get; }
 
     public IReadOnlyDictionary<string, int> OverflowByRuleId { get; }
+
+    // 现有仓库能腾出的格数与只能通过添加目标解决的缺口分开显示。
+    internal IReadOnlyDictionary<string, int> AdditionalSlotsByRuleId { get; init; } = new Dictionary<string, int>();
+
+    internal string? CapacityWarning(string ruleId)
+    {
+        var clear = this.OverflowByRuleId.GetValueOrDefault(ruleId);
+        var extra = this.AdditionalSlotsByRuleId.GetValueOrDefault(ruleId);
+        if (extra == 0)
+        {
+            return clear > 0 ? $"还需 {clear} 格空位。请腾出空间或添加仓库。" : null;
+        }
+
+        return clear == 0
+            ? $"现有仓库无法容纳，请添加目标仓库，合计还需 {extra} 格空位。"
+            : $"共缺 {clear + extra} 格。现有仓库可腾出 {clear} 格，还需添加目标仓库提供 {extra} 格。";
+    }
 
     public int AlreadyInPlaceCount { get; }
 

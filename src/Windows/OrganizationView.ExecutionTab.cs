@@ -20,7 +20,7 @@ internal sealed partial class OrganizationView
     {
         var exec = this.plugin.RetainerOrganization;
         var availableMask = this.GetAvailableSourceMask(storageTargets);
-        var effectiveSources = this.activeSourceScopes & availableMask;
+        var effectiveSources = this.selection.Sources & availableMask;
 
         ImGui.AlignTextToFramePadding();
         UiFormat.DrawColoredText(UiFormat.ColorGold, "整理来源：");
@@ -46,9 +46,8 @@ internal sealed partial class OrganizationView
 
         if (ImGui.SmallButton("仅选背包##orgModeBag"u8))
         {
-            this.activeSourceScopes = OrganizationSourceScopes.PlayerBag;
-            effectiveSources = this.activeSourceScopes & availableMask;
-            this.ResetSelection();
+            this.selection.Sources = OrganizationSourceScopes.PlayerBag;
+            effectiveSources = this.selection.Sources & availableMask;
         }
 
         if (isBagOnly)
@@ -67,9 +66,8 @@ internal sealed partial class OrganizationView
 
         if (ImGui.SmallButton("全选来源##orgModeAll"u8))
         {
-            this.activeSourceScopes = availableMask;
+            this.selection.Sources |= availableMask;
             effectiveSources = availableMask;
-            this.ResetSelection();
         }
 
         if (isAllSelected && !isBagOnly)
@@ -189,13 +187,13 @@ internal sealed partial class OrganizationView
             ImGui.EndCombo();
         }
 
-        var filter = (this.cachedPlanVersion, this.moveSearchText, this.moveRuleFilterId, this.moveTargetFilterKey);
-        if (this.cachedFilter != filter)
+        var filter = new OrganizationMoveFilter(this.moveSearchText, this.moveRuleFilterId, this.moveTargetFilterKey);
+        if (this.cachedFilter != (this.cachedPlanVersion, filter))
         {
-            this.cachedVisibleMoves = this.FilterMoves(this.cachedPreviewMoves);
+            this.cachedVisibleMoves = filter.Apply(this.cachedPreviewMoves);
             this.hiddenSelectedCount = this.cachedSelectedMoves.Count
-                - this.cachedVisibleMoves.Count(m => m.CanExecute && !this.excludedSelectionKeys.Contains(m.SelectionKey));
-            this.cachedFilter = filter;
+                - this.cachedVisibleMoves.Count(m => m.CanExecute && !this.selection.IsExcluded(m));
+            this.cachedFilter = (this.cachedPlanVersion, filter);
         }
 
         var visibleMoves = this.cachedVisibleMoves;
@@ -206,7 +204,7 @@ internal sealed partial class OrganizationView
         {
             foreach (var move in visibleMoves)
             {
-                this.SetSelected(move.SelectionKey, true);
+                this.SetSelected(move, true);
             }
         }
 
@@ -215,11 +213,25 @@ internal sealed partial class OrganizationView
         {
             foreach (var move in visibleMoves)
             {
-                this.SetSelected(move.SelectionKey, false);
+                this.SetSelected(move, false);
             }
         }
 
         ImGui.EndDisabled();
+
+        SameLineIfFits(ImGui.CalcTextSize("重置物品勾选").X + buttonPadding, 4f);
+        ImGui.BeginDisabled(!this.selection.HasExclusions);
+        if (ImGui.SmallButton("重置物品勾选##orgSelReset"u8))
+        {
+            this.selection.Reset();
+            this.lastExecError = null;
+        }
+
+        ImGui.EndDisabled();
+        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+        {
+            ImGui.SetTooltip("清除所有取消勾选记录，包括被筛选隐藏的物品和暂时不可用的来源。");
+        }
 
         if (this.hasSplitMoves)
         {
@@ -256,12 +268,22 @@ internal sealed partial class OrganizationView
 
         // 列表批量勾选时，等下一帧重新计算完搬运数量和占用格数再允许启动。
         var canStart = this.cachedStartBlock.Length == 0;
-        ImGui.BeginDisabled(!canStart || this.cachedSelection != (this.cachedPlanVersion, this.selectionRevision));
+        ImGui.BeginDisabled(!canStart || this.cachedSelection != (this.cachedPlanVersion, this.selection.Revision));
         UiFormat.PushGoldButtonStyle();
         if (ImGui.Button(this.cachedStartLabel))
         {
-            var execMode = OrganizationSourceScopesHelper.ToPlanMode(effectiveSources);
-            this.lastExecError = exec.TryStart(execMode, selectedMoves, out var err, this.orgAutoSortOption) ? null : err;
+            var inventory = this.plugin.Inventory;
+            if (!inventory.IsCurrentCharacterReady || inventory.SnapshotRevision != this.cachedSnapshotRev
+                || !this.selection.IsCurrent(inventory.CurrentSnapshot?.CharacterKey, inventory.SessionStartedAtUtc))
+            {
+                this.lastExecError = "库存已变化，请核对最新预览后再开始整理。";
+            }
+            else
+            {
+                var execMode = OrganizationSourceScopesHelper.ToPlanMode(effectiveSources);
+                this.lastExecError = exec.TryStart(execMode, selectedMoves, out var err, this.orgAutoSortOption) ? null : err;
+            }
+
             this.nextStartCheck = 0;
         }
 
@@ -312,24 +334,32 @@ internal sealed partial class OrganizationView
     private void DrawRunningOrganization()
     {
         var exec = this.plugin.RetainerOrganization;
+        if (exec.CurrentRun is not { } run)
+        {
+            UiFormat.DrawColoredTextWrapped(UiFormat.ColorMuted, "正在结束上一次搬运。");
+            return;
+        }
+
         if (ImGui.Button("停止整理##orgStopBtn"u8))
         {
             exec.Stop();
         }
 
-        UiFormat.DrawColoredTextWrapped(UiFormat.ColorAccent, exec.CurrentStepDescription);
+        var progress = run.Progress;
+        UiFormat.DrawColoredTextWrapped(UiFormat.ColorAccent, progress.Step);
         ImGui.ProgressBar(exec.Progress, new Vector2(-1f, ImGui.GetFrameHeight()),
-            $"已完成 {exec.CompletedQuantity} / {exec.TotalPlannedQuantity} 件，跳过 {exec.SkippedCount} 项");
-        UiFormat.DrawSkippedDetailsPanel("跳过原因", exec.SkippedDetails, "StockMateOrgExecSkipped", UiFormat.ColorWarning);
-        if (exec.RecentLogs.Count > 0)
+            $"已完成 {progress.Completed} / {run.Total} 件，跳过 {progress.Skipped} 项");
+        UiFormat.DrawSkippedDetailsPanel("跳过原因", run.Log.SkippedDetails, "StockMateOrgExecSkipped", UiFormat.ColorWarning);
+        var logs = run.Log.RecentLogs;
+        if (logs.Count > 0)
         {
             ImGui.Separator();
             UiFormat.DrawColoredText(UiFormat.ColorGold, "最近执行记录");
             if (ImGui.BeginChild("StockMateOrgExecLogs"u8, Vector2.Zero, false, ImGuiWindowFlags.None))
             {
-                for (var i = exec.RecentLogs.Count - 1; i >= 0; i--)
+                for (var i = logs.Count - 1; i >= 0; i--)
                 {
-                    ImGui.TextWrapped(exec.RecentLogs[i]);
+                    ImGui.TextWrapped(logs[i]);
                 }
             }
 
@@ -339,15 +369,15 @@ internal sealed partial class OrganizationView
 
     private void DrawLastOrganizationResult()
     {
-        var exec = this.plugin.RetainerOrganization;
-        if (exec.Status == OrganizationExecStatus.Idle)
+        if (this.plugin.RetainerOrganization.CurrentRun is not { IsRunning: false } run)
         {
             return;
         }
 
-        UiFormat.DrawColoredTextWrapped(UiFormat.GetTaskStatusColor(exec.Status), $"上次结果：{exec.LastSummaryMessage}");
-        UiFormat.DrawSkippedDetailsPanel("上次分仓结束时留在背包的物品", exec.RemainingTransitDetails, "StockMateOrgRemaining", UiFormat.ColorDanger);
-        UiFormat.DrawSkippedDetailsPanel("跳过原因", exec.SkippedDetails, "StockMateOrgExecSkipped", UiFormat.ColorWarning);
+        var label = run.Transfer == null ? "上次分仓整理" : "上次快捷转存";
+        UiFormat.DrawColoredTextWrapped(UiFormat.GetTaskStatusColor(run.Progress.Status), $"{label}　{run.Summary}");
+        UiFormat.DrawSkippedDetailsPanel("请检查背包中的中转物品", run.Remaining, "StockMateOrgRemaining", UiFormat.ColorDanger);
+        UiFormat.DrawSkippedDetailsPanel("跳过原因", run.Log.SkippedDetails, "StockMateOrgExecSkipped", UiFormat.ColorWarning);
         ImGui.Separator();
     }
 
@@ -374,9 +404,8 @@ internal sealed partial class OrganizationView
         ImGui.BeginDisabled(!available);
         if (ImGui.Checkbox(label, ref isChecked))
         {
-            var next = isChecked ? (effectiveSources | flag) : (effectiveSources & ~flag);
-            this.activeSourceScopes = next;
-            effectiveSources = next & availableMask;
+            this.selection.SetSource(flag, isChecked);
+            effectiveSources = this.selection.Sources & availableMask;
         }
 
         ImGui.EndDisabled();
@@ -460,13 +489,13 @@ internal sealed partial class OrganizationView
             ImGui.PushID(move.EntryKey);
 
             ImGui.TableNextColumn();
-            var excluded = this.excludedSelectionKeys.Contains(move.SelectionKey);
+            var excluded = this.selection.IsExcluded(move);
             if (move.CanExecute || excluded)
             {
                 var isChecked = !excluded;
                 if (ImGui.Checkbox("##mChk"u8, ref isChecked))
                 {
-                    this.SetSelected(move.SelectionKey, isChecked);
+                    this.SetSelected(move, isChecked);
                 }
 
                 if (ImGui.IsItemHovered())

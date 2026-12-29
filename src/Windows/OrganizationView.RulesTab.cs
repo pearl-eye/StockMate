@@ -7,6 +7,7 @@ using Dalamud.Bindings.ImGui;
 using StockMate.Automation;
 using StockMate.Inventory;
 using StockMate.Knowledge;
+using StockMate.Presentation;
 using StockMate.Rules;
 
 namespace StockMate.Windows;
@@ -39,14 +40,17 @@ internal sealed partial class OrganizationView
             ImGui.EndDisabled();
 
             ImGui.SameLine(0f, UiTheme.Scaled(10f));
-            UiFormat.DrawColoredTextWrapped(
-                UiFormat.ColorMuted,
-                "从上到下匹配规则，跳过没有可用仓库的规则。仓库满时，依次尝试同一规则下的其他仓库。");
+            UiFormat.DrawColoredTextWrapped(UiFormat.ColorMuted, OrganizationRuleHints.Priority);
+            if (this.cachedDashConflicts.RuleCount == 0 && ImGui.IsItemHovered())
+            {
+                ImGui.SetTooltip(OrganizationRuleHints.ConfigurationHelp);
+            }
 
             ImGui.Separator();
 
             DrawConflictSummary(this.cachedDashConflicts,
-                this.cachedDashMode == OrganizationPlanMode.BagToRetainers ? "背包" : "全部可用来源");
+                this.cachedDashMode == OrganizationPlanMode.BagToRetainers ? "玩家背包" : "全部可用来源",
+                OrganizationRuleHints.RuleSummaryHelp);
 
             if (rules.Count == 0)
             {
@@ -97,7 +101,8 @@ internal sealed partial class OrganizationView
             var rule = rules[i];
             ImGui.PushID(rule.RuleId);
 
-            var hasOverflow = this.cachedDashPlan.OverflowByRuleId.TryGetValue(rule.RuleId, out var overflowSlots) && overflowSlots > 0;
+            var capacityWarning = this.cachedDashPlan.CapacityWarning(rule.RuleId);
+            var hasOverflow = capacityWarning != null;
             var stripe = hasOverflow ? UiFormat.ColorDanger : !rule.Enabled ? UiFormat.ColorMuted : (i % 4) switch
             {
                 0 => UiFormat.ColorGold,
@@ -269,11 +274,9 @@ internal sealed partial class OrganizationView
                     ref pendingUnassignRetainer);
             }
 
-            if (hasOverflow)
+            if (capacityWarning != null)
             {
-                UiFormat.DrawColoredTextWrapped(
-                    UiFormat.ColorDanger,
-                    $"还需 {overflowSlots} 格空位。请腾出空间或添加仓库。");
+                UiFormat.DrawColoredTextWrapped(UiFormat.ColorDanger, capacityWarning);
             }
 
             ImGui.Unindent(UiTheme.Scaled(8f));
@@ -347,7 +350,6 @@ internal sealed partial class OrganizationView
         }
     }
 
-
     private static string FormatAssignedStoragesSummary(
         RetainerOrganizationRule rule,
         Dictionary<string, OrganizationStorageTarget> targetMap)
@@ -356,21 +358,13 @@ internal sealed partial class OrganizationView
         for (var i = 0; i < rule.AssignedRetainerKeys.Count; i++)
         {
             var key = rule.AssignedRetainerKeys[i];
-            if (targetMap.TryGetValue(key, out var info))
-            {
-                names.Add(info.CanExecute ? info.Name : $"{info.Name}（{GetStorageRestriction(info)}）");
-            }
-            else
-            {
-                names.Add($"{OrganizationStorageKeys.GetDisplayName(key)}（不可用）");
-            }
+            targetMap.TryGetValue(key, out var info);
+            var name = info?.Name ?? OrganizationStorageKeys.GetDisplayName(key, "雇员仓库");
+            names.Add(info?.CanExecute == true ? name : $"{name}（{OrganizationRuleHints.StorageLabel(info)}）");
         }
 
         return string.Join("、", names);
     }
-
-    private static string GetStorageRestriction(OrganizationStorageTarget? target) =>
-        target is { IsAvailable: true, IsScannedThisSession: false } ? "未扫描" : "不可用";
 
     private void DrawRuleRetainerDropZone(
         RetainerOrganizationRule rule,
@@ -404,7 +398,7 @@ internal sealed partial class OrganizationView
                 var currentRule = this.plugin.OrganizationRules.FindAssignedRule(this.cachedCharKey ?? string.Empty, target.StorageKey);
                 var capacity = target.CanExecute
                     ? $"{target.CachedItemCount}/{target.MaxSlots} 格"
-                    : GetStorageRestriction(target);
+                    : OrganizationRuleHints.StorageLabel(target);
                 var suffix = currentRule is not null ? $"（将从「{this.FormatRuleTitle(currentRule)}」移入）" : "（未分配）";
                 if (ImGui.Selectable($"{target.Name}（{capacity}）{suffix}##opt_{target.StorageKey}"))
                 {
@@ -413,7 +407,7 @@ internal sealed partial class OrganizationView
 
                 if (!target.CanExecute && ImGui.IsItemHovered())
                 {
-                    ImGui.SetTooltip(target.UnavailableReason);
+                    ImGui.SetTooltip(OrganizationRuleHints.StorageIssue(target));
                 }
             }
 
@@ -436,10 +430,10 @@ internal sealed partial class OrganizationView
             targetMap.TryGetValue(storageKey, out var info);
             var isSaddleBag = info?.IsSaddleBag ?? OrganizationStorageKeys.IsAnySaddleBagKey(storageKey);
             var isAvailable = info?.CanExecute ?? false;
-            var targetName = info?.Name ?? OrganizationStorageKeys.GetDisplayName(storageKey);
+            var targetName = info?.Name ?? OrganizationStorageKeys.GetDisplayName(storageKey, "雇员仓库");
             projMap.TryGetValue(storageKey, out var proj);
             var capLabel = !isAvailable
-                ? $"（{GetStorageRestriction(info)}）"
+                ? $"（{OrganizationRuleHints.StorageLabel(info)}）"
                 : proj is not null ? $" {proj.CurrentUsedSlots}→{proj.ProjectedUsedSlots}/{proj.MaxSlots}" : string.Empty;
             var chipText = $"#{idx + 1} {targetName}{capLabel}";
 
@@ -478,7 +472,7 @@ internal sealed partial class OrganizationView
             if (ImGui.IsItemHovered())
             {
                 var tip = !isAvailable
-                    ? info?.UnavailableReason ?? "未找到该仓库。拖回右侧可取消分配。"
+                    ? OrganizationRuleHints.StorageIssue(info)
                     : "拖动可调整存入顺序。拖到其他规则可重新分配，拖回右侧可取消分配。";
                 ImGui.SetTooltip(tip);
             }
@@ -541,7 +535,7 @@ internal sealed partial class OrganizationView
                     ImGui.PushID(target.StorageKey);
                     var capacity = target.CanExecute
                         ? $"{target.CachedItemCount}/{target.MaxSlots} 格"
-                        : GetStorageRestriction(target);
+                        : OrganizationRuleHints.StorageLabel(target);
                     var label = $":: {target.Name}（{capacity}）##poolCard";
                     var pushedTextColor = false;
                     if (!target.CanExecute)
@@ -563,7 +557,7 @@ internal sealed partial class OrganizationView
 
                     if (!target.CanExecute && ImGui.IsItemHovered())
                     {
-                        ImGui.SetTooltip(target.UnavailableReason);
+                        ImGui.SetTooltip(OrganizationRuleHints.StorageIssue(target));
                     }
 
                     if (!orgRunning && ImGui.BeginDragDropSource())
@@ -596,7 +590,7 @@ internal sealed partial class OrganizationView
         ImGui.Separator();
         ImGui.Spacing();
 
-        if (!this.plugin.Knowledge.IsReady)
+        if (!this.ruleAnalysis.KnowledgeReady)
         {
             return;
         }
@@ -629,7 +623,7 @@ internal sealed partial class OrganizationView
                 else
                 {
                     var target = storageTargets.FirstOrDefault(t => t.StorageKey == proj.RetainerKey);
-                    UiFormat.DrawColoredTextWrapped(UiFormat.ColorMuted, $"{proj.RetainerName}：{target?.UnavailableReason ?? "暂不可用"}");
+                    UiFormat.DrawColoredTextWrapped(UiFormat.ColorMuted, OrganizationRuleHints.StorageIssue(target));
                     ImGui.Spacing();
                 }
             }

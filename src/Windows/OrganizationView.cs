@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.Linq;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
@@ -57,7 +56,6 @@ internal sealed partial class OrganizationView
     private readonly Dictionary<string, (string MinText, string MaxText, int? SyncedMin, int? SyncedMax)> itemLevelDrafts = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (string MinText, string MaxText, double? SyncedMin, double? SyncedMax)> difficultyDrafts = new(StringComparer.Ordinal);
 
-    private OrganizationSourceScopes activeSourceScopes = OrganizationSourceScopes.PlayerBag;
     private OrganizationPlanMode dashboardPreviewMode = OrganizationPlanMode.CrossRetainerReorganize;
 
     private string moveSearchText = string.Empty;
@@ -79,7 +77,7 @@ internal sealed partial class OrganizationView
     private long lastSwapPreviewAt;
 
     // 默认勾选可搬运的物品，取消勾选后按剩余来源和目标重新计算占用格数。
-    private readonly HashSet<string> excludedSelectionKeys = new(StringComparer.Ordinal);
+    private readonly OrganizationSelection selection = new();
     private readonly HashSet<string> collapsedRuleIds = new(StringComparer.Ordinal);
     private readonly HashSet<string> collapsedBundleKeys = new(StringComparer.Ordinal);
     private readonly HashSet<string> expandedSubBoxKeys = new(StringComparer.Ordinal);
@@ -97,7 +95,6 @@ internal sealed partial class OrganizationView
     private OrganizationSourceScopes cachedEffectiveSources;
     private OrganizationPlanResult cachedFullPlan = OrganizationPlanResult.Empty;
     private long cachedPlanVersion;
-    private long selectionRevision;
     private (long Plan, long Selection)? cachedSelection;
     private List<OrganizationMoveEntry> cachedSelectedMoves = [];
     private IReadOnlyList<OrganizationMoveEntry> cachedPreviewMoves = [];
@@ -114,7 +111,7 @@ internal sealed partial class OrganizationView
     private int cachedAssignedCount;
     private bool hasAssignedRules;
     private bool hasAvailableTarget;
-    private (long Plan, string Search, string Rule, string Target)? cachedFilter;
+    private (long Plan, OrganizationMoveFilter Filter)? cachedFilter;
     private IReadOnlyList<OrganizationMoveEntry> cachedVisibleMoves = [];
 
     private OrganizationPlanMode cachedDashMode;
@@ -128,8 +125,7 @@ internal sealed partial class OrganizationView
 
     public void SelectBagReturnTab()
     {
-        this.activeSourceScopes = OrganizationSourceScopes.PlayerBag;
-        this.ResetSelection();
+        this.selection.Sources = OrganizationSourceScopes.PlayerBag;
         this.requestedSubTab = 1;
     }
 
@@ -156,7 +152,7 @@ internal sealed partial class OrganizationView
     }
 
     private OrganizationSourceScopes GetEffectiveSourceScopes(IReadOnlyList<OrganizationStorageTarget> storageTargets) =>
-        this.activeSourceScopes & this.GetAvailableSourceMask(storageTargets);
+        this.selection.Sources & this.GetAvailableSourceMask(storageTargets);
 
     public void Draw()
     {
@@ -241,20 +237,10 @@ internal sealed partial class OrganizationView
         ImGui.EndTabBar();
     }
 
-    private void ResetSelection()
+    private void SetSelected(OrganizationMoveEntry move, bool selected)
     {
-        if (this.excludedSelectionKeys.Count > 0)
+        if (this.selection.SetSelected(move, selected))
         {
-            this.excludedSelectionKeys.Clear();
-            this.selectionRevision++;
-        }
-    }
-
-    private void SetSelected(string selectionKey, bool selected)
-    {
-        if (selected ? this.excludedSelectionKeys.Remove(selectionKey) : this.excludedSelectionKeys.Add(selectionKey))
-        {
-            this.selectionRevision++;
             this.lastExecError = null;
         }
     }
@@ -263,7 +249,7 @@ internal sealed partial class OrganizationView
         CharacterInventorySnapshot snapshot,
         IReadOnlyList<OrganizationStorageTarget> storageTargets)
     {
-        var key = (this.cachedPlanVersion, this.selectionRevision);
+        var key = (this.cachedPlanVersion, this.selection.Revision);
         if (this.cachedSelection == key)
         {
             return;
@@ -272,12 +258,8 @@ internal sealed partial class OrganizationView
         var effectiveSources = this.GetEffectiveSourceScopes(storageTargets);
         var plan = this.cachedFullPlan;
         this.cachedPreviewMoves = plan.Moves;
-        if (this.excludedSelectionKeys.Count > 0)
+        if (this.selection.SelectedKeys(plan.Moves) is { } selectedKeys)
         {
-            var selectedKeys = plan.Moves
-                .Select(static m => m.SelectionKey)
-                .Where(k => !this.excludedSelectionKeys.Contains(k))
-                .ToHashSet(StringComparer.Ordinal);
             plan = RetainerOrganizationPlanner.BuildPlan(
                 effectiveSources, this.ruleAnalysis.RuleSet, snapshot, storageTargets, this.ruleAnalysis.ResolveFact, selectedKeys, this.FormatRuleTitle,
                 context: this.planningContext);
@@ -286,7 +268,7 @@ internal sealed partial class OrganizationView
             var revised = plan.Moves.ToLookup(static m => m.SelectionKey, StringComparer.Ordinal);
             this.cachedPreviewMoves = this.cachedFullPlan.Moves
                 .GroupBy(static m => m.SelectionKey, StringComparer.Ordinal)
-                .SelectMany(g => this.excludedSelectionKeys.Contains(g.Key) ? g : revised[g.Key])
+                .SelectMany(g => selectedKeys.Contains(g.Key) ? revised[g.Key] : g)
                 .ToList();
         }
 
@@ -317,30 +299,6 @@ internal sealed partial class OrganizationView
         this.cachedFilter = null;
         this.nextStartCheck = 0;
         this.cachedSelection = key;
-    }
-
-    private List<OrganizationMoveEntry> FilterMoves(IReadOnlyList<OrganizationMoveEntry> source)
-    {
-        IEnumerable<OrganizationMoveEntry> query = source;
-        var term = this.moveSearchText.Trim();
-        if (term.Length > 0)
-        {
-            query = query.Where(m =>
-                m.DisplayName.Contains(term, StringComparison.OrdinalIgnoreCase)
-                || m.ItemId.ToString(CultureInfo.InvariantCulture).Contains(term, StringComparison.Ordinal));
-        }
-
-        if (!string.IsNullOrEmpty(this.moveRuleFilterId))
-        {
-            query = query.Where(m => string.Equals(m.MatchedRuleId, this.moveRuleFilterId, StringComparison.Ordinal));
-        }
-
-        if (!string.IsNullOrEmpty(this.moveTargetFilterKey))
-        {
-            query = query.Where(m => string.Equals(m.TargetRetainerKey, this.moveTargetFilterKey, StringComparison.Ordinal));
-        }
-
-        return query.ToList();
     }
 
     private int ComputeStorageSignature(IReadOnlyList<OrganizationStorageTarget> storageTargets)
@@ -383,20 +341,19 @@ internal sealed partial class OrganizationView
         var ruleSet = this.ruleAnalysis.RuleSet;
         var storageSig = this.ComputeStorageSignature(storageTargets);
 
-        var baseChanged = rulesChanged
-            || this.cachedSnapshotRev != snapRev
+        var sessionChanged = this.selection.UpdateSession(charKey, this.plugin.Inventory.SessionStartedAtUtc);
+        var stockChanged = sessionChanged || this.cachedSnapshotRev != snapRev
             || this.cachedStorageSignature != storageSig;
+        var baseChanged = rulesChanged || stockChanged;
 
-        if (this.cachedCharKey != charKey)
+        if (sessionChanged)
         {
-            this.activeSourceScopes = OrganizationSourceScopes.PlayerBag;
-            this.ResetSelection();
+            this.cachedCharKey = charKey;
             this.moveRuleFilterId = string.Empty;
             this.moveTargetFilterKey = string.Empty;
             this.moveSearchText = string.Empty;
         }
 
-        this.cachedCharKey = charKey;
         if (!inputs.Ready)
         {
             this.cachedFullPlan = this.cachedDashPlan = OrganizationPlanResult.Empty;
@@ -457,13 +414,9 @@ internal sealed partial class OrganizationView
             // 勾选来源变动也会重建计划，即使数据版本未变。
             this.cachedSelection = null;
 
-            if (this.excludedSelectionKeys.Count > 0)
+            if (stockChanged)
             {
-                var validKeys = this.cachedFullPlan.Moves.Select(static m => m.SelectionKey).ToHashSet(StringComparer.Ordinal);
-                if (this.excludedSelectionKeys.RemoveWhere(k => !validKeys.Contains(k)) > 0)
-                {
-                    this.selectionRevision++;
-                }
+                this.selection.Reconcile(snapshot, this.planningContext, ruleSet.Available);
             }
         }
 
