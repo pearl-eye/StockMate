@@ -38,7 +38,7 @@ public sealed class IpcWithdrawCoordinator : IDisposable
     private WithdrawStage stage;
     private string label = string.Empty;
     private List<IpcWithdrawItemRequest> pendingRequests = [];
-    private Dictionary<(uint ItemId, bool RequireHq), int> bagCountsBeforeSaddle = [];
+    private Dictionary<uint, (int Nq, int Hq)> bagCountsBeforeSaddle = [];
     private readonly List<string> aggregatedSkipped = [];
     private int priorCompletedMoves;
     private int priorTotalMoves;
@@ -102,12 +102,14 @@ public sealed class IpcWithdrawCoordinator : IDisposable
         var taskLabel = string.IsNullOrWhiteSpace(request?.Label) ? "外部提取" : request!.Label!.Trim();
         var snapshot = this.inventory.CurrentSnapshot;
         var liveContext = this.inventory.GetLiveContext(forceRefresh: true);
+        var liveSaddleOverrides = this.ReadLiveSaddleOverrides(liveContext, out var liveOverriddenScopes);
         var saddleTasks = StockMateIpcPlanner.BuildSaddleBagTasks(
             normalized,
             snapshot,
             this.inventory.GetItemMetadata,
-            this.ReadLiveSaddleOverrides(liveContext),
-            liveContext);
+            liveSaddleOverrides,
+            liveContext,
+            liveOverriddenScopes);
         var initialRetainerTasks = StockMateIpcPlanner.BuildRetainerTasks(
             normalized,
             snapshot,
@@ -121,20 +123,20 @@ public sealed class IpcWithdrawCoordinator : IDisposable
             return false;
         }
 
-        this.label = taskLabel;
-        this.pendingRequests = normalized;
-        this.aggregatedSkipped.Clear();
-        this.priorCompletedMoves = 0;
-        this.priorTotalMoves = 0;
-
         if (saddleTasks.Count > 0)
         {
-            this.bagCountsBeforeSaddle = this.CaptureLiveBagCounts(normalized);
+            var bagBefore = this.CaptureLiveBagCounts(normalized);
             if (!this.saddleBagWithdraw.TryStart(taskLabel, saddleTasks, out message, StockMateIpcJson.IpcEmptyBagSlotReserve))
             {
                 return false;
             }
 
+            this.label = taskLabel;
+            this.pendingRequests = normalized;
+            this.bagCountsBeforeSaddle = bagBefore;
+            this.aggregatedSkipped.Clear();
+            this.priorCompletedMoves = 0;
+            this.priorTotalMoves = 0;
             this.activeKind = JobKind.Withdraw;
             this.stage = WithdrawStage.SaddleBag;
             this.finalStatus = "Running";
@@ -153,6 +155,12 @@ public sealed class IpcWithdrawCoordinator : IDisposable
             return false;
         }
 
+        this.label = taskLabel;
+        this.pendingRequests = normalized;
+        this.bagCountsBeforeSaddle = [];
+        this.aggregatedSkipped.Clear();
+        this.priorCompletedMoves = 0;
+        this.priorTotalMoves = 0;
         this.activeKind = JobKind.Withdraw;
         this.stage = WithdrawStage.Retainer;
         this.finalStatus = "Running";
@@ -254,33 +262,45 @@ public sealed class IpcWithdrawCoordinator : IDisposable
 
     public void StopAll()
     {
-        var wasRunning = this.IsRunning;
-        if (this.saddleBagWithdraw.IsRunning)
+        if (this.activeKind == JobKind.Withdraw)
         {
-            this.saddleBagWithdraw.Stop();
+            var wasRunning = this.IsRunning;
+            if (this.stage == WithdrawStage.SaddleBag && this.saddleBagWithdraw.IsRunning)
+            {
+                this.saddleBagWithdraw.Stop();
+            }
+            else if (this.stage == WithdrawStage.Retainer && (this.recipeRestock.IsRunning || this.recipeRestock.IsOpeningBell))
+            {
+                this.recipeRestock.Stop();
+            }
+
+            if (wasRunning && this.bellInteract.IsPending)
+            {
+                this.bellInteract.Stop();
+            }
+
+            if (wasRunning)
+            {
+                this.stage = WithdrawStage.Idle;
+                this.finalStatus = "Stopped";
+                this.finalStep = "已停止";
+                this.finalSummary = $"{this.label}：已停止提取任务。";
+            }
+
+            return;
         }
 
-        if (this.recipeRestock.IsRunning || this.recipeRestock.IsOpeningBell)
+        if (this.activeKind == JobKind.RetainerScan)
         {
-            this.recipeRestock.Stop();
-        }
-
-        if (this.retainerAutoScan.IsRunning || this.retainerAutoScan.IsOpeningBell)
-        {
-            this.retainerAutoScan.Stop();
-        }
-
-        if (this.bellInteract.IsPending)
-        {
-            this.bellInteract.Stop();
-        }
-
-        if (wasRunning)
-        {
-            this.stage = WithdrawStage.Idle;
-            this.finalStatus = "Stopped";
-            this.finalStep = "已停止";
-            this.finalSummary = $"{this.label}：已停止提取任务。";
+            var scanRunning = this.retainerAutoScan.IsRunning || this.retainerAutoScan.IsOpeningBell;
+            if (scanRunning)
+            {
+                this.retainerAutoScan.Stop();
+                if (this.bellInteract.IsPending)
+                {
+                    this.bellInteract.Stop();
+                }
+            }
         }
     }
 
@@ -340,14 +360,10 @@ public sealed class IpcWithdrawCoordinator : IDisposable
         }
 
         var afterBag = this.CaptureLiveBagCounts(this.pendingRequests);
-        var satisfied = new Dictionary<(uint ItemId, bool RequireHq), int>();
-        foreach (var req in this.pendingRequests)
-        {
-            var key = (req.ItemId, req.RequireHq);
-            var before = this.bagCountsBeforeSaddle.GetValueOrDefault(key);
-            var after = afterBag.GetValueOrDefault(key);
-            satisfied[key] = Math.Max(0, after - before);
-        }
+        var satisfied = StockMateIpcPlanner.ComputeSatisfiedFromBagDelta(
+            this.pendingRequests,
+            this.bagCountsBeforeSaddle,
+            afterBag);
 
         var liveContext = this.inventory.GetLiveContext(forceRefresh: true);
         var retainerTasks = StockMateIpcPlanner.BuildRetainerTasks(
@@ -397,9 +413,8 @@ public sealed class IpcWithdrawCoordinator : IDisposable
         this.finalSummary = this.recipeRestock.LastSummaryMessage;
     }
 
-    private Dictionary<(uint ItemId, bool RequireHq), int> CaptureLiveBagCounts(IReadOnlyList<IpcWithdrawItemRequest> requests)
+    private Dictionary<uint, (int Nq, int Hq)> CaptureLiveBagCounts(IReadOnlyList<IpcWithdrawItemRequest> requests)
     {
-        var result = new Dictionary<(uint ItemId, bool RequireHq), int>();
         var wantedIds = requests.Select(static r => r.ItemId).ToHashSet();
         var bagByItem = new Dictionary<uint, (int Nq, int Hq)>();
 
@@ -414,27 +429,24 @@ public sealed class IpcWithdrawCoordinator : IDisposable
 
                 bagByItem.TryGetValue(item.BaseItemId, out var cur);
                 bagByItem[item.BaseItemId] = item.IsHq
-                    ? (cur.Nq, cur.Hq + item.Quantity)
-                    : (cur.Nq + item.Quantity, cur.Hq);
+                    ? (cur.Nq, (int)Math.Min((long)cur.Hq + item.Quantity, int.MaxValue))
+                    : ((int)Math.Min((long)cur.Nq + item.Quantity, int.MaxValue), cur.Hq);
             }
         }
 
-        foreach (var req in requests)
-        {
-            var c = bagByItem.GetValueOrDefault(req.ItemId);
-            result[(req.ItemId, req.RequireHq)] = req.RequireHq ? c.Hq : c.Nq + c.Hq;
-        }
-
-        return result;
+        return bagByItem;
     }
 
-    private Dictionary<(InventoryScope Scope, uint ItemId), (int Nq, int Hq)>? ReadLiveSaddleOverrides(InventoryLiveContext liveContext)
+    private Dictionary<(InventoryScope Scope, uint ItemId), (int Nq, int Hq)>? ReadLiveSaddleOverrides(
+        InventoryLiveContext liveContext,
+        out HashSet<InventoryScope> overriddenScopes)
     {
         var overrides = new Dictionary<(InventoryScope Scope, uint ItemId), (int Nq, int Hq)>();
-        this.ReadLiveScope(InventoryScope.SaddleBag, [GameInventoryType.SaddleBag1, GameInventoryType.SaddleBag2], overrides);
+        overriddenScopes = [];
+        this.ReadLiveScope(InventoryScope.SaddleBag, [GameInventoryType.SaddleBag1, GameInventoryType.SaddleBag2], overrides, overriddenScopes);
         if (liveContext.PremiumSaddleBagAvailable != false)
         {
-            this.ReadLiveScope(InventoryScope.PremiumSaddleBag, [GameInventoryType.PremiumSaddleBag1, GameInventoryType.PremiumSaddleBag2], overrides);
+            this.ReadLiveScope(InventoryScope.PremiumSaddleBag, [GameInventoryType.PremiumSaddleBag1, GameInventoryType.PremiumSaddleBag2], overrides, overriddenScopes);
         }
 
         return overrides.Count > 0 ? overrides : null;
@@ -443,7 +455,8 @@ public sealed class IpcWithdrawCoordinator : IDisposable
     private void ReadLiveScope(
         InventoryScope scope,
         GameInventoryType[] types,
-        Dictionary<(InventoryScope Scope, uint ItemId), (int Nq, int Hq)> target)
+        Dictionary<(InventoryScope Scope, uint ItemId), (int Nq, int Hq)> target,
+        HashSet<InventoryScope> overriddenScopes)
     {
         RetainerAddonHelper.CountEmptySlotsInScope(scope, out var ready);
         if (!ready)
@@ -451,6 +464,7 @@ public sealed class IpcWithdrawCoordinator : IDisposable
             return;
         }
 
+        overriddenScopes.Add(scope);
         foreach (var type in types)
         {
             foreach (var item in this.gameInventory.GetInventoryItems(type))
@@ -462,7 +476,9 @@ public sealed class IpcWithdrawCoordinator : IDisposable
 
                 var key = (scope, item.BaseItemId);
                 target.TryGetValue(key, out var cur);
-                target[key] = item.IsHq ? (cur.Nq, cur.Hq + item.Quantity) : (cur.Nq + item.Quantity, cur.Hq);
+                target[key] = item.IsHq
+                    ? (cur.Nq, (int)Math.Min((long)cur.Hq + item.Quantity, int.MaxValue))
+                    : ((int)Math.Min((long)cur.Nq + item.Quantity, int.MaxValue), cur.Hq);
             }
         }
     }
