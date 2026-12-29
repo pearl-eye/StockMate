@@ -38,6 +38,7 @@
     <Compile Include="../../src/Rules/RetainerOrganizationStore.cs" />
     <Compile Include="../../src/Automation/RetainerOrganizationModels.cs" />
     <Compile Include="../../src/Automation/RetainerOrganizationPlanner.cs" />
+    <Compile Include="../../src/Automation/OrganizationRuleSet.cs" />
     <Compile Include="../../src/Automation/AutomationTaskLog.cs" />
     <Compile Include="../../src/Automation/StackMergePlanner.cs" />
     <Compile Include="../../src/Automation/RetainerSwapPlanner.cs" />

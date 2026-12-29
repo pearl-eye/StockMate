@@ -254,6 +254,8 @@ public sealed class OrganizationPlanResult
     public int TotalActionableMoves { get; }
 
     public int TotalOverflowMoves { get; }
+
+    internal IReadOnlyDictionary<uint, long> MatchedQuantities { get; init; } = new Dictionary<uint, long>();
 }
 
 /// <summary>
