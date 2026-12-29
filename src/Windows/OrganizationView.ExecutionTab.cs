@@ -44,7 +44,7 @@ internal sealed partial class OrganizationView
             UiFormat.PushGoldButtonStyle();
         }
 
-        if (ImGui.SmallButton("仅选背包##orgModeBag"u8))
+        if (ImGui.Button("仅选背包##orgModeBag"u8))
         {
             this.selection.Sources = OrganizationSourceScopes.PlayerBag;
             effectiveSources = this.selection.Sources & availableMask;
@@ -64,7 +64,7 @@ internal sealed partial class OrganizationView
             UiFormat.PushGoldButtonStyle();
         }
 
-        if (ImGui.SmallButton("全选来源##orgModeAll"u8))
+        if (ImGui.Button("全选来源##orgModeAll"u8))
         {
             this.selection.Sources |= availableMask;
             effectiveSources = availableMask;
