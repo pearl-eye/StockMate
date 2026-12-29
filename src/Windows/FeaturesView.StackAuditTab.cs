@@ -245,6 +245,40 @@ internal sealed partial class FeaturesView
             }
         }
 
+        if (ImGui.GetContentRegionAvail().X >= UiTheme.Scaled(380f))
+        {
+            ImGui.SameLine(0f, UiTheme.Scaled(16f));
+        }
+
+        var openTarget = this.plugin.Configuration.MergeOpenTargetAfterRetrieve;
+        if (ImGui.Checkbox("取回后打开雇员仓库##mergeOpenTarget"u8, ref openTarget))
+        {
+            this.plugin.Configuration.MergeOpenTargetAfterRetrieve = openTarget;
+            this.plugin.SaveConfiguration();
+        }
+
+        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+        {
+            ImGui.SetTooltip("选择“仅取回背包”后，自动打开待存物品种类最多的雇员仓库，方便手动存放。");
+        }
+
+        if (ImGui.GetContentRegionAvail().X >= UiTheme.Scaled(190f))
+        {
+            ImGui.SameLine(0f, UiTheme.Scaled(12f));
+        }
+
+        var includeBag = this.plugin.Configuration.MergeIncludePlayerBagPartials;
+        if (ImGui.Checkbox("同时存入背包中的零散物品##mergeIncludeBag"u8, ref includeBag))
+        {
+            this.plugin.Configuration.MergeIncludePlayerBagPartials = includeBag;
+            this.plugin.SaveConfiguration();
+        }
+
+        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+        {
+            ImGui.SetTooltip("合并到雇员仓库时，将背包中同类且未满一组的物品一起存入。");
+        }
+
         ImGui.EndDisabled();
 
         var bagEmptySlots = stackMerge.GetLivePlayerBagEmptySlots();
@@ -365,35 +399,6 @@ internal sealed partial class FeaturesView
 
         ImGui.EndDisabled();
 
-        ImGui.SameLine(0f, UiTheme.Scaled(12f));
-        ImGui.BeginDisabled(stackMerge.IsRunning);
-        var openTarget = this.plugin.Configuration.MergeOpenTargetAfterRetrieve;
-        if (ImGui.Checkbox("取回后打开雇员仓库##mergeOpenTarget"u8, ref openTarget))
-        {
-            this.plugin.Configuration.MergeOpenTargetAfterRetrieve = openTarget;
-            this.plugin.SaveConfiguration();
-        }
-
-        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
-        {
-            ImGui.SetTooltip("选择“仅取回背包”后，自动打开待存物品种类最多的雇员仓库，方便手动存放。");
-        }
-
-        ImGui.SameLine(0f, UiTheme.Scaled(10f));
-        var includeBag = this.plugin.Configuration.MergeIncludePlayerBagPartials;
-        if (ImGui.Checkbox("同时存入背包中的零散物品##mergeIncludeBag"u8, ref includeBag))
-        {
-            this.plugin.Configuration.MergeIncludePlayerBagPartials = includeBag;
-            this.plugin.SaveConfiguration();
-        }
-
-        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
-        {
-            ImGui.SetTooltip("合并到雇员仓库时，将背包中同类且未满一组的物品一起存入。");
-        }
-
-        ImGui.EndDisabled();
-
         if (!string.IsNullOrEmpty(this.lastMergeError))
         {
             UiFormat.DrawColoredTextWrapped(UiFormat.ColorDanger, this.lastMergeError);
@@ -447,6 +452,7 @@ internal sealed partial class FeaturesView
     private (StackFragmentationReport Report, long Revision, bool Materials)? auditScopeKey;
     private IReadOnlyList<StackMergeGroup> auditIssues = [];
     private string auditSummary = string.Empty;
+    private int auditMergeSaveSlots;
     private bool hasSaveableSlots;
     private (string Search, int Kind, int Scope, int Sort, bool Descending)? auditFilterKey;
     private List<StackMergeGroup> visibleAuditGroups = [];
@@ -484,9 +490,13 @@ internal sealed partial class FeaturesView
             .Sum(static g => g.SaveableSlots);
 
         var scopeLabel = this.auditOnlyCraftingMaterials ? "制作材料" : "全部物品";
+        var allItemsNote = this.auditOnlyCraftingMaterials && report.TotalMergeableSaveableSlots > mergeSaveSlots
+            ? $"（全部物品共可省 {report.TotalMergeableSaveableSlots} 格）"
+            : string.Empty;
         this.auditIssues = baseIssues;
+        this.auditMergeSaveSlots = mergeSaveSlots;
         this.hasSaveableSlots = mergeSaveSlots > 0;
-        this.auditSummary = $"{scopeLabel}：分散在不同位置 {crossGroups} 项，同一位置分成多组 {sameGroups} 项，预计可省 {mergeSaveSlots} 格。另有 {mixedGroups} 种物品同时持有 NQ 和 HQ，降低品质后最多再省 {mixedExtraSlots} 格。";
+        this.auditSummary = $"{scopeLabel}：分散在不同位置 {crossGroups} 项，同一位置分成多组 {sameGroups} 项，预计可省 {mergeSaveSlots} 格{allItemsNote}。另有 {mixedGroups} 种物品同时持有 NQ 和 HQ，降低品质后最多再省 {mixedExtraSlots} 格。";
     }
 
     private void RefreshAuditFilter()

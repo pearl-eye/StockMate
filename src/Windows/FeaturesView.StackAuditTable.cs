@@ -15,9 +15,13 @@ internal sealed partial class FeaturesView
     private void DrawStackAuditTable(List<StackMergeGroup> visible)
     {
         var stackMerge = this.plugin.StackMerge;
-        var tableHeight = MathF.Max(UiTheme.Scaled(180f), ImGui.GetContentRegionAvail().Y);
+        var avail = ImGui.GetContentRegionAvail();
+        var tableHeight = MathF.Max(UiTheme.Scaled(180f), avail.Y);
+        var checkColWidth = MathF.Max(ImGui.CalcTextSize("勾选").X, ImGui.GetFrameHeight()) + UiTheme.Scaled(4f);
+        var minInnerWidth = checkColWidth + UiTheme.Scaled(184f + 58f + 148f + 86f + 68f + 136f + 220f);
+        var innerWidth = avail.X < minInnerWidth ? minInnerWidth : 0f;
         if (!ImGui.BeginTable(
-                "StockMateStackAuditTableV2"u8,
+                "StockMateStackAuditTableV4"u8,
                 8,
                 ImGuiTableFlags.BordersOuter
                     | ImGuiTableFlags.BordersInnerV
@@ -27,20 +31,21 @@ internal sealed partial class FeaturesView
                     | ImGuiTableFlags.ScrollX
                     | ImGuiTableFlags.ScrollY
                     | ImGuiTableFlags.SizingFixedFit,
-                new Vector2(0f, tableHeight)))
+                new Vector2(0f, tableHeight),
+                innerWidth))
         {
             return;
         }
 
         ImGui.TableSetupScrollFreeze(0, 1);
-        ImGui.TableSetupColumn("勾选"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(54f));
-        ImGui.TableSetupColumn("物品"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(188f));
-        ImGui.TableSetupColumn("品质"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(54f));
-        ImGui.TableSetupColumn("合并类型"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(108f));
-        ImGui.TableSetupColumn("当前 → 最少"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(92f));
-        ImGui.TableSetupColumn("可省格数"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(76f));
-        ImGui.TableSetupColumn("存入位置"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(152f));
-        ImGui.TableSetupColumn("存放位置"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(300f));
+        ImGui.TableSetupColumn("勾选"u8, ImGuiTableColumnFlags.WidthFixed | ImGuiTableColumnFlags.NoResize, checkColWidth);
+        ImGui.TableSetupColumn("物品"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(184f));
+        ImGui.TableSetupColumn("品质"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(58f));
+        ImGui.TableSetupColumn("合并类型"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(148f));
+        ImGui.TableSetupColumn("当前 → 最少"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(86f));
+        ImGui.TableSetupColumn("可省格数"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(68f));
+        ImGui.TableSetupColumn("存入位置"u8, ImGuiTableColumnFlags.WidthFixed, UiTheme.Scaled(136f));
+        ImGui.TableSetupColumn("存放位置"u8, ImGuiTableColumnFlags.WidthStretch, 1f);
         ImGui.TableHeadersRow();
 
         foreach (var group in UiFormat.VisibleRows(visible))
@@ -54,6 +59,7 @@ internal sealed partial class FeaturesView
             var isItemProtected = this.plugin.IsItemProtected(group.ItemId);
             if (group.IsAutoMergeSupported && group.IsHq.HasValue)
             {
+                CenterCheckboxCursor();
                 var key = (group.ItemId, (bool?)group.IsHq.Value);
                 var isChecked = this.selectedMergeKeys.Contains(key);
                 ImGui.BeginDisabled(stackMerge.IsRunning);
@@ -77,6 +83,7 @@ internal sealed partial class FeaturesView
                 mixedEligible = this.IsMixedGroupEligibleForLowerQuality(group, out _, out mixedBlockedReason);
                 if (mixedEligible)
                 {
+                    CenterCheckboxCursor();
                     var key = (group.ItemId, (bool?)null);
                     var isChecked = this.selectedMergeKeys.Contains(key);
                     ImGui.BeginDisabled(stackMerge.IsRunning);
@@ -101,7 +108,7 @@ internal sealed partial class FeaturesView
                 }
                 else if (isItemProtected)
                 {
-                    UiFormat.DrawColoredText(UiFormat.ColorGold, "保护");
+                    DrawCenteredCellLabel("保护", UiFormat.ColorGold);
                     if (ImGui.IsItemHovered())
                     {
                         ImGui.SetTooltip(mixedBlockedReason);
@@ -109,7 +116,7 @@ internal sealed partial class FeaturesView
                 }
                 else
                 {
-                    UiFormat.DrawColoredText(UiFormat.ColorMuted, "保留");
+                    DrawCenteredCellLabel("保留", UiFormat.ColorMuted);
                     if (ImGui.IsItemHovered())
                     {
                         ImGui.SetTooltip(mixedBlockedReason);
@@ -118,7 +125,7 @@ internal sealed partial class FeaturesView
             }
             else
             {
-                UiFormat.DrawColoredText(UiFormat.ColorMuted, "手动");
+                DrawCenteredCellLabel("手动", UiFormat.ColorMuted);
                 if (ImGui.IsItemHovered())
                 {
                     ImGui.SetTooltip("要合并同种材料的 NQ 和 HQ，请勾选“允许将 HQ 降为 NQ 后合并”。");
@@ -391,5 +398,26 @@ internal sealed partial class FeaturesView
         UiFormat.DrawOrnateGoldWindowFrame(compact: true);
         UiFormat.DrawCopyToastOverlay();
         ImGui.EndPopup();
+    }
+
+    private static void CenterCheckboxCursor()
+    {
+        var offset = MathF.Max(0f, (ImGui.GetColumnWidth() - ImGui.GetFrameHeight()) * 0.5f);
+        if (offset > 0f)
+        {
+            ImGui.SetCursorPosX(ImGui.GetCursorPosX() + offset);
+        }
+    }
+
+    private static void DrawCenteredCellLabel(string text, Vector4 color)
+    {
+        ImGui.AlignTextToFramePadding();
+        var offset = MathF.Max(0f, (ImGui.GetColumnWidth() - ImGui.CalcTextSize(text).X) * 0.5f);
+        if (offset > 0f)
+        {
+            ImGui.SetCursorPosX(ImGui.GetCursorPosX() + offset);
+        }
+
+        UiFormat.DrawColoredText(color, text);
     }
 }
