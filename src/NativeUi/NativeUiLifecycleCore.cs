@@ -56,6 +56,7 @@ internal sealed class NativeUiLifecycleCore : IAsyncDisposable
     private bool expansionInitialized;
     private bool toolkitInitAttempted;
     private bool toolkitInitialized;
+    private Task? pendingToolkitCleanup;
     private bool updateSubscribed;
     private volatile bool isReady;
     private volatile bool isDisposed;
@@ -98,6 +99,18 @@ internal sealed class NativeUiLifecycleCore : IAsyncDisposable
         await this.lifecycleGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            if (this.pendingToolkitCleanup is { IsCompleted: false })
+            {
+                this.FailureReason = "原生界面仍在关闭，请稍后重试。";
+                return false;
+            }
+
+            if (this.pendingToolkitCleanup is not null)
+            {
+                // 回滚超时后，先收尾旧的全局库，再解析新一轮签名。
+                await this.CleanupInitializedResourcesLockedAsync().ConfigureAwait(false);
+            }
+
             if (this.isDisposed)
             {
                 this.FailureReason = "原生生命周期管理器已释放。";
@@ -218,8 +231,18 @@ internal sealed class NativeUiLifecycleCore : IAsyncDisposable
         }
     }
 
-    public void UntrackAddon(IAsyncDisposable addon)
+    // 同时请求关闭各个窗体。只有确认释放完成后才移除，取消等待的窗体仍由卸载流程收尾。
+    public Task CloseForRebuildAsync(CancellationToken token, params IAsyncDisposable?[] addons)
+        => Task.WhenAll(Array.ConvertAll(addons, addon => this.CloseTrackedAddonAsync(addon, token)));
+
+    private async Task CloseTrackedAddonAsync(IAsyncDisposable? addon, CancellationToken token)
     {
+        if (addon is null)
+        {
+            return;
+        }
+
+        await addon.DisposeAsync().AsTask().WaitAsync(token).ConfigureAwait(false);
         lock (this.trackedLock)
         {
             this.trackedAddons.Remove(addon);
@@ -352,11 +375,19 @@ internal sealed class NativeUiLifecycleCore : IAsyncDisposable
         // 3. 释放 AddonToolkitLibrary（含半途初始化失败的情况）。
         if (this.toolkitInitialized || this.toolkitInitAttempted)
         {
+            await this.TryAwaitBoundedAsync(
+                () => this.pendingToolkitCleanup ??= this.platform.DisposeToolkitAsync(),
+                "释放 AddonToolkitLibrary").ConfigureAwait(false);
+
+            // WaitAsync 超时不会停止底层清理。回滚时保留其依赖，最终卸载时才允许跳过等待。
+            if (!this.isDisposed && this.pendingToolkitCleanup is { IsCompleted: false })
+            {
+                return;
+            }
+
+            this.pendingToolkitCleanup = null;
             this.toolkitInitialized = false;
             this.toolkitInitAttempted = false;
-            await this.TryAwaitBoundedAsync(
-                this.platform.DisposeToolkitAsync,
-                "释放 AddonToolkitLibrary").ConfigureAwait(false);
         }
 
         // 4. 释放 FFXIVClientStructs.Expansion 签名解析表。
@@ -416,7 +447,7 @@ internal sealed class NativeUiLifecycleCore : IAsyncDisposable
         }
         catch (TimeoutException)
         {
-            this.logWarning($"[StockMate][NativeUi] {stepLabel}超时（{timeout.TotalMilliseconds:F0} ms），已跳过等待以继续卸载。");
+            this.logWarning($"[StockMate][NativeUi] {stepLabel}超时（{timeout.TotalMilliseconds:F0} ms）。");
         }
         catch (OperationCanceledException)
         {

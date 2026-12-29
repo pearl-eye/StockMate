@@ -51,8 +51,8 @@ internal sealed class NativeUiLifecycleManager : IAsyncDisposable
     public void TrackAddon(NativeAddon addon)
         => this.core.TrackAddon(addon);
 
-    public void UntrackAddon(NativeAddon addon)
-        => this.core.UntrackAddon(addon);
+    public Task CloseForRebuildAsync(CancellationToken token, params NativeAddon?[] addons)
+        => this.core.CloseForRebuildAsync(token, addons);
 
     public void EnqueueDeferred(Action action)
         => this.core.EnqueueDeferred(action);

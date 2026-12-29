@@ -306,6 +306,7 @@ internal sealed class AddonToolkitUiBackend : INativeUiBackend
     {
         var token = this.disposeCts.Token;
         var acquired = false;
+        var failed = false;
         try
         {
             await this.rebuildGate.WaitAsync(token).ConfigureAwait(false);
@@ -336,30 +337,13 @@ internal sealed class AddonToolkitUiBackend : INativeUiBackend
                 {
                     oldBell = this.bellQuickBarAddon;
                     oldRecipe = this.recipeNoteAddon;
-                    if (oldBell is not null)
-                    {
-                        oldBell.SetActive(false);
-                        this.lifecycle.UntrackAddon(oldBell);
-                        this.bellQuickBarAddon = null;
-                    }
-
-                    if (oldRecipe is not null)
-                    {
-                        oldRecipe.SetActive(false);
-                        this.lifecycle.UntrackAddon(oldRecipe);
-                        this.recipeNoteAddon = null;
-                    }
+                    oldBell?.SetActive(false);
+                    oldRecipe?.SetActive(false);
+                    this.bellQuickBarAddon = null;
+                    this.recipeNoteAddon = null;
                 }, token).ConfigureAwait(false);
 
-                if (oldBell is not null)
-                {
-                    await oldBell.DisposeAsync().AsTask().WaitAsync(DisposeWaitTimeout, token).ConfigureAwait(false);
-                }
-
-                if (oldRecipe is not null)
-                {
-                    await oldRecipe.DisposeAsync().AsTask().WaitAsync(DisposeWaitTimeout, token).ConfigureAwait(false);
-                }
+                await this.lifecycle.CloseForRebuildAsync(token, oldBell, oldRecipe).ConfigureAwait(false);
 
                 if (this.isDisposed || token.IsCancellationRequested || !this.IsReady)
                 {
@@ -417,9 +401,11 @@ internal sealed class AddonToolkitUiBackend : INativeUiBackend
         }
         catch (OperationCanceledException)
         {
+            failed = true;
         }
         catch (Exception ex)
         {
+            failed = true;
             this.log.Warning($"[StockMate][NativeUi] 重建原生附着窗体风格时出现异常：{ex.Message}");
         }
         finally
@@ -434,7 +420,7 @@ internal sealed class AddonToolkitUiBackend : INativeUiBackend
             {
                 this.isRebuildingStyle = false;
                 this.activeRebuildTask = null;
-                restartNeeded = !this.isDisposed && this.IsReady && this.isActive && this.appliedStylePreset != this.desiredStylePreset;
+                restartNeeded = !failed && !this.isDisposed && this.IsReady && this.isActive && this.appliedStylePreset != this.desiredStylePreset;
             }
 
             if (restartNeeded)

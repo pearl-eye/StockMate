@@ -11,6 +11,31 @@ namespace StockMate.Lifecycle.Tests;
 public sealed class NativeUiLifecycleTests
 {
     [Fact]
+    public async Task CancellingStyleChangeKeepsOnlyUnfinishedWindowsForShutdown()
+    {
+        var platform = new FakeNativePlatform();
+        var core = CreateCore(platform);
+        Assert.True(await core.TryInitializeAsync(default));
+        var bell = new FakeTrackedAddon { HangOnDispose = true };
+        var recipe = new FakeTrackedAddon();
+        core.TrackAddon(bell);
+        core.TrackAddon(recipe);
+
+        using var cancellation = new CancellationTokenSource();
+        var closing = core.CloseForRebuildAsync(cancellation.Token, bell, recipe);
+        Assert.Equal(1, bell.DisposeCount);
+        Assert.Equal(1, recipe.DisposeCount);
+        cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => closing.WaitAsync(TimeSpan.FromSeconds(2)));
+
+        bell.HangOnDispose = false;
+        await core.DisposeAsync();
+        Assert.Equal(2, bell.DisposeCount);
+        Assert.Equal(1, recipe.DisposeCount);
+        Assert.Equal(0, platform.ActiveSubscriptions);
+    }
+
+    [Fact]
     public async Task ConcurrentInitializeCallsOnlyInitializeUnderlyingPlatformOnce()
     {
         var platform = new FakeNativePlatform();
@@ -88,6 +113,52 @@ public sealed class NativeUiLifecycleTests
     }
 
     [Fact]
+    public async Task TimedOutToolkitRollbackBlocksRetryUntilOldCleanupFinishes()
+    {
+        var cleanup = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var platform = new FakeNativePlatform
+        {
+            InitToolkitHandler = _ => throw new InvalidOperationException("toolkit boom"),
+            ToolkitDisposeTask = cleanup.Task,
+        };
+        await using var core = CreateCore(platform, liveTimeout: TimeSpan.FromMilliseconds(40));
+
+        Assert.False(await core.TryInitializeAsync(default).WaitAsync(TimeSpan.FromSeconds(2)));
+        platform.InitToolkitHandler = null;
+        Assert.False(await core.TryInitializeAsync(default).WaitAsync(TimeSpan.FromSeconds(2)));
+        Assert.False(core.IsReady);
+        Assert.Equal(1, platform.ExpansionInitCount);
+        Assert.Equal(0, platform.ExpansionUninitCount);
+        Assert.Equal(1, platform.ToolkitInitCount);
+        Assert.Equal(1, platform.ToolkitDisposeCount);
+
+        cleanup.SetResult();
+        Assert.True(await core.TryInitializeAsync(default));
+        Assert.Equal(1, platform.ExpansionUninitCount);
+        Assert.Equal(2, platform.ExpansionInitCount);
+        Assert.Equal(2, platform.ToolkitInitCount);
+        Assert.Equal(1, platform.ToolkitDisposeCount);
+        Assert.Equal(1, platform.ActiveSubscriptions);
+    }
+
+    [Fact]
+    public async Task UnloadReusesPendingToolkitRollbackWithoutWaitingForever()
+    {
+        var platform = new FakeNativePlatform { ToolkitDisposeTask = new TaskCompletionSource().Task };
+        var core = CreateCore(platform, TimeSpan.FromMilliseconds(40), TimeSpan.FromMilliseconds(40));
+        Assert.True(await core.TryInitializeAsync(default));
+        await core.ResetAfterFailureAsync().WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.Equal(0, platform.ExpansionUninitCount);
+
+        platform.IsFrameworkUnloading = true;
+        await core.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.True(core.IsDisposed);
+        Assert.Equal(1, platform.ToolkitDisposeCount);
+        Assert.Equal(1, platform.ExpansionUninitCount);
+        Assert.Equal(0, platform.ActiveSubscriptions);
+    }
+
+    [Fact]
     public async Task ResetAfterAddonCreationFailureRollsBackAddonsUpdateHookToolkitAndExpansion()
     {
         var platform = new FakeNativePlatform();
@@ -161,7 +232,7 @@ public sealed class NativeUiLifecycleTests
         // 模拟游戏退出：Framework 停止更新且 RunOnMainThread 永不返回
         platform.IsFrameworkUnloading = true;
         platform.HangMainThreadRuns = true;
-        platform.HangToolkitDispose = true;
+        platform.ToolkitDisposeTask = new TaskCompletionSource().Task;
 
         await core.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(2));
 
@@ -251,7 +322,7 @@ public sealed class NativeUiLifecycleTests
 
         public bool IsFrameworkUnloading { get; set; }
         public bool HangMainThreadRuns { get; set; }
-        public bool HangToolkitDispose { get; set; }
+        public Task ToolkitDisposeTask { get; set; } = Task.CompletedTask;
 
         public Func<CancellationToken, Task<IReadOnlyList<string>>>? InitExpansionHandler { get; set; }
         public Func<CancellationToken, Task>? InitToolkitHandler { get; set; }
@@ -284,7 +355,7 @@ public sealed class NativeUiLifecycleTests
         public Task DisposeToolkitAsync()
         {
             Interlocked.Increment(ref this.toolkitDisposeCount);
-            return this.HangToolkitDispose ? new TaskCompletionSource().Task : Task.CompletedTask;
+            return this.ToolkitDisposeTask;
         }
 
         public void SubscribeFrameworkUpdate(Action callback)
