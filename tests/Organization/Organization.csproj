@@ -16,7 +16,7 @@
     <Compile Include="../../src/Inventory/InventoryCacheStore.Writer.cs" />
     <Compile Include="../../src/Inventory/InventoryCacheStore.Reader.cs" />
     <Compile Include="../../src/Inventory/InventoryLifecycleCoordinator.cs" />
-    <Compile Include="../../src/Inventory/InventoryLifecycleCoordinator.Persistence.cs" />
+    <Compile Include="../../src/Inventory/InventoryLifecycleCoordinator.*.cs" />
     <Compile Include="../../src/Automation/RecipeRestockPlanner.cs" />
     <Compile Include="../../src/Market/MarketConfiguration.cs" />
     <Compile Include="../../src/Market/MarketPriceSnapshot.cs" />
