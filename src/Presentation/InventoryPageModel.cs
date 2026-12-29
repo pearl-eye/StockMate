@@ -359,6 +359,7 @@ internal sealed partial class InventoryPageModel
         if (this.cachedCharKey != charKey || this.sessionStartedAt != sessionStartedAt)
         {
             this.ClearSelection();
+            this.selectedRetainerKey = string.Empty;
             this.TransferOnly = false;
             this.sessionStartedAt = sessionStartedAt;
         }
@@ -439,6 +440,13 @@ internal sealed partial class InventoryPageModel
                 .ToList()
             : [];
 
+        if (!string.IsNullOrEmpty(this.selectedRetainerKey)
+            && !this.retainerOptions.Any(opt => string.Equals(opt.Key, this.selectedRetainerKey, StringComparison.Ordinal)))
+        {
+            this.selectedRetainerKey = string.Empty;
+            this.filterRevision++;
+        }
+
         this.cachedCharKey = charKey;
         this.cachedSnapshotRev = snapshotRev;
         this.cachedPolicyRev = policyRev;
@@ -453,7 +461,7 @@ internal sealed partial class InventoryPageModel
 
     public void ClearSnapshot()
     {
-        if (this.cachedCharKey is null && this.allRows.Count == 0)
+        if (this.cachedCharKey is null && this.allRows.Count == 0 && string.IsNullOrEmpty(this.selectedRetainerKey) && !this.TransferOnly)
         {
             return;
         }
@@ -461,6 +469,8 @@ internal sealed partial class InventoryPageModel
         this.cachedCharKey = null;
         this.cachedSnapshotRev = -1;
         this.cachedLiveContextHash = 0;
+        this.selectedRetainerKey = string.Empty;
+        this.TransferOnly = false;
         this.scopeContainers = [];
         this.allRows = [];
         this.ClearMarketItemIndex();

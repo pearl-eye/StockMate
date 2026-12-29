@@ -41,6 +41,9 @@ internal sealed class DisposalConfirmModal
     private Action? onStartedCallback;
     private Func<IReadOnlyList<InventoryRowViewModel>>? getRows;
     private Func<int>? unselectHighValue;
+    private Func<bool>? isStillValid;
+    private string openedCharKey = string.Empty;
+    private DateTime openedSessionStartedAt;
     private int riskRevision;
     private string? startError;
 
@@ -49,21 +52,43 @@ internal sealed class DisposalConfirmModal
         this.plugin = plugin;
     }
 
+    public void Close()
+    {
+        this.requestOpen = false;
+        this.isOpen = false;
+        this.rows = [];
+        this.lastRiskSnapshot = [];
+        this.onStartedCallback = null;
+        this.getRows = null;
+        this.unselectHighValue = null;
+        this.isStillValid = null;
+        this.openedCharKey = string.Empty;
+        this.openedSessionStartedAt = default;
+        this.startError = null;
+    }
+
     public void Open(
         InventoryScope targetScope,
         DisposalActionKind actionKind,
         IReadOnlyList<InventoryRowViewModel> selectedRows,
         Action? onStarted = null,
         Func<IReadOnlyList<InventoryRowViewModel>>? getRows = null,
-        Func<int>? unselectHighValue = null)
+        Func<int>? unselectHighValue = null,
+        Func<bool>? isStillValid = null)
     {
-        if (!this.plugin.Knowledge.IsReady || selectedRows.Count == 0 || selectedRows.Any(static row => !row.IsKnowledgeReady))
+        if (!this.plugin.Knowledge.IsReady
+            || !this.plugin.Inventory.IsCurrentCharacterReady
+            || selectedRows.Count == 0
+            || selectedRows.Any(static row => !row.IsKnowledgeReady))
         {
             return;
         }
 
         this.getRows = getRows;
         this.unselectHighValue = unselectHighValue;
+        this.isStillValid = isStillValid;
+        this.openedCharKey = this.plugin.Inventory.ActiveCharacterKey ?? string.Empty;
+        this.openedSessionStartedAt = this.plugin.Inventory.SessionStartedAtUtc;
         this.riskRevision++;
         this.scope = targetScope;
         this.action = actionKind;
@@ -85,6 +110,19 @@ internal sealed class DisposalConfirmModal
 
         if (!ImGui.BeginPopupModal(PopupId, ref this.isOpen, ImGuiWindowFlags.AlwaysAutoResize))
         {
+            return;
+        }
+
+        var inventory = this.plugin.Inventory;
+        if (!this.isOpen
+            || !inventory.IsCurrentCharacterReady
+            || !string.Equals(inventory.ActiveCharacterKey, this.openedCharKey, StringComparison.Ordinal)
+            || inventory.SessionStartedAtUtc != this.openedSessionStartedAt
+            || (this.isStillValid is not null && !this.isStillValid()))
+        {
+            this.Close();
+            ImGui.CloseCurrentPopup();
+            ImGui.EndPopup();
             return;
         }
 
@@ -252,8 +290,9 @@ internal sealed class DisposalConfirmModal
             var slotRequests = BuildSlotRequests(actionableRows);
             if (this.plugin.BatchDisposal.TryStart(batchAction, this.scope, slotRequests, out var message))
             {
-                this.onStartedCallback?.Invoke();
-                this.isOpen = false;
+                var callback = this.onStartedCallback;
+                this.Close();
+                callback?.Invoke();
                 ImGui.CloseCurrentPopup();
             }
             else
@@ -269,7 +308,7 @@ internal sealed class DisposalConfirmModal
         ImGui.SameLine();
         if (ImGui.Button("取消"u8, ModalButtonSize))
         {
-            this.isOpen = false;
+            this.Close();
             ImGui.CloseCurrentPopup();
         }
 
@@ -346,7 +385,8 @@ internal sealed class DisposalConfirmModal
                     slot.IsHq,
                     slot.Quantity,
                     row.NpcSellPrice,
-                    row.IsIndisposable));
+                    row.IsIndisposable,
+                    slot.IsCollectable));
             }
         }
 

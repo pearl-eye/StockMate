@@ -26,6 +26,7 @@ internal sealed partial class InventoryView
         internal InventoryTransferConfirmation? Confirmation { get; set; }
         internal string Notice { get; set; } = string.Empty;
         internal string StartBlock { get; set; } = string.Empty;
+        internal long NextStartCheckTick { get; set; }
     }
 
     private static void ContinueActionRow(string label, float gap = 8f, float extraWidth = 0f)
@@ -107,6 +108,7 @@ internal sealed partial class InventoryView
         dialog.Notice = string.Empty;
         dialog.StartBlock = plan.Moves.Count == 0 ? "没有可以转存的物品。"
             : this.plugin.RetainerOrganization.CanStart(plan.Moves, out var reason) ? string.Empty : reason;
+        dialog.NextStartCheckTick = Environment.TickCount64 + 250;
     }
 
     private void RefreshTransfer(TransferDialog dialog, bool confirm)

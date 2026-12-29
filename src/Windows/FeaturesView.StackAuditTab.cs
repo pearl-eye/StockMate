@@ -24,9 +24,20 @@ internal sealed partial class FeaturesView
 
         if (snapshot is null)
         {
+            if (this.auditCharKey is not null || this.selectedMergeKeys.Count > 0 || this.lowerQualityConfirmPopupOpen)
+            {
+                this.ResetAuditCharacterState(null, default);
+            }
+
             ImGui.Separator();
             UiFormat.DrawColoredText(UiFormat.ColorMuted, "登录角色后自动读取库存。");
             return;
+        }
+
+        if (!string.Equals(this.auditCharKey, snapshot.CharacterKey, StringComparison.Ordinal)
+            || this.auditSessionStartedAt != inventory.SessionStartedAtUtc)
+        {
+            this.ResetAuditCharacterState(snapshot.CharacterKey, inventory.SessionStartedAtUtc);
         }
 
         this.RefreshAuditScope(report);
@@ -442,6 +453,26 @@ internal sealed partial class FeaturesView
         }
 
         this.DrawStackAuditTable(this.visibleAuditGroups);
+        this.DrawLowerQualityConfirmModal();
+    }
+
+    private void ResetAuditCharacterState(string? charKey, DateTime sessionStartedAt)
+    {
+        this.auditCharKey = charKey;
+        this.auditSessionStartedAt = sessionStartedAt;
+        this.selectedMergeKeys.Clear();
+        this.targetLocationOverrides.Clear();
+        this.allowLowerQualityMerge = false;
+        this.auditSelection = null;
+        this.auditProtectionKey = null;
+        this.requestLowerQualityConfirmPopup = false;
+        this.lowerQualityConfirmPopupOpen = false;
+        this.lowerQualityConfirmAcknowledged = false;
+        this.pendingMergeRequests = [];
+        this.pendingLowerPreviewRows = [];
+        this.pendingConfirmCharKey = string.Empty;
+        this.pendingConfirmSessionStartedAt = default;
+        this.lastMergeError = null;
     }
 
     private (StackFragmentationReport Report, long Revision, bool Materials)? auditScopeKey;
@@ -703,6 +734,10 @@ internal sealed partial class FeaturesView
             this.pendingOpenTargetAfterRetrieve = openTargetRetainerAfterRetrieve;
             this.pendingMergeRequests = requests.ToList();
             this.pendingLowerPreviewRows = lowerPreviewRows.ToList();
+            this.pendingConfirmCharKey = this.plugin.Inventory.ActiveCharacterKey ?? string.Empty;
+            this.pendingConfirmSessionStartedAt = this.plugin.Inventory.SessionStartedAtUtc;
+            this.pendingConfirmSnapshotRev = this.plugin.Inventory.SnapshotRevision;
+            this.pendingConfirmOverrideRev = this.plugin.ManualOverrides.Revision;
             this.lowerQualityConfirmAcknowledged = false;
             this.requestLowerQualityConfirmPopup = true;
             this.lowerQualityConfirmPopupOpen = true;

@@ -153,13 +153,19 @@ internal static class UiControls
         }
 
         var (charge, flashTime) = HoldButtonStates.GetValueOrDefault(stateId);
+        var isDisabled = (ImGuiP.GetItemFlags() & ImGuiItemFlags.Disabled) != 0;
         var effectiveDuration = duration > 0.1f ? duration : 0.9f;
         var dt = MathF.Min(ImGui.GetIO().DeltaTime, 0.1f);
         var chargeRate = 1f / effectiveDuration;
         var decayRate = chargeRate * 2.2f;
         var completed = false;
 
-        if (flashTime > 0f)
+        if (isDisabled)
+        {
+            charge = 0f;
+            flashTime = 0f;
+        }
+        else if (flashTime > 0f)
         {
             flashTime -= dt;
             charge = 1f;

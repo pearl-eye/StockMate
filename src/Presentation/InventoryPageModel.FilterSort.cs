@@ -12,10 +12,50 @@ namespace StockMate.Presentation;
 internal sealed partial class InventoryPageModel
 {
     private readonly Dictionary<uint, List<InventoryRowViewModel>> rowsByMarketableItemId = [];
+    private string minDifficultyScoreText = string.Empty;
+    private string maxDifficultyScoreText = string.Empty;
+    private MarketRowFilter marketFilter;
 
-    public string MinDifficultyScoreText { get; set; } = string.Empty;
-    public string MaxDifficultyScoreText { get; set; } = string.Empty;
-    public MarketRowFilter MarketFilter { get; set; }
+    public string MinDifficultyScoreText
+    {
+        get => this.minDifficultyScoreText;
+        set
+        {
+            var normalized = value ?? string.Empty;
+            if (!string.Equals(this.minDifficultyScoreText, normalized, StringComparison.Ordinal))
+            {
+                this.minDifficultyScoreText = normalized;
+                this.InvalidateVisibleCache();
+            }
+        }
+    }
+
+    public string MaxDifficultyScoreText
+    {
+        get => this.maxDifficultyScoreText;
+        set
+        {
+            var normalized = value ?? string.Empty;
+            if (!string.Equals(this.maxDifficultyScoreText, normalized, StringComparison.Ordinal))
+            {
+                this.maxDifficultyScoreText = normalized;
+                this.InvalidateVisibleCache();
+            }
+        }
+    }
+
+    public MarketRowFilter MarketFilter
+    {
+        get => this.marketFilter;
+        set
+        {
+            if (this.marketFilter != value)
+            {
+                this.marketFilter = value;
+                this.InvalidateVisibleCache();
+            }
+        }
+    }
     public int PriorityKeepCount { get; private set; }
     public int MaterialPriorityKeepCount { get; private set; }
     public int PromotedByMarketCount { get; private set; }
@@ -179,9 +219,14 @@ internal sealed partial class InventoryPageModel
         !row.IsUnavailableHistorical && (this.TransferOnly || !row.IsProtected);
 
     public static IReadOnlyList<(uint Id, string Name)> SearchCategories(
-        IReadOnlyList<(uint Id, string Name)> categories, string text)
+        IReadOnlyList<(uint Id, string Name)> categories, string? text)
     {
-        var term = text.Trim();
+        if (categories is null || categories.Count == 0)
+        {
+            return [];
+        }
+
+        var term = (text ?? string.Empty).Trim();
         return term.Length == 0 ? categories
             : categories.Where(c => c.Name.Contains(term, StringComparison.OrdinalIgnoreCase)).ToArray();
     }

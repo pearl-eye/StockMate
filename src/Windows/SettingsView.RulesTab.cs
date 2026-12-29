@@ -20,6 +20,9 @@ internal sealed partial class SettingsView
     private readonly int[] suggestionCounts = new int[4];
     private int affectedMaterials;
     private bool rulesEdited;
+    private string? thresholdsError;
+    private string? npcPriceError;
+    private readonly Dictionary<AcquisitionSourceType, string> sourceWeightErrors = [];
 
     private void DrawRulesTab()
     {
@@ -31,9 +34,9 @@ internal sealed partial class SettingsView
         var height = MathF.Max(UiTheme.Scaled(120), ImGui.GetContentRegionAvail().Y - UiTheme.Scaled(48));
         if (ImGui.BeginChild("StockMateRulesScroll"u8, new Vector2(0, height), false, ImGuiWindowFlags.None))
         {
-            DrawThresholds(policy);
-            DrawNpcPrices(policy);
-            DrawSourceCards(policy);
+            this.DrawThresholds(policy);
+            this.DrawNpcPrices(policy);
+            this.DrawSourceCards(policy);
         }
 
         ImGui.EndChild();
@@ -78,6 +81,9 @@ internal sealed partial class SettingsView
             if (reset)
             {
                 this.rulesEdited = false;
+                this.thresholdsError = null;
+                this.npcPriceError = null;
+                this.sourceWeightErrors.Clear();
             }
 
             this.previewKey = key;
@@ -137,7 +143,7 @@ internal sealed partial class SettingsView
         return ImGui.InputDouble(label, ref score, 0.5, 1, "%.2f");
     }
 
-    private static void DrawThresholds(RulePolicy policy)
+    private void DrawThresholds(RulePolicy policy)
     {
         UiFormat.DrawSectionHeader("整理建议");
         var low = policy.LowDifficultyMaxScore;
@@ -149,9 +155,16 @@ internal sealed partial class SettingsView
         }
 
         changed |= DrawScoreInput("优先保留下限##priorityMin", ref priority);
-        if (changed && !policy.TrySetThresholds(low, priority))
+        if (changed)
         {
-            UiFormat.DrawColoredText(UiFormat.ColorWarning, "可精简上限须大于 0，并低于优先保留下限。");
+            this.thresholdsError = policy.TrySetThresholds(low, priority)
+                ? null
+                : "可精简上限须大于 0，并低于优先保留下限。";
+        }
+
+        if (!string.IsNullOrEmpty(this.thresholdsError))
+        {
+            UiFormat.DrawColoredText(UiFormat.ColorWarning, this.thresholdsError);
         }
 
         low = policy.LowDifficultyMaxScore;
@@ -161,7 +174,7 @@ internal sealed partial class SettingsView
         ImGui.Spacing();
     }
 
-    private static void DrawNpcPrices(RulePolicy policy)
+    private void DrawNpcPrices(RulePolicy policy)
     {
         UiFormat.DrawSectionHeader("金币商店购买");
         var price = (double)policy.NpcGilPurchaseMaxUnitPrice;
@@ -174,10 +187,17 @@ internal sealed partial class SettingsView
         }
 
         changed |= DrawScoreInput("高价金币购买难度##npcExpensive", ref weight);
-        if (changed && (price < 0 || price > uint.MaxValue || price != Math.Truncate(price)
-            || !policy.TrySetNpcPurchase((uint)price, weight)))
+        if (changed)
         {
-            UiFormat.DrawColoredText(UiFormat.ColorWarning, "单价请填写非负整数，难度不能小于 0。");
+            this.npcPriceError = price < 0 || price > uint.MaxValue || price != Math.Truncate(price)
+                || !policy.TrySetNpcPurchase((uint)price, weight)
+                ? "单价请填写非负整数，难度不能小于 0。"
+                : null;
+        }
+
+        if (!string.IsNullOrEmpty(this.npcPriceError))
+        {
+            UiFormat.DrawColoredText(UiFormat.ColorWarning, this.npcPriceError);
         }
 
         UiFormat.DrawColoredTextWrapped(UiFormat.ColorMuted,
@@ -185,7 +205,7 @@ internal sealed partial class SettingsView
         ImGui.Spacing();
     }
 
-    private static void DrawSourceCards(RulePolicy policy)
+    private void DrawSourceCards(RulePolicy policy)
     {
         UiFormat.DrawSectionHeader("获取来源", "有多种来源时取最低难度。填入 0 可停用该来源。没有可用来源时显示「待确认」。");
         var pending = policy.UnconfiguredRules;
@@ -198,6 +218,7 @@ internal sealed partial class SettingsView
                 foreach (var rule in pending)
                 {
                     policy.TrySetWeight(rule.Type, RulePolicy.GetDefaultWeight(rule.Type));
+                    this.sourceWeightErrors.Remove(rule.Type);
                 }
 
                 policy.AssignAllUnconfiguredToDefaults();
@@ -217,11 +238,11 @@ internal sealed partial class SettingsView
                 ImGui.SameLine(0, gap);
             }
 
-            DrawRuleCard(policy, cards[i], cardWidth);
+            this.DrawRuleCard(policy, cards[i], cardWidth);
         }
     }
 
-    private static void DrawRuleCard(RulePolicy policy, SourceRule rule, float width)
+    private void DrawRuleCard(RulePolicy policy, SourceRule rule, float width)
     {
         ImGui.PushID((int)rule.Type);
         var draw = ImGui.GetWindowDrawList();
@@ -239,10 +260,20 @@ internal sealed partial class SettingsView
         UiFormat.DrawColoredText(UiFormat.ColorMuted, $"默认 {RulePolicy.GetDefaultWeight(rule.Type)}");
         var weight = rule.Weight;
         var edited = DrawScoreInput("难度##weight", ref weight);
-        var valid = !edited || policy.TrySetWeight(rule.Type, weight);
-        if (edited && valid && rule.Tier == RuleTier.Unconfigured)
+        if (edited)
         {
-            policy.MoveToTier(rule.Type, RulePolicy.GetDefaultTier(rule.Type));
+            if (policy.TrySetWeight(rule.Type, weight))
+            {
+                this.sourceWeightErrors.Remove(rule.Type);
+                if (rule.Tier == RuleTier.Unconfigured)
+                {
+                    policy.MoveToTier(rule.Type, RulePolicy.GetDefaultTier(rule.Type));
+                }
+            }
+            else
+            {
+                this.sourceWeightErrors[rule.Type] = "请输入非负数字。";
+            }
         }
 
         var pending = rule.Tier == RuleTier.Unconfigured;
@@ -257,9 +288,9 @@ internal sealed partial class SettingsView
         };
         ImGui.SameLine();
         UiFormat.DrawColoredText(color, label);
-        if (!valid)
+        if (this.sourceWeightErrors.TryGetValue(rule.Type, out var weightError))
         {
-            UiFormat.DrawColoredText(UiFormat.ColorWarning, "请输入非负数字。");
+            UiFormat.DrawColoredText(UiFormat.ColorWarning, weightError);
         }
 
         UiFormat.DrawColoredText(UiFormat.ColorMuted, GetSourceDescription(rule.Type));

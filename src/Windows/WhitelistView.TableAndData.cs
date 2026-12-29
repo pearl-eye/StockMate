@@ -134,7 +134,8 @@ internal sealed partial class WhitelistView
                     ImGui.TableNextColumn();
                     if (ImGui.SmallButton("分组##wlBtnGrp"u8))
                     {
-                        ImGui.OpenPopup("##rowGrpPop"u8);
+                        this.rowGroupPopupItemId = entry.ItemId;
+                        this.requestRowGroupPopup = true;
                     }
 
                     ImGui.SameLine(0f, UiTheme.Scaled(4f));
@@ -220,38 +221,14 @@ internal sealed partial class WhitelistView
                         var groupLabel = string.IsNullOrEmpty(groupNames) ? "-" : groupNames;
                         if (ImGui.Selectable($"{groupLabel}##wlGrpSel", false, ImGuiSelectableFlags.None))
                         {
-                            ImGui.OpenPopup("##rowGrpPop"u8);
+                            this.rowGroupPopupItemId = entry.ItemId;
+                            this.requestRowGroupPopup = true;
                         }
 
                         if (ImGui.IsItemHovered())
                         {
                             ImGui.SetTooltip($"{(groupLabel == "-" ? "未加入白名单" : groupLabel)}\n点击修改分组");
                         }
-                    }
-
-                    if (ImGui.BeginPopup("##rowGrpPop"u8))
-                    {
-                        UiFormat.DrawColoredText(UiFormat.ColorGold, "可多选，全部取消将解除白名单保护");
-                        ImGui.Separator();
-                        var currentGroups = entry.GroupIds.ToHashSet(StringComparer.Ordinal);
-                        var groupsChanged = false;
-                        foreach (var grp in store.Groups)
-                        {
-                            var inGrp = entry.IsProtected && currentGroups.Contains(grp.GroupId);
-                            if (ImGui.Checkbox($"{grp.Name}##rg_{grp.GroupId}", ref inGrp))
-                            {
-                                if (inGrp) currentGroups.Add(grp.GroupId);
-                                else currentGroups.Remove(grp.GroupId);
-                                groupsChanged = true;
-                            }
-                        }
-
-                        if (groupsChanged && store.SetItemGroups(entry.ItemId, currentGroups))
-                        {
-                            configChanged = true;
-                        }
-
-                        ImGui.EndPopup();
                     }
 
                     ImGui.PopID();
@@ -264,6 +241,44 @@ internal sealed partial class WhitelistView
         }
 
         ImGui.EndTable();
+
+        if (this.requestRowGroupPopup)
+        {
+            this.requestRowGroupPopup = false;
+            ImGui.OpenPopup("StockMateWhitelistRowGrpPop"u8);
+        }
+
+        if (ImGui.BeginPopup("StockMateWhitelistRowGrpPop"u8))
+        {
+            if (store.Get(this.rowGroupPopupItemId) is { } popupEntry)
+            {
+                UiFormat.DrawColoredText(UiFormat.ColorGold, "可多选，全部取消将解除白名单保护");
+                ImGui.Separator();
+                var currentGroups = popupEntry.GroupIds.ToHashSet(StringComparer.Ordinal);
+                var groupsChanged = false;
+                foreach (var grp in store.Groups)
+                {
+                    var inGrp = popupEntry.IsProtected && currentGroups.Contains(grp.GroupId);
+                    if (ImGui.Checkbox($"{grp.Name}##rg_{grp.GroupId}", ref inGrp))
+                    {
+                        if (inGrp) currentGroups.Add(grp.GroupId);
+                        else currentGroups.Remove(grp.GroupId);
+                        groupsChanged = true;
+                    }
+                }
+
+                if (groupsChanged && store.SetItemGroups(popupEntry.ItemId, currentGroups))
+                {
+                    configChanged = true;
+                }
+            }
+            else
+            {
+                ImGui.CloseCurrentPopup();
+            }
+
+            ImGui.EndPopup();
+        }
 
         if (configChanged)
         {

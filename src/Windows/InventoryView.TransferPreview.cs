@@ -12,6 +12,15 @@ internal sealed partial class InventoryView
 
     private void DrawTransferPreview(TransferDialog dialog, InventoryTransferPlan plan)
     {
+        var nowTick = Environment.TickCount64;
+        if (nowTick >= dialog.NextStartCheckTick)
+        {
+            dialog.NextStartCheckTick = nowTick + 250;
+            dialog.StartBlock = plan.Moves.Count == 0
+                ? "没有可以转存的物品。"
+                : this.plugin.RetainerOrganization.CanStart(plan.Moves, out var startReason) ? string.Empty : startReason;
+        }
+
         var target = plan.Target;
         var capacity = plan.Contents.Count + plan.AddedSlots;
         DrawWrappedName($"转存到 {TargetTitle(target)}");
