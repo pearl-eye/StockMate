@@ -54,15 +54,17 @@ internal sealed class OrganizationExecution
     private int sortFailures;
 
     internal OrganizationExecution(IOrganizationRuntime game, IReadOnlyList<OrganizationMoveEntry> selected,
-        bool autoSort, DateTime now)
+        bool autoSort, DateTime now, InventoryTransferPlan? transfer = null)
     {
         this.game = game;
         this.autoSort = autoSort;
         this.routes = selected.Select(e => new OrganizationTransfer(e)).ToList();
         this.Total = selected.Sum(e => (long)e.TotalQuantity);
         this.started = now;
+        this.TransferPlan = transfer;
     }
 
+    internal InventoryTransferPlan? TransferPlan { get; }
     internal OrganizationExecStatus Status { get; private set; } = OrganizationExecStatus.Running;
     internal string Step { get; private set; } = "正在准备分仓";
     internal AutomationTaskLog Log { get; } = new();
@@ -198,6 +200,11 @@ internal sealed class OrganizationExecution
             return;
         }
 
+        if (this.operation == Operation.Inspect && !this.CheckTransferTarget(this.key, live, now))
+        {
+            return;
+        }
+
         this.known[this.key] = live;
         if (this.operation == Operation.Sort)
         {
@@ -278,6 +285,20 @@ internal sealed class OrganizationExecution
         this.key = key;
     }
 
+    // 快捷转存只允许一个已确认的目标。首次打开比对预览，后续比对上次已核验的移动结果。
+    private bool CheckTransferTarget(string target, OrganizationSlot[] slots, DateTime now)
+    {
+        if (this.TransferPlan is not { } plan || (plan.Target.StorageKey == target
+            && (this.known.TryGetValue(target, out var last) ? last.SequenceEqual(slots) : plan.MatchesLiveTarget(slots))))
+        {
+            return true;
+        }
+
+        this.game.Capture(target);
+        this.End(OrganizationExecStatus.Aborted, "目标库存已变化，请重新预览", now);
+        return false;
+    }
+
     private void Transfer(OrganizationTransfer task, DateTime now)
     {
         var withdraw = this.operation == Operation.Withdraw;
@@ -293,6 +314,11 @@ internal sealed class OrganizationExecution
         }
 
         this.entered = default;
+        if (!withdraw && !this.CheckTransferTarget(to, dst, now))
+        {
+            return;
+        }
+
         if (from != Bag)
         {
             this.known[from] = src;

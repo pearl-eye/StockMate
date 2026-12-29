@@ -408,7 +408,7 @@ public static class RetainerOrganizationPlanner
         return OrganizationStorageKeys.TryGetKeyForScope(container.Scope, out storageKey);
     }
 
-    private sealed class SourceGroup(StorageSimState? source, OrganizationItemFact fact, bool isHq)
+    internal sealed class SourceGroup(StorageSimState? source, OrganizationItemFact fact, bool isHq)
     {
         public StorageSimState? Source { get; } = source;
         public OrganizationItemFact Fact { get; } = fact;
@@ -418,7 +418,7 @@ public static class RetainerOrganizationPlanner
         public List<(int Page, int Slot, int Quantity)> Slots { get; } = [];
     }
 
-    private sealed class PlayerState(OrganizationPlanningContext context, IReadOnlyList<uint> armory)
+    internal sealed class PlayerState(OrganizationPlanningContext context, IReadOnlyList<uint> armory)
     {
         private readonly Dictionary<uint, int> stacks = [];
         private int freeSlots = InventoryValidityEvaluator.PlayerBagPageCount * InventoryValidityEvaluator.LocalPageSize;
@@ -625,7 +625,7 @@ public static class RetainerOrganizationPlanner
         }
     }
 
-    private sealed class StorageSimState(OrganizationStorageTarget target)
+    internal sealed class StorageSimState(OrganizationStorageTarget target)
     {
         private readonly Dictionary<(uint ItemId, bool IsHq), long> stackSpace = [];
 
