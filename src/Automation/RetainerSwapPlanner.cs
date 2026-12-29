@@ -82,7 +82,9 @@ public static class RetainerSwapPlanner
     public static RetainerSwapPlanPreview BuildPreview(
         string keyA, string nameA, string commentA, IReadOnlyList<SwapItemSnapshot> itemsA,
         string keyB, string nameB, string commentB, IReadOnlyList<SwapItemSnapshot> itemsB,
-        IReadOnlyDictionary<uint, string> playerHeldUniqueLocations, int playerBagEmptySlots, bool swapComments)
+        IReadOnlyDictionary<uint, string> playerHeldUniqueLocations, int playerBagEmptySlots, bool swapComments,
+        IReadOnlySet<uint>? retainerAOtherHeldUniqueIds = null,
+        IReadOnlySet<uint>? retainerBOtherHeldUniqueIds = null)
     {
         var sharedUniqueIds = itemsA.Where(static item => item.IsUnique).Select(static item => item.ItemId).ToHashSet();
         sharedUniqueIds.IntersectWith(itemsB.Where(static item => item.IsUnique).Select(static item => item.ItemId));
@@ -90,9 +92,9 @@ public static class RetainerSwapPlanner
         var conflicts = new List<SwapConflictEntry>();
         var skippedIds = new HashSet<uint>();
         var skippedA = RecordConflicts(itemsA, SwapSide.RetainerA, nameA, nameB,
-            playerHeldUniqueLocations, sharedUniqueIds, conflicts, skippedIds);
+            playerHeldUniqueLocations, sharedUniqueIds, retainerBOtherHeldUniqueIds, conflicts, skippedIds);
         var skippedB = RecordConflicts(itemsB, SwapSide.RetainerB, nameB, nameA,
-            playerHeldUniqueLocations, sharedUniqueIds, conflicts, skippedIds);
+            playerHeldUniqueLocations, sharedUniqueIds, retainerAOtherHeldUniqueIds, conflicts, skippedIds);
         var movableA = itemsA.Count - skippedA;
         var movableB = itemsB.Count - skippedB;
         var finalA = skippedA + movableB;
@@ -210,6 +212,7 @@ public static class RetainerSwapPlanner
     private static int RecordConflicts(
         IReadOnlyList<SwapItemSnapshot> items, SwapSide side, string name, string otherName,
         IReadOnlyDictionary<uint, string> playerHeldUniqueLocations, HashSet<uint> sharedUniqueIds,
+        IReadOnlySet<uint>? otherRetainerExternalUniqueIds,
         List<SwapConflictEntry> conflicts, HashSet<uint> skippedIds)
     {
         var skippedSlots = 0;
@@ -222,6 +225,9 @@ public static class RetainerSwapPlanner
 
             var playerHolds = playerHeldUniqueLocations.TryGetValue(item.ItemId, out var location);
             var bothHold = sharedUniqueIds.Contains(item.ItemId);
+            var otherExternalHolds = !bothHold
+                && otherRetainerExternalUniqueIds is not null
+                && otherRetainerExternalUniqueIds.Contains(item.ItemId);
             if (playerHolds)
             {
                 conflicts.Add(new(side, name, item.ItemId, item.ItemName, item.Page, item.Slot,
@@ -233,8 +239,13 @@ public static class RetainerSwapPlanner
                 conflicts.Add(new(side, name, item.ItemId, item.ItemName, item.Page, item.Slot,
                     SwapConflictKind.BothRetainersHoldSameUnique, $"雇员“{otherName}”已有这件物品，每名雇员只能持有一件。"));
             }
+            else if (otherExternalHolds)
+            {
+                conflicts.Add(new(side, name, item.ItemId, item.ItemName, item.Page, item.Slot,
+                    SwapConflictKind.BothRetainersHoldSameUnique, $"雇员“{otherName}”的装备栏或市场出售栏中已有这件物品，每名雇员只能持有一件。"));
+            }
 
-            if (playerHolds || bothHold)
+            if (playerHolds || bothHold || otherExternalHolds)
             {
                 skippedSlots++;
                 skippedIds.Add(item.ItemId);

@@ -111,6 +111,8 @@ public sealed partial class RetainerSwapService
             return false;
         }
 
+        this.current.OtherHeldUniqueIds = RetainerAddonHelper.ReadActiveRetainerExternalUniqueItemIds(this.inventory.GetItemMetadata);
+
         if (this.Other.InitialItems is null)
         {
             this.EndVisit(now, complete: false);
@@ -128,7 +130,8 @@ public sealed partial class RetainerSwapService
         var live = RetainerSwapPlanner.BuildPreview(
             a.Target.RetainerKey, a.Target.Name, a.OriginalComment, a.InitialItems!,
             b.Target.RetainerKey, b.Target.Name, b.OriginalComment, b.InitialItems!,
-            this.initialPlayerHeldUniques, bagEmpty, this.swapComments);
+            this.initialPlayerHeldUniques, bagEmpty, this.swapComments,
+            a.OtherHeldUniqueIds, b.OtherHeldUniqueIds);
         this.RecordConflicts(live.Conflicts);
         this.TotalPlannedMoves = live.TotalPlannedMoves;
 

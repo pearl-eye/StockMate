@@ -88,8 +88,17 @@ public sealed partial class RetainerOrganizationRule
             .Distinct()
             .ToList();
 
+        var rawCategories = (raw.MaterialCategories ?? []).Where(static c => Enum.IsDefined(c)).Distinct().ToList();
+        var allHousing = rawCategories.Contains(MaterialCategoryGroup.Housing) && housingSubs.Count == 0;
+        var allCollectibles = rawCategories.Contains(MaterialCategoryGroup.Collectibles)
+            && collectibleSubs.Count == 0
+            && collectibleSpecials.Count == 0;
+        var allRemaining = rawCategories.Contains(MaterialCategoryGroup.Remaining)
+            && remainingSubs.Count == 0
+            && remainingSpecials.Count == 0;
+
         var categories = new List<MaterialCategoryGroup>();
-        foreach (var cat in (raw.MaterialCategories ?? []).Where(static c => Enum.IsDefined(c)).Distinct())
+        foreach (var cat in rawCategories)
         {
             if (IsCraftingMaterialCategoryGroup(cat))
             {
@@ -108,15 +117,21 @@ public sealed partial class RetainerOrganizationRule
             else if (cat == MaterialCategoryGroup.Miscellany)
             {
                 AddUnique(categories, MaterialCategoryGroup.Remaining);
-                foreach (var miscSub in ItemCategoryTaxonomy.RemainingMiscSubtypes)
+                if (!allRemaining)
                 {
-                    AddUnique(remainingSpecials, miscSub);
+                    foreach (var miscSub in ItemCategoryTaxonomy.RemainingMiscSubtypes)
+                    {
+                        AddUnique(remainingSpecials, miscSub);
+                    }
                 }
             }
             else if (TryGetSingleUiCategoryId(cat, out var singleUiCatId))
             {
                 AddUnique(categories, MaterialCategoryGroup.Remaining);
-                AddUnique(remainingSubs, singleUiCatId);
+                if (!allRemaining)
+                {
+                    AddUnique(remainingSubs, singleUiCatId);
+                }
             }
             else
             {
@@ -129,33 +144,48 @@ public sealed partial class RetainerOrganizationRule
             if (catId == 61u)
             {
                 AddUnique(categories, MaterialCategoryGroup.Remaining);
-                foreach (var miscSub in ItemCategoryTaxonomy.RemainingMiscSubtypes)
+                if (!allRemaining)
                 {
-                    AddUnique(remainingSpecials, miscSub);
+                    foreach (var miscSub in ItemCategoryTaxonomy.RemainingMiscSubtypes)
+                    {
+                        AddUnique(remainingSpecials, miscSub);
+                    }
                 }
             }
             else if (catId == 63u)
             {
                 AddUnique(categories, MaterialCategoryGroup.Remaining);
-                foreach (var otherSub in ItemCategoryTaxonomy.RemainingOtherSubtypes)
+                if (!allRemaining)
                 {
-                    AddUnique(remainingSpecials, otherSub);
+                    foreach (var otherSub in ItemCategoryTaxonomy.RemainingOtherSubtypes)
+                    {
+                        AddUnique(remainingSpecials, otherSub);
+                    }
                 }
             }
             else if (IsCollectibleUiCategoryId(catId))
             {
                 AddUnique(categories, MaterialCategoryGroup.Collectibles);
-                AddUnique(collectibleSubs, catId);
+                if (!allCollectibles)
+                {
+                    AddUnique(collectibleSubs, catId);
+                }
             }
             else if (IsHousingUiCategoryId(catId))
             {
                 AddUnique(categories, MaterialCategoryGroup.Housing);
-                AddUnique(housingSubs, catId);
+                if (!allHousing)
+                {
+                    AddUnique(housingSubs, catId);
+                }
             }
             else if (ItemCategoryTaxonomy.IsRemainingNativeUiCategoryId(catId))
             {
                 AddUnique(categories, MaterialCategoryGroup.Remaining);
-                AddUnique(remainingSubs, catId);
+                if (!allRemaining)
+                {
+                    AddUnique(remainingSubs, catId);
+                }
             }
         }
 
@@ -257,24 +287,19 @@ public sealed class RetainerOrganizationStore
 
     public RetainerOrganizationRule AddRule(string characterKey, RetainerOrganizationRule? template = null)
     {
-        var list = this.GetOrCreateList(characterKey);
-        var rule = template is null ? RetainerOrganizationRule.CreateNew() : template.Clone();
-        if (rule.RuleVersion < RetainerOrganizationRule.CurrentRuleVersion)
-        {
-            rule.IncludeCraftingMaterials = rule.EffectiveIncludeCraftingMaterials;
-            rule.RuleVersion = RetainerOrganizationRule.CurrentRuleVersion;
-        }
+        ArgumentException.ThrowIfNullOrWhiteSpace(characterKey);
+        var normalizedKey = characterKey.Trim();
+        var list = this.GetOrCreateList(normalizedKey);
+        var existingAssigned = list.SelectMany(static r => r.AssignedRetainerKeys).ToHashSet(StringComparer.Ordinal);
+        var rule = template is null
+            ? RetainerOrganizationRule.CreateNew()
+            : RetainerOrganizationRule.Normalize(template, existingAssigned);
 
-        rule.MigrateLegacyCraftingCategories();
-
-        if (string.IsNullOrWhiteSpace(rule.RuleId) || list.Any(r => string.Equals(r.RuleId, rule.RuleId, StringComparison.Ordinal)))
+        while (string.IsNullOrWhiteSpace(rule.RuleId)
+            || list.Any(r => string.Equals(r.RuleId, rule.RuleId, StringComparison.Ordinal)))
         {
             rule.RuleId = RetainerOrganizationRule.NewRuleId();
         }
-
-        // 确保新规则里携带的仓库不与现有规则冲突
-        var existingAssigned = list.SelectMany(static r => r.AssignedRetainerKeys).ToHashSet(StringComparer.Ordinal);
-        rule.AssignedRetainerKeys = RetainerOrganizationRule.TakeUnassignedKeys(rule.AssignedRetainerKeys, existingAssigned);
 
         list.Add(rule);
         this.Revision++;
@@ -538,9 +563,13 @@ public sealed class RetainerOrganizationStore
                 continue;
             }
 
-            var usedRetainers = new HashSet<string>(StringComparer.Ordinal);
-            var usedRuleIds = new HashSet<string>(StringComparer.Ordinal);
-            var normalizedList = new List<RetainerOrganizationRule>();
+            if (!result.TryGetValue(charKey, out var normalizedList))
+            {
+                normalizedList = [];
+            }
+
+            var usedRetainers = normalizedList.SelectMany(static r => r.AssignedRetainerKeys).ToHashSet(StringComparer.Ordinal);
+            var usedRuleIds = normalizedList.Select(static r => r.RuleId).ToHashSet(StringComparer.Ordinal);
 
             foreach (var raw in rawRules)
             {

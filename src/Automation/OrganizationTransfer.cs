@@ -143,14 +143,19 @@ internal sealed class OrganizationTransfer
         var incoming = routes.Where(r => r.Target == this.Target && (r.Transit.Count > 0 || r == this))
             .GroupBy(r => (r.Item.ItemId, r.Item.IsHq));
         long free = destination.Count(s => s.ItemId == 0);
+        HashSet<uint>? incomingUniqueIds = null;
         foreach (var group in incoming)
         {
             var item = group.First().Item;
             var quantity = group.Sum(r => r.Transit.Values.Sum(n => (long)n) + (r == this ? extra : 0));
-            if (item.IsUnique && (quantity > 1 || destination.Any(s => s.ItemId == item.ItemId)))
+            if (item.IsUnique)
             {
-                reason = "仓库或待存入的物品中已有同款珍稀物品";
-                return false;
+                incomingUniqueIds ??= [];
+                if (quantity > 1 || !incomingUniqueIds.Add(item.ItemId) || destination.Any(s => s.ItemId == item.ItemId))
+                {
+                    reason = "仓库或待存入的物品中已有同款珍稀物品";
+                    return false;
+                }
             }
 
             var available = destination.Where(s => s.Matches(item)

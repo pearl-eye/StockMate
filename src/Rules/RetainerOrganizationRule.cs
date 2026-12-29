@@ -375,9 +375,11 @@ public sealed partial class RetainerOrganizationRule
 
     public bool MatchesDifficulty(RuleVerdict verdict, double? score)
     {
-        if ((this.MinDifficultyScore.HasValue || this.MaxDifficultyScore.HasValue)
+        var min = this.MinDifficultyScore is double minVal && double.IsFinite(minVal) && minVal >= 0 ? minVal : (double?)null;
+        var max = this.MaxDifficultyScore is double maxVal && double.IsFinite(maxVal) && maxVal >= 0 ? maxVal : (double?)null;
+        if ((min.HasValue || max.HasValue)
             && (score is not double value || !double.IsFinite(value) || value <= 0
-                || value < this.MinDifficultyScore || value > this.MaxDifficultyScore))
+                || value < min || value > max))
         {
             return false;
         }

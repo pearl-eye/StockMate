@@ -251,7 +251,8 @@ internal sealed class OrganizationExecution
 
         this.entered = now;
         if (deposits.Count > 0 && (this.draining || source == null || !this.SameWindow(source.Source)
-            || this.SameWindow(deposits[0].Target)))
+            || this.SameWindow(deposits[0].Target)
+            || (source.Item.IsUnique && deposits.Any(d => d.Item.ItemId == source.Item.ItemId))))
         {
             this.draining = true;
             this.Visit(deposits[0], Operation.Deposit, deposits[0].Target);
@@ -357,7 +358,15 @@ internal sealed class OrganizationExecution
 
         if (withdraw && task.Item.IsUnique && !this.game.CanCarryUnique(task.Item.ItemId, out var conflict))
         {
-            this.Skip(task, now, $"{conflict}，无法经背包中转，请检查背包和装备后重试");
+            if (this.routes.Any(r => r.Item.ItemId == task.Item.ItemId && r.Transit.Count != 0))
+            {
+                this.draining = true;
+            }
+            else
+            {
+                this.Skip(task, now, $"{conflict}，无法经背包中转，请检查背包和装备后重试");
+            }
+
             return;
         }
 

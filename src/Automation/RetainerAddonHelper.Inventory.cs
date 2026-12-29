@@ -317,6 +317,48 @@ internal static unsafe partial class RetainerAddonHelper
         return result;
     }
 
+    /// <summary>读取当前打开雇员在装备栏与市场出售栏中持有的唯一物品 ID 集合。</summary>
+    public static HashSet<uint> ReadActiveRetainerExternalUniqueItemIds(Func<uint, ItemMetadata> resolveMetadata)
+    {
+        var result = new HashSet<uint>();
+        var manager = InventoryManager.Instance();
+        if (manager is null)
+        {
+            return result;
+        }
+
+        InventoryType[] externalTypes =
+        [
+            InventoryType.RetainerEquippedItems,
+            InventoryType.RetainerMarket,
+        ];
+        foreach (var type in externalTypes)
+        {
+            var container = manager->GetInventoryContainer(type);
+            if (container is null || !container->IsLoaded)
+            {
+                continue;
+            }
+
+            for (var slot = 0; slot < container->Size; slot++)
+            {
+                var item = manager->GetInventorySlot(type, slot);
+                if (item is null || item->IsEmpty() || item->Quantity <= 0)
+                {
+                    continue;
+                }
+
+                var baseItemId = item->GetBaseItemId();
+                if (resolveMetadata(baseItemId).IsUnique)
+                {
+                    result.Add(baseItemId);
+                }
+            }
+        }
+
+        return result;
+    }
+
     /// <summary>检查指定范围每页是否已分配槽位，并返回可读容量。</summary>
     public static int GetAvailableSlotCount(InventoryScope scope)
     {
