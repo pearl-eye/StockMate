@@ -82,13 +82,15 @@ public sealed partial class InventoryScanService : IDisposable
     private readonly InventoryLiveContextCache liveContextCache = new();
     private readonly WardrobeSyncCoordinator wardrobeCoordinator = new();
     private readonly NativeLiveContextProbe liveProbe = new();
-    private readonly Dictionary<uint, ItemMetadata> itemMetadataCache = [];
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<uint, ItemMetadata> itemMetadataCache = new();
     private readonly HashSet<uint> armoryScratchSet = [];
 
     private ExcelSheet<Item>? itemSheet;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<uint, string> worldNames = new();
     private Dictionary<uint, uint>? cabinetItems;
     private ulong activeContentId;
+    private volatile uint cachedHomeWorldId;
+    private volatile bool cachedCurrentCharacterReady;
     private ulong activeRetainerId;
     private ulong lastScannedRetainerId;
     private DateTime activeRetainerDetectedAtUtc;
@@ -173,12 +175,22 @@ public sealed partial class InventoryScanService : IDisposable
 
     internal long RetainerEquippedChangeVersion => this.retainerEquippedChangeVersion;
 
-    internal bool IsCurrentCharacterReady =>
-        this.IsLoggedIn
-        && this.playerState.ContentId is var id
-        && id != 0
-        && ((id == this.activeContentId && this.CurrentSnapshot is not null)
-            || this.lifecycle.IsCurrentCharacter(id));
+    internal bool IsCurrentCharacterReady
+    {
+        get
+        {
+            if (!this.framework.IsInFrameworkUpdateThread)
+            {
+                return !this.disposed && this.cachedCurrentCharacterReady;
+            }
+
+            return this.IsLoggedIn
+                && this.playerState.ContentId is var id
+                && id != 0
+                && ((id == this.activeContentId && this.CurrentSnapshot is not null)
+                    || this.lifecycle.IsCurrentCharacter(id));
+        }
+    }
 
     internal bool IsCharacterTransitioning =>
         (this.clientState.IsLoggedIn && !this.IsCurrentCharacterReady)
@@ -215,13 +227,20 @@ public sealed partial class InventoryScanService : IDisposable
     {
         get
         {
+            if (!this.framework.IsInFrameworkUpdateThread)
+            {
+                return this.cachedHomeWorldId;
+            }
+
             try
             {
-                return this.IsLoggedIn ? this.playerState.HomeWorld.RowId : 0u;
+                var worldId = this.IsLoggedIn ? this.playerState.HomeWorld.RowId : 0u;
+                this.cachedHomeWorldId = worldId;
+                return worldId;
             }
             catch (InvalidOperationException)
             {
-                return 0;
+                return this.cachedHomeWorldId;
             }
         }
     }
@@ -317,8 +336,17 @@ public sealed partial class InventoryScanService : IDisposable
         var metadata = new ItemMetadata(itemId, string.Empty, 0u, 0u, false, 1u, IsUnique: false);
         try
         {
-            this.itemSheet ??= this.dataManager.GetExcelSheet<Item>();
-            if (this.itemSheet is not null && this.itemSheet.TryGetRow(itemId, out var row))
+            var sheet = System.Threading.Volatile.Read(ref this.itemSheet);
+            if (sheet is null)
+            {
+                sheet = this.dataManager.GetExcelSheet<Item>();
+                if (sheet is not null)
+                {
+                    System.Threading.Volatile.Write(ref this.itemSheet, sheet);
+                }
+            }
+
+            if (sheet is not null && sheet.TryGetRow(itemId, out var row))
             {
                 metadata = new ItemMetadata(
                     itemId,
@@ -339,8 +367,7 @@ public sealed partial class InventoryScanService : IDisposable
             this.log.Debug(ex, $"[StockMate] 解析物品元数据失败：{itemId}");
         }
 
-        this.itemMetadataCache[itemId] = metadata;
-        return metadata;
+        return this.itemMetadataCache.GetOrAdd(itemId, metadata);
     }
 
     /// <summary>
@@ -622,7 +649,7 @@ public sealed partial class InventoryScanService : IDisposable
         this.lastRetainerCheckUtc = DateTime.MinValue;
         this.lastSaddleWindowCheckUtc = DateTime.MinValue;
 
-        if (!this.framework.IsInFrameworkUpdateThread || !this.IsLoggedIn || this.CurrentSnapshot is null)
+        if (!this.framework.IsInFrameworkUpdateThread || !this.IsCurrentCharacterReady || this.CurrentSnapshot is null)
         {
             return;
         }
@@ -651,7 +678,10 @@ public sealed partial class InventoryScanService : IDisposable
     /// </summary>
     internal void TryRefreshPlayerAndSaddleBagsNow()
     {
-        if (!this.framework.IsInFrameworkUpdateThread || !this.IsLoggedIn || this.CurrentSnapshot is null)
+        if (!this.framework.IsInFrameworkUpdateThread
+            || !this.IsCurrentCharacterReady
+            || this.CurrentSnapshot is null
+            || HasPendingInventoryOperations())
         {
             return;
         }

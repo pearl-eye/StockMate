@@ -67,8 +67,8 @@ public sealed partial class InventoryCacheManagementService
             : null;
         var sessionStart = isCurrent ? this.lifecycle.SessionStartedAtUtc : (DateTime?)null;
 
-        var playerBag = BuildStandardScopeSection("玩家背包", InventoryScope.PlayerBag, snapshot, isCurrent, liveContext, saddleUnlocked: true);
-        var saddleBag = BuildStandardScopeSection("普通陆行鸟鞍囊", InventoryScope.SaddleBag, snapshot, isCurrent, liveContext, saddleUnlocked);
+        var playerBag = BuildStandardScopeSection("玩家背包", InventoryScope.PlayerBag, snapshot, isCurrent, liveContext, sessionStart, saddleUnlocked: true);
+        var saddleBag = BuildStandardScopeSection("普通陆行鸟鞍囊", InventoryScope.SaddleBag, snapshot, isCurrent, liveContext, sessionStart, saddleUnlocked);
         var premiumSaddleBag = BuildPremiumSaddleBagSection(snapshot, isCurrent, liveContext, saddleUnlocked);
         var armory = BuildSimpleCountSection("已装备与兵装库", snapshot.ArmoryScannedAtUtc, snapshot.ArmoryAndEquippedItemIds.Count, "件装备", isCurrent, sessionStart);
         var armoire = BuildSimpleCountSection("收藏柜", snapshot.ArmoireScannedAtUtc, snapshot.ArmoireCabinetRowIds.Count, "项收藏", isCurrent, sessionStart);
@@ -183,6 +183,7 @@ public sealed partial class InventoryCacheManagementService
         CharacterInventorySnapshot snapshot,
         bool isCurrent,
         InventoryLiveContext? liveContext,
+        DateTime? sessionStart,
         bool? saddleUnlocked)
     {
         var expectedPages = InventoryValidityEvaluator.GetExpectedPageCount(scope);
@@ -232,7 +233,10 @@ public sealed partial class InventoryCacheManagementService
                 CanClear: false);
         }
 
-        var status = InventoryValidityEvaluator.EvaluateLogicalContainer(snapshot, scope, null, liveContext);
+        var evalContext = liveContext ?? (sessionStart.HasValue
+            ? new InventoryLiveContext { SessionStartedAtUtc = sessionStart }
+            : null);
+        var status = InventoryValidityEvaluator.EvaluateLogicalContainer(snapshot, scope, null, evalContext);
         var (categoryStatus, label) = MapFreshnessForCurrent(status.Freshness, status.Availability);
         return new CachedSectionSummary(
             title,
