@@ -150,6 +150,9 @@ public sealed partial class InventoryScanService : IDisposable
 
     public bool IsLoggedIn => this.clientState.IsLoggedIn && this.playerState.IsLoaded;
 
+    internal bool IsCurrentCharacterReady =>
+        this.IsLoggedIn && this.lifecycle.IsCurrentCharacter(this.playerState.ContentId);
+
     public uint CurrentHomeWorldId
     {
         get

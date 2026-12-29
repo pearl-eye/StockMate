@@ -35,6 +35,24 @@ public sealed class InventoryLifecycleTests : IDisposable
     }
 
     [Fact]
+    public void IsCurrentCharacter_RejectsPreviousSnapshotWhileCharacterIsChanging()
+    {
+        var now = DateTime.UtcNow;
+        var coordinator = new InventoryLifecycleCoordinator(new InventoryCacheStore(this.tempDir), DefaultMeta, now);
+        Assert.False(coordinator.IsCurrentCharacter(11));
+        coordinator.SwitchCharacter(InventoryKeys.AnonymizeId(11), "角色甲", now);
+        Assert.True(coordinator.IsCurrentCharacter(11));
+        Assert.False(coordinator.IsCurrentCharacter(0));
+        Assert.False(coordinator.IsCurrentCharacter(22));
+
+        coordinator.SwitchCharacter(InventoryKeys.AnonymizeId(22), "角色乙", now.AddSeconds(1));
+        Assert.True(coordinator.IsCurrentCharacter(22));
+        Assert.False(coordinator.IsCurrentCharacter(11));
+        coordinator.LeaveCharacter(now.AddSeconds(2));
+        Assert.False(coordinator.IsCurrentCharacter(22));
+    }
+
+    [Fact]
     public void ReloginAndCharacterSwitch_AdvanceSessionStartedAtUtcSoOldScansBecomeHistorical()
     {
         var t0 = new DateTime(2026, 12, 29, 1, 0, 0, DateTimeKind.Utc);

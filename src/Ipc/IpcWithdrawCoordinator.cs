@@ -86,7 +86,7 @@ public sealed class IpcWithdrawCoordinator : IDisposable
             return false;
         }
 
-        if (!this.inventory.IsLoggedIn || this.inventory.CurrentSnapshot is null)
+        if (!this.inventory.IsCurrentCharacterReady)
         {
             message = "当前角色尚未加载完成或暂无库存缓存。";
             return false;
@@ -173,6 +173,12 @@ public sealed class IpcWithdrawCoordinator : IDisposable
         if (this.IsRunning || this.isOtherAutomationRunning())
         {
             message = "当前有其他自动任务正在运行，请稍后重试。";
+            return false;
+        }
+
+        if (!this.inventory.IsCurrentCharacterReady)
+        {
+            message = "当前角色尚未加载完成或暂无库存缓存。";
             return false;
         }
 

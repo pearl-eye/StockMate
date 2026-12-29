@@ -159,7 +159,7 @@ public sealed class StockMateIpcProvider : IDisposable
     private static int GetApiVersion() => StockMateIpcJson.CurrentApiVersion;
 
     private bool HandleIsReady() => this.RunSafe(
-        () => this.plugin.Inventory.IsLoggedIn && this.plugin.Inventory.CurrentSnapshot is not null,
+        () => this.plugin.Inventory.IsCurrentCharacterReady,
         fallback: false);
 
     private bool HandleIsBusy() => this.RunSafe(
@@ -245,8 +245,7 @@ public sealed class StockMateIpcProvider : IDisposable
     {
         var inventory = this.plugin.Inventory;
         var snapshot = inventory.CurrentSnapshot;
-        var ready = inventory.IsLoggedIn && snapshot is not null;
-        if (!ready)
+        if (!inventory.IsCurrentCharacterReady)
         {
             return StockMateIpcJson.Serialize(new IpcQueryItemsResponse(false, false, []));
         }

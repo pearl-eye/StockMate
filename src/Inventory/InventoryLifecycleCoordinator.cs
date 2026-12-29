@@ -86,6 +86,11 @@ public sealed partial class InventoryLifecycleCoordinator
 
     public CharacterInventorySnapshot? CurrentSnapshot => this.currentSnapshot;
 
+    // 切换角色期间，游戏可能已经更新角色编号，库存仍属于上一个角色。
+    internal bool IsCurrentCharacter(ulong contentId) =>
+        contentId != 0 && this.currentSnapshot is { } snapshot
+        && string.Equals(snapshot.CharacterKey, InventoryKeys.AnonymizeId(contentId), StringComparison.Ordinal);
+
     public long SnapshotRevision { get; private set; } = 1;
 
     public bool RetainerRefreshRequested
