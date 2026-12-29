@@ -321,9 +321,7 @@ public sealed class StockMateIpcProvider : IDisposable
 
         var wantedSet = new HashSet<uint>(requestedIds.Where(static id => id != 0));
         var liveContext = inventory.GetLiveContext();
-        var liveRetainers = inventory.GetRetainers();
-        var hasFreshRetainerScan = StockMateIpcPlanner.ComputeHasFreshRetainerScan(
-            snapshot, liveRetainers, inventory.SessionStartedAtUtc, liveContext.RetainerListReady);
+        var hasFreshRetainerScan = StockMateIpcPlanner.ComputeHasFreshRetainerScan(snapshot, liveContext);
 
         if (wantedSet.Count == 0)
         {
@@ -363,7 +361,7 @@ public sealed class StockMateIpcProvider : IDisposable
         IpcLiveRetainerOverride? liveActiveRetainer = null;
         if (inventory.ActiveRetainerKey is { } activeKey)
         {
-            if (inventory.ReadConfirmedRetainerEquipment(activeKey) is { } equipped)
+            if (inventory.TryReadConfirmedRetainerEquipment(activeKey, out var equipped))
             {
                 foreach (var item in equipped)
                 {
@@ -406,11 +404,14 @@ public sealed class StockMateIpcProvider : IDisposable
 
                 if (retainerReady && inventory.ActiveRetainerKey == activeKey)
                 {
-                    var activeInfo = liveRetainers.FirstOrDefault(r => r.RetainerKey == activeKey);
+                    LiveRetainerState? activeInfo = liveContext.LiveRetainers is not null
+                        && liveContext.LiveRetainers.TryGetValue(activeKey, out var state)
+                            ? state
+                            : null;
                     liveActiveRetainer = new IpcLiveRetainerOverride(
                         activeKey,
                         !string.IsNullOrWhiteSpace(activeInfo?.Name)
-                            ? activeInfo.Name
+                            ? activeInfo.Value.Name
                             : inventory.ActiveRetainerName ?? activeKey,
                         activeInfo?.SortOrder ?? 0,
                         activeCounts);
@@ -418,16 +419,8 @@ public sealed class StockMateIpcProvider : IDisposable
             }
         }
 
-        var ownership = this.ownershipReader.Capture(
-            DateTime.UtcNow,
-            wantedSet,
-            includeArmoireInLocations: false,
-            includeDresserInLocations: false);
-
-        var liveRetainerMap = liveRetainers.ToDictionary(
-            static r => r.RetainerKey,
-            static r => (r.SortOrder, r.Name),
-            StringComparer.Ordinal);
+        // IPC 仅需核对物品是否收录于收藏柜或投影台，跳过重复的兵装库、背包与雇员容器全量遍历。
+        var wardrobe = this.ownershipReader.CaptureWardrobePresence(DateTime.UtcNow);
 
         var response = StockMateIpcPlanner.BuildQueryItemsResponse(
             characterReady: true,
@@ -448,12 +441,12 @@ public sealed class StockMateIpcProvider : IDisposable
                     hasLiveSaddle,
                     hasLivePremiumSaddle,
                     liveRetainerEquipped.Contains(id),
-                    ownership.IsInArmoire(id) || ownership.IsInGlamourDresser(id),
+                    wardrobe.IsInArmoireOrGlamourDresser(id),
                     hasLiveArmory,
                     hasLiveRetainerEquipped,
                     liveRetainerEquippedKey);
             },
-            liveRetainerMap,
+            liveRetainerMap: null,
             liveActiveRetainer,
             liveContext,
             unlocked);

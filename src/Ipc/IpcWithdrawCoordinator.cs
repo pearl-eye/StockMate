@@ -101,8 +101,7 @@ public sealed class IpcWithdrawCoordinator : IDisposable
 
         var taskLabel = string.IsNullOrWhiteSpace(request?.Label) ? "外部提取" : request!.Label!.Trim();
         var snapshot = this.inventory.CurrentSnapshot;
-        var liveContext = this.inventory.GetLiveContext();
-        var liveRetainerMap = this.BuildLiveRetainerMap();
+        var liveContext = this.inventory.GetLiveContext(forceRefresh: true);
         var saddleTasks = StockMateIpcPlanner.BuildSaddleBagTasks(
             normalized,
             snapshot,
@@ -113,7 +112,7 @@ public sealed class IpcWithdrawCoordinator : IDisposable
             normalized,
             snapshot,
             this.inventory.GetItemMetadata,
-            liveRetainerMap,
+            liveRetainerMap: null,
             liveContext: liveContext);
 
         if (saddleTasks.Count == 0 && initialRetainerTasks.Count == 0)
@@ -350,12 +349,12 @@ public sealed class IpcWithdrawCoordinator : IDisposable
             satisfied[key] = Math.Max(0, after - before);
         }
 
-        var liveContext = this.inventory.GetLiveContext();
+        var liveContext = this.inventory.GetLiveContext(forceRefresh: true);
         var retainerTasks = StockMateIpcPlanner.BuildRetainerTasks(
             this.pendingRequests,
             this.inventory.CurrentSnapshot,
             this.inventory.GetItemMetadata,
-            this.BuildLiveRetainerMap(),
+            liveRetainerMap: null,
             satisfied,
             liveContext: liveContext);
 
@@ -397,10 +396,6 @@ public sealed class IpcWithdrawCoordinator : IDisposable
         this.finalStep = this.recipeRestock.CurrentStepDescription;
         this.finalSummary = this.recipeRestock.LastSummaryMessage;
     }
-
-    private Dictionary<string, (int SortOrder, string Name)> BuildLiveRetainerMap() =>
-        this.inventory.GetRetainers()
-            .ToDictionary(static r => r.RetainerKey, static r => (r.SortOrder, r.Name), StringComparer.Ordinal);
 
     private Dictionary<(uint ItemId, bool RequireHq), int> CaptureLiveBagCounts(IReadOnlyList<IpcWithdrawItemRequest> requests)
     {

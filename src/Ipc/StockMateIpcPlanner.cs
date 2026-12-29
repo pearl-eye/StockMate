@@ -206,6 +206,35 @@ public static class StockMateIpcPlanner
 
     public static bool ComputeHasFreshRetainerScan(
         CharacterInventorySnapshot? snapshot,
+        InventoryLiveContext? liveContext)
+    {
+        if (snapshot is null || liveContext is null || !liveContext.RetainerListReady || liveContext.LiveRetainers is null)
+        {
+            return false;
+        }
+
+        foreach (var retainer in liveContext.LiveRetainers.Values)
+        {
+            if (!retainer.IsAvailable)
+            {
+                continue;
+            }
+
+            if (!InventoryValidityEvaluator.EvaluateLogicalContainer(
+                    snapshot,
+                    InventoryScope.Retainer,
+                    retainer.RetainerKey,
+                    liveContext).IsScannedThisSession)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    public static bool ComputeHasFreshRetainerScan(
+        CharacterInventorySnapshot? snapshot,
         IReadOnlyList<RetainerScanInfo> liveRetainers,
         DateTime sessionStartedAtUtc,
         bool retainerListReady = false)

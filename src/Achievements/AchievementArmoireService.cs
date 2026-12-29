@@ -34,6 +34,7 @@ public sealed class AchievementArmoireService
 
     private const string RepurchaseShopNamePrefix = "再次购买成就报酬";
     private const double EvaluationIntervalSeconds = 0.75d;
+    private const double ActionUnlockFallbackIntervalSeconds = 5.0d;
 
     private readonly IDataManager dataManager;
     private readonly IPluginLog log;
@@ -45,7 +46,11 @@ public sealed class AchievementArmoireService
     private bool catalogBuildFailed;
     private string? lastCharacterKey;
     private DateTime lastEvaluationUtc = DateTime.MinValue;
+    private DateTime lastFullActionCheckUtc = DateTime.MinValue;
     private long lastEvaluatedSnapshotRevision = -1;
+    private long lastEvaluatedOwnershipVersion = -1;
+    private int lastEvaluatedAchievementSignature;
+    private bool forceNextEvaluation;
     private AchievementArmoireReport cachedReport = AchievementArmoireReport.Empty;
     private bool bitmapDiagnosticLogged;
 
@@ -78,7 +83,8 @@ public sealed class AchievementArmoireService
 
         var now = DateTime.UtcNow;
         var snapshotRevision = this.inventory.SnapshotRevision;
-        if (this.cachedReport.CatalogReady
+        if (!this.forceNextEvaluation
+            && this.cachedReport.CatalogReady
             && snapshotRevision == this.lastEvaluatedSnapshotRevision
             && (now - this.lastEvaluationUtc).TotalSeconds < EvaluationIntervalSeconds)
         {
@@ -91,17 +97,47 @@ public sealed class AchievementArmoireService
             return AchievementArmoireReport.Empty;
         }
 
+        var forceRefresh = this.forceNextEvaluation;
+        this.forceNextEvaluation = false;
+        this.achievementReader.TrySyncLiveToSnapshot(now, force: forceRefresh);
+        var achievementLoaded = this.achievementReader.IsLoaded;
+        var achievementSig = this.achievementReader.ComputeStateSignature();
+        var ownership = this.ownershipReader.Capture(
+            now,
+            filterItemIds: achievementLoaded ? this.catalog.ItemIds : [],
+            includeArmoireInLocations: false,
+            includeDresserInLocations: true,
+            forceRefresh: forceRefresh);
+
+        var actionUnlockRecheckDue = (now - this.lastFullActionCheckUtc).TotalSeconds >= ActionUnlockFallbackIntervalSeconds;
+        if (!forceRefresh
+            && !actionUnlockRecheckDue
+            && this.cachedReport.CatalogReady
+            && ownership.Version == this.lastEvaluatedOwnershipVersion
+            && achievementSig == this.lastEvaluatedAchievementSignature)
+        {
+            this.lastEvaluationUtc = now;
+            this.lastEvaluatedSnapshotRevision = this.inventory.SnapshotRevision;
+            return this.cachedReport;
+        }
+
         this.lastEvaluationUtc = now;
-        this.cachedReport = this.Evaluate(this.catalog, now);
+        this.lastFullActionCheckUtc = now;
+        this.cachedReport = this.Evaluate(this.catalog, ownership, now);
         this.lastEvaluatedSnapshotRevision = this.inventory.SnapshotRevision;
+        this.lastEvaluatedOwnershipVersion = ownership.Version;
+        this.lastEvaluatedAchievementSignature = achievementSig;
         return this.cachedReport;
     }
 
     /// <summary>强制下一次 GetReport 重新评估（用于手动刷新按钮）。</summary>
     public void Invalidate()
     {
+        this.forceNextEvaluation = true;
         this.lastEvaluationUtc = DateTime.MinValue;
+        this.lastFullActionCheckUtc = DateTime.MinValue;
         this.lastEvaluatedSnapshotRevision = -1;
+        this.lastEvaluatedOwnershipVersion = -1;
     }
 
     /// <summary>按节流策略自动请求角色成就数据（最多重试 3 次，实时已加载时同步本地缓存）。</summary>
@@ -134,8 +170,12 @@ public sealed class AchievementArmoireService
 
         this.lastCharacterKey = currentKey;
         this.achievementReader.SyncCharacterState();
+        this.forceNextEvaluation = false;
         this.lastEvaluationUtc = DateTime.MinValue;
+        this.lastFullActionCheckUtc = DateTime.MinValue;
         this.lastEvaluatedSnapshotRevision = -1;
+        this.lastEvaluatedOwnershipVersion = -1;
+        this.lastEvaluatedAchievementSignature = 0;
         this.bitmapDiagnosticLogged = false;
         this.cachedReport = AchievementArmoireReport.Empty;
     }
@@ -426,9 +466,8 @@ public sealed class AchievementArmoireService
         return map;
     }
 
-    private unsafe AchievementArmoireReport Evaluate(CatalogData data, DateTime nowUtc)
+    private unsafe AchievementArmoireReport Evaluate(CatalogData data, CharacterItemOwnershipSnapshot ownership, DateTime nowUtc)
     {
-        this.achievementReader.TrySyncLiveToSnapshot(nowUtc, force: false);
         var achievementLoaded = this.achievementReader.IsLoaded;
         var hasRewardBitmap = this.achievementReader.TryGetRewardBitmap(out var rewardBitmap, out var achievementLive);
         var rewardBitmapSpan = hasRewardBitmap
@@ -442,13 +481,6 @@ public sealed class AchievementArmoireService
             : null;
         var liveUnlockedIds = new HashSet<uint>();
         var observedLiveUnlock = false;
-
-        // 收藏柜单独按 InArmoire 字段判定，不混入 HeldLocations。
-        var ownership = this.ownershipReader.Capture(
-            nowUtc,
-            filterItemIds: achievementLoaded ? data.ItemIds : [],
-            includeArmoireInLocations: false,
-            includeDresserInLocations: true);
 
         var hasCabinetData = ownership.HasCabinetData;
 
