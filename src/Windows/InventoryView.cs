@@ -230,7 +230,7 @@ internal sealed partial class InventoryView
 
     private void DrawCoverageHeader(IReadOnlyList<ContainerSnapshot> containers, InventoryScanService inventory)
     {
-        if (!ImGui.CollapsingHeader("各页库存与上次读取时间###Coverage"u8))
+        if (!ImGui.TreeNode("各页库存与上次读取时间###Coverage"u8))
         {
             return;
         }
@@ -238,6 +238,7 @@ internal sealed partial class InventoryView
         if (containers.Count == 0)
         {
             UiFormat.DrawColoredText(UiFormat.ColorMuted, "暂无库存记录。");
+            ImGui.TreePop();
             return;
         }
 
@@ -274,6 +275,7 @@ internal sealed partial class InventoryView
         }
 
         ImGui.EndChild();
+        ImGui.TreePop();
     }
 
     private void DrawSelectionAndActionBar(IReadOnlyList<InventoryRowViewModel> visibleRows)
@@ -317,6 +319,13 @@ internal sealed partial class InventoryView
         ImGui.EndDisabled();
 
         this.DrawTransferButton(hasSelection, anyAutomationRunning);
+        ContinueActionRow("仅转存（可选受保护物品）", gap: 10f, extraWidth: ImGui.GetFrameHeight());
+        var transferOnly = this.model.TransferOnly;
+        if (ImGui.Checkbox("仅转存（可选受保护物品）##transferOnly"u8, ref transferOnly))
+        {
+            this.model.SetTransferOnly(transferOnly);
+        }
+
         var disposalWidth = ImGui.CalcTextSize("丢弃所选物品").X + 2 * ImGui.GetStyle().FramePadding.X;
         if (this.scope == InventoryScope.Retainer)
         {
@@ -447,13 +456,6 @@ internal sealed partial class InventoryView
             this.model.ClearSelection();
         }
 
-        ContinueActionRow("仅转存（可选受保护物品）", extraWidth: ImGui.GetFrameHeight());
-        var transferOnly = this.model.TransferOnly;
-        if (ImGui.Checkbox("仅转存（可选受保护物品）##transferOnly"u8, ref transferOnly))
-        {
-            this.model.SetTransferOnly(transferOnly);
-        }
-
         var latestSelection = this.model.GetSelectionSummary();
         var summary = $"已勾选 {InventoryUiHelpers.FormatCount(latestSelection.Rows.Count)} 项，共 {InventoryUiHelpers.FormatCount(latestSelection.TotalQuantity)} 件";
         if (this.scope == InventoryScope.Retainer && latestSelection.Rows.Count > 0)
@@ -478,6 +480,7 @@ internal sealed partial class InventoryView
             summary += $"。其中 {hidden} 项已隐藏，仍会参与批量操作。";
         }
 
+        ContinueActionRow(summary, gap: 12f);
         UiFormat.DrawColoredTextWrapped(hidden > 0 ? UiFormat.ColorWarning : UiFormat.ColorAccent, summary);
     }
 }
