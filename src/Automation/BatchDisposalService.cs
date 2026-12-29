@@ -37,7 +37,8 @@ public sealed record BatchDisposalSlotRequest(
     bool IsHq,
     int ExpectedQuantity,
     uint NpcSellPrice,
-    bool IsIndisposable);
+    bool IsIndisposable,
+    bool ExpectedIsCollectable = false);
 
 /// <summary>
 /// 雇员库存 npc商店售卖与四类容器批量丢弃执行器，雇员库存按顺序自动切换各雇员执行。
@@ -75,6 +76,7 @@ public sealed partial class BatchDisposalService : IDisposable
     private bool confirmYesSent;
     private int beforeSlotQuantity;
     private bool activeSlotCleared;
+    private uint activeWarehouseAddonId;
 
     public BatchDisposalService(
         IFramework framework,
@@ -130,7 +132,8 @@ public sealed partial class BatchDisposalService : IDisposable
         int ExpectedQuantity,
         uint NpcSellPrice,
         bool IsIndisposable,
-        string RetainerName);
+        string RetainerName,
+        bool ExpectedIsCollectable);
 
     private sealed record RetainerSlotGroup(
         int SortOrder,
@@ -310,7 +313,8 @@ public sealed partial class BatchDisposalService : IDisposable
                     req.ExpectedQuantity,
                     req.NpcSellPrice,
                     req.IsIndisposable,
-                    target.Name));
+                    target.Name,
+                    req.ExpectedIsCollectable));
             }
 
             foreach (var group in groupMap.Values)
@@ -366,7 +370,8 @@ public sealed partial class BatchDisposalService : IDisposable
                     pair.Request.ExpectedQuantity,
                     pair.Request.NpcSellPrice,
                     pair.Request.IsIndisposable,
-                    string.Empty))
+                    string.Empty,
+                    pair.Request.ExpectedIsCollectable))
                 .OrderBy(static s => s.Page)
                 .ThenBy(static s => s.Slot)
                 .ToList();

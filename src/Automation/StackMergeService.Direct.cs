@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using Dalamud.Game.ClientState.Conditions;
 using FFXIVClientStructs.FFXIV.Client.Game;
 using StockMate.Inventory;
 using static StockMate.Automation.AutomationTimings;
@@ -35,7 +36,10 @@ public sealed partial class StackMergeService
     }
 
     private bool IsBellSessionPresent() =>
-        this.navigation.IsBellInterfaceAvailable() || this.bellInteract?.IsBellEngaged == true;
+        this.navigation.IsBellInterfaceAvailable()
+        || this.bellInteract?.IsBellEngaged == true
+        || RetainerAddonHelper.IsAddonVisible(this.gameGui, RetainerAddonHelper.TalkAddon)
+        || this.condition[ConditionFlag.OccupiedSummoningBell];
 
     private void BeginBellFromSaddleBag(DateTime now)
     {
@@ -73,6 +77,11 @@ public sealed partial class StackMergeService
         this.startedBellInteract = false;
         if (!this.navigation.IsBellInterfaceAvailable())
         {
+            if (this.bellInteract?.Phase == BellPhase.Engaged || this.condition[ConditionFlag.OccupiedSummoningBell])
+            {
+                return;
+            }
+
             this.CompleteTask("重新打开传唤铃失败。物品留在背包中，请手动存入指定的雇员仓库。");
             return;
         }
@@ -144,7 +153,9 @@ public sealed partial class StackMergeService
                     RetainerAddonHelper.TryCloseAddon(this.gameGui, RetainerAddonHelper.RetainerListAddon);
                     this.navigation.LastActionAtUtc = now;
                 }
-                else if (this.navigation.IsBellInterfaceAvailable())
+                else if (this.closingActiveRetainer
+                    || this.navigation.IsBellInterfaceAvailable()
+                    || RetainerAddonHelper.IsAddonVisible(this.gameGui, RetainerAddonHelper.TalkAddon))
                 {
                     if (!this.closingActiveRetainer)
                     {
@@ -222,7 +233,12 @@ public sealed partial class StackMergeService
 
     private void TickDirectExecuteMove(DateTime now)
     {
-        if (now < this.nextMoveReadyAtUtc)
+        if (now < this.nextMoveReadyAtUtc || RetainerAddonHelper.HasPendingInventoryOperations())
+        {
+            return;
+        }
+
+        if (this.useSaddleBagFlow && !RetainerAddonHelper.AreSaddleBagContainersLoaded(this.includePremium))
         {
             return;
         }
@@ -298,8 +314,10 @@ public sealed partial class StackMergeService
                         return;
                     }
 
-                    // 若目标就是当前陆行鸟包，且模式允许完整合并，则把背包零散件移入该陆行鸟包
-                    if (item.Request.Target.Scope == saddleScope && this.activeMode == StackMergeMode.FullConsolidate)
+                    // 若目标就是当前陆行鸟包，且模式允许完整合并，则把背包暂存与勾选碎格移入该陆行鸟包（含合并后形成的满组）。
+                    if (item.Request.Target.Scope == saddleScope
+                        && this.activeMode == StackMergeMode.FullConsolidate
+                        && item.PendingDepositQuantity > 0)
                     {
                         var bagToSaddle = this.TryLaunchCrossScopeTransfer(
                             item,
@@ -308,8 +326,8 @@ public sealed partial class StackMergeService
                             saddleScope,
                             scopeTitle,
                             MoveEffectKind.DepositFromBag,
-                            partialSrcOnly: true,
-                            maxTransferQuantity: int.MaxValue,
+                            partialSrcOnly: false,
+                            maxTransferQuantity: item.PendingDepositQuantity,
                             emptySlotReserve: 0,
                             excludedDstSlots: null,
                             excludedSrcSlots: item.ProtectedPlayerBagSlots,
@@ -372,7 +390,8 @@ public sealed partial class StackMergeService
                 return;
             }
 
-            var extraHint = this.useSaddleBagFlow && this.items.Any(static i => i.PendingDepositQuantity > 0)
+            var extraHint = this.useSaddleBagFlow
+                && this.items.Any(static i => i.Request.Target.Scope == InventoryScope.Retainer && i.PendingDepositQuantity > 0)
                 ? "背包中还有待存入的物品，请打开传唤铃，核对后存入指定的雇员仓库。"
                 : string.Empty;
             if (this.HasPendingSourceRetainers())

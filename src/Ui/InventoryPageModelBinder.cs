@@ -305,7 +305,8 @@ internal static class InventoryPageModelBinder
                     stack.Slot,
                     stack.ItemId,
                     stack.IsHq,
-                    stack.Quantity));
+                    stack.Quantity,
+                    stack.IsCollectable));
             }
         }
 

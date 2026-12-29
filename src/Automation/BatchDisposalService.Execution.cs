@@ -31,12 +31,13 @@ public sealed partial class BatchDisposalService
             return;
         }
 
-        if (!RetainerAddonHelper.TryReadLiveSlot(
+        if (!RetainerAddonHelper.TryReadLiveSlotDetailed(
                 slotTask.InventoryType,
                 slotTask.Slot,
                 out var liveItemId,
                 out var liveIsHq,
                 out var liveQty,
+                out var liveIsCollectable,
                 out var isLoaded)
             || !isLoaded)
         {
@@ -44,7 +45,11 @@ public sealed partial class BatchDisposalService
             return;
         }
 
-        if (liveQty <= 0 || liveItemId != slotTask.ItemId || liveIsHq != slotTask.IsHq)
+        if (liveQty <= 0
+            || liveItemId != slotTask.ItemId
+            || liveIsHq != slotTask.IsHq
+            || liveQty != slotTask.ExpectedQuantity
+            || liveIsCollectable != slotTask.ExpectedIsCollectable)
         {
             this.SkipCurrentDirectSlot("原位置的物品已改变或移走");
             return;
@@ -162,7 +167,7 @@ public sealed partial class BatchDisposalService
 
         if (!this.navigation.TryGetWarehouseAddonId(group.RetainerId, out var warehouseAddonId))
         {
-            this.BeginGroupNavigation(now);
+            this.Finish(BatchDisposalStatus.Aborted, "雇员仓库窗口已关闭，批量处理已停止。", printChat: true);
             return;
         }
 
@@ -176,13 +181,14 @@ public sealed partial class BatchDisposalService
             return;
         }
 
-        // 实时核验目标槽位：只有 ItemId 与 NQ/HQ 完全匹配且非空才允许操作。
-        if (!RetainerAddonHelper.TryReadLiveSlot(
+        // 实时核验目标槽位：ItemId、品质、数量及收藏品标志完全匹配且非空才允许操作。
+        if (!RetainerAddonHelper.TryReadLiveSlotDetailed(
                 slotTask.InventoryType,
                 slotTask.Slot,
                 out var liveItemId,
                 out var liveIsHq,
                 out var liveQty,
+                out var liveIsCollectable,
                 out var isLoaded)
             || !isLoaded)
         {
@@ -190,13 +196,18 @@ public sealed partial class BatchDisposalService
             return;
         }
 
-        if (liveQty <= 0 || liveItemId != slotTask.ItemId || liveIsHq != slotTask.IsHq)
+        if (liveQty <= 0
+            || liveItemId != slotTask.ItemId
+            || liveIsHq != slotTask.IsHq
+            || liveQty != slotTask.ExpectedQuantity
+            || liveIsCollectable != slotTask.ExpectedIsCollectable)
         {
             this.SkipCurrentRetainerSlot("原位置的物品已改变或移走");
             return;
         }
 
         this.beforeSlotQuantity = liveQty;
+        this.activeWarehouseAddonId = warehouseAddonId;
         this.confirmYesSent = false;
         this.activeSlotCleared = false;
 
@@ -253,10 +264,16 @@ public sealed partial class BatchDisposalService
             return;
         }
 
-        if (!RetainerAddonHelper.TrySelectNpcSellInContextMenu(contextMenu, out var matchedText, out var diagnostic))
+        if (!RetainerAddonHelper.TrySelectNpcSellInContextMenu(
+                contextMenu,
+                slotTask.InventoryType,
+                slotTask.Slot,
+                this.activeWarehouseAddonId,
+                out var matchedText,
+                out var diagnostic))
         {
             RetainerAddonHelper.TryCloseAddon(this.gameGui, RetainerAddonHelper.ContextMenuAddon);
-            this.SkipCurrentRetainerSlot("无法通过右键菜单进行npc商店售卖");
+            this.SkipCurrentRetainerSlot(string.IsNullOrEmpty(diagnostic) ? "无法通过右键菜单进行npc商店售卖" : diagnostic);
             return;
         }
 
@@ -406,10 +423,8 @@ public sealed partial class BatchDisposalService
             ? prompt.Contains("出售", StringComparison.Ordinal)
                 || prompt.Contains("金币", StringComparison.Ordinal)
                 || prompt.Contains("卖", StringComparison.Ordinal)
-                || (!string.IsNullOrEmpty(slotTask.ItemName) && prompt.Contains(slotTask.ItemName, StringComparison.Ordinal))
             : prompt.Contains("丢弃", StringComparison.Ordinal)
-                || prompt.Contains("扔", StringComparison.Ordinal)
-                || (!string.IsNullOrEmpty(slotTask.ItemName) && prompt.Contains(slotTask.ItemName, StringComparison.Ordinal));
+                || prompt.Contains("扔", StringComparison.Ordinal);
 
         if (!matchesIntent)
         {
@@ -431,13 +446,15 @@ public sealed partial class BatchDisposalService
 
     private bool IsLiveSlotConsumed(PlannedSlot slotTask)
     {
-        if (!RetainerAddonHelper.TryReadLiveSlot(
+        if (!RetainerAddonHelper.TryReadLiveSlotDetailed(
                 slotTask.InventoryType,
                 slotTask.Slot,
                 out var liveItemId,
                 out var liveIsHq,
                 out var liveQty,
-                out _))
+                out var liveIsCollectable,
+                out var isLoaded)
+            || !isLoaded)
         {
             return false;
         }
@@ -445,6 +462,7 @@ public sealed partial class BatchDisposalService
         return liveQty <= 0
             || liveItemId != slotTask.ItemId
             || liveIsHq != slotTask.IsHq
+            || liveIsCollectable != slotTask.ExpectedIsCollectable
             || liveQty < this.beforeSlotQuantity;
     }
 

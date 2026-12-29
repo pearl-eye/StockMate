@@ -168,7 +168,7 @@ public sealed partial class StackMergeService
             return;
         }
 
-        if (now < this.nextMoveReadyAtUtc)
+        if (now < this.nextMoveReadyAtUtc || RetainerAddonHelper.HasPendingInventoryOperations())
         {
             return;
         }
@@ -685,7 +685,7 @@ public sealed partial class StackMergeService
         }
 
         if (!SlotTransferExecutor.TryVerifyActiveMove(
-                move, move.Item.Request.ItemId, now - this.stateEnteredAtUtc, waitForPending: false,
+                move, move.Item.Request.ItemId, now - this.stateEnteredAtUtc, waitForPending: true,
                 out timedOut, out var srcEmptied, out var actualMoved))
         {
             return false;
@@ -708,9 +708,15 @@ public sealed partial class StackMergeService
         else if (move.Kind == MoveEffectKind.RetrieveToBag)
         {
             move.Item.RetrievedQuantity += actualMoved;
-            if (move.Item.Request.Target.Scope == InventoryScope.Retainer)
+            if (move.Item.Request.Target.Scope is InventoryScope.Retainer
+                or InventoryScope.SaddleBag
+                or InventoryScope.PremiumSaddleBag)
             {
                 move.Item.PendingDepositQuantity += actualMoved;
+            }
+
+            if (move.Item.Request.Target.Scope == InventoryScope.Retainer)
+            {
                 move.Item.RetrievedFromSaddleBag |= this.useSaddleBagFlow && actualMoved > 0;
             }
 
