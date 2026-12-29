@@ -127,6 +127,12 @@ public static class InventoryValidityEvaluator
     public const int PremiumSaddleBagPageCount = 2;
     public const int RetainerPageCount = 7;
 
+    // 背包和两种鞍囊每页均有 35 个物品格，清空后格子仍然存在。
+    internal const int LocalPageSize = 35;
+
+    internal static bool IsLocalPageReady(bool isLoaded, bool hasItemsBuffer, int slotCount) =>
+        isLoaded && hasItemsBuffer && slotCount == LocalPageSize;
+
     public static int GetExpectedPageCount(InventoryScope scope) => scope switch
     {
         InventoryScope.PlayerBag => PlayerBagPageCount,

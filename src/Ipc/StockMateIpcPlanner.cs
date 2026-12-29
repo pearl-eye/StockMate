@@ -261,7 +261,8 @@ public static class StockMateIpcPlanner
         Func<uint, IpcLiveContainerCounts> getLiveCounts,
         IReadOnlyDictionary<string, (int SortOrder, string Name)>? liveRetainerMap = null,
         IpcLiveRetainerOverride? liveActiveRetainer = null,
-        InventoryLiveContext? liveContext = null)
+        InventoryLiveContext? liveContext = null,
+        bool saddleBagUnlocked = true)
     {
         if (!characterReady)
         {
@@ -389,7 +390,11 @@ public static class StockMateIpcPlanner
 
             int saddleNq;
             int saddleHq;
-            if (live.HasLiveSaddleBag && (live.HasLivePremiumSaddleBag || !includePremiumSaddle))
+            if (!saddleBagUnlocked)
+            {
+                saddleNq = saddleHq = 0;
+            }
+            else if (live.HasLiveSaddleBag && (live.HasLivePremiumSaddleBag || !includePremiumSaddle))
             {
                 saddleNq = live.SaddleBagNq;
                 saddleHq = live.SaddleBagHq;

@@ -204,6 +204,16 @@ public sealed partial class InventoryScanService : IDisposable
     /// </summary>
     public bool SuspendPassiveRetainerScan { get; set; }
 
+    // 主动刷新接管窗口期间继续接收库存变更，统一由刷新任务读取这些变化。
+    internal bool SuspendPassiveLocalScan { get; set; }
+
+    internal InventoryRefreshScopes PendingLocalScopes => this.lifecycle.PendingLocalScopes;
+
+    internal bool IsLocalInventoryCurrent(bool unlocked, bool premium) =>
+        this.IsCurrentCharacterReady && !HasPendingInventoryOperations()
+        && (!unlocked || TryGetPremiumSaddleBagAvailability() == premium)
+        && this.lifecycle.IsLocalInventoryCurrent(unlocked, premium);
+
     public ulong ActiveRetainerId => GetActiveRetainerId();
 
     public string? ActiveRetainerKey =>
@@ -588,7 +598,7 @@ public sealed partial class InventoryScanService : IDisposable
             return;
         }
 
-        if (!HasPendingInventoryOperations())
+        if (!this.SuspendPassiveLocalScan && !HasPendingInventoryOperations())
         {
             this.TryRefreshPlayerScopeAtomic(InventoryScope.PlayerBag, PlayerBagTypes, now, forceTimestampOverride: true);
             this.TryRefreshPlayerScopeAtomic(InventoryScope.SaddleBag, SaddleBagTypes, now, forceTimestampOverride: true);
@@ -626,9 +636,14 @@ public sealed partial class InventoryScanService : IDisposable
         }
     }
 
-    internal bool TryCapturePlayerBag() =>
-        this.IsCurrentCharacterReady && !HasPendingInventoryOperations()
-        && this.TryRefreshPlayerScopeAtomic(InventoryScope.PlayerBag, PlayerBagTypes, DateTime.UtcNow);
+    internal bool TryCapturePlayerBag() => this.TryCapturePlayerBag(out _);
+
+    internal bool TryCapturePlayerBag(out string reason) =>
+        this.TryCaptureLocalScope(InventoryScope.PlayerBag, PlayerBagTypes, out reason);
+
+    internal bool TryCaptureSaddleBag(bool premium, out string reason) => premium
+        ? this.TryCaptureLocalScope(InventoryScope.PremiumSaddleBag, PremiumSaddleBagTypes, out reason)
+        : this.TryCaptureLocalScope(InventoryScope.SaddleBag, SaddleBagTypes, out reason);
 
     internal bool TryCaptureSaddleBags(bool includePremium, bool allowCache)
     {
@@ -705,7 +720,7 @@ public sealed partial class InventoryScanService : IDisposable
 
         this.lifecycle.UpdateCharacterName(this.playerState.CharacterName, now);
 
-        if (!HasPendingInventoryOperations())
+        if (!this.SuspendPassiveLocalScan && !HasPendingInventoryOperations())
         {
             if (this.lifecycle.ShouldAttemptPlayerBagRefresh(now))
             {
@@ -725,7 +740,7 @@ public sealed partial class InventoryScanService : IDisposable
             }
         }
 
-        if (!this.SuspendPassiveRetainerScan
+        if (!this.SuspendPassiveLocalScan && !this.SuspendPassiveRetainerScan
             && (now - this.lastRetainerCheckUtc).TotalSeconds >= RetainerCheckIntervalSeconds)
         {
             this.lastRetainerCheckUtc = now;

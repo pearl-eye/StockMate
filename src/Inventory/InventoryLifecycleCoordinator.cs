@@ -120,6 +120,17 @@ public sealed partial class InventoryLifecycleCoordinator
 
     public bool IsPremiumSaddleBagRefreshPending => this.premiumSaddleBagState.Needed;
 
+    internal InventoryRefreshScopes PendingLocalScopes =>
+        (this.playerBagState.Needed ? InventoryRefreshScopes.PlayerBag : InventoryRefreshScopes.None)
+        | (this.saddleBagState.Needed ? InventoryRefreshScopes.SaddleBag : InventoryRefreshScopes.None)
+        | (this.premiumSaddleBagState.Needed ? InventoryRefreshScopes.PremiumSaddleBag : InventoryRefreshScopes.None);
+
+    // 任务逐项确认本次读取，此处复核收起窗口时的缓存，防止漏掉读取之后的库存变更。
+    internal bool IsLocalInventoryCurrent(bool unlocked, bool premium) =>
+        !this.playerBagState.Needed && this.IsScopeFreshThisSession(InventoryScope.PlayerBag)
+        && (!unlocked || (!this.saddleBagState.Needed && this.IsScopeFreshThisSession(InventoryScope.SaddleBag)))
+        && (!unlocked || !premium || (!this.premiumSaddleBagState.Needed && this.IsScopeFreshThisSession(InventoryScope.PremiumSaddleBag)));
+
     // 切换雇员时，游戏中的编号可能已经改变，仓库和装备仍属于上一名雇员。
     internal static string? ResolveActiveRetainerKey(ulong observedId, ulong currentId) =>
         currentId != 0 && currentId == observedId ? InventoryKeys.AnonymizeId(currentId) : null;
@@ -323,7 +334,7 @@ public sealed partial class InventoryLifecycleCoordinator
 
     public bool ShouldAttemptPremiumSaddleBagRefresh(DateTime nowUtc, bool? premiumAvailable, bool isSaddleBagOpen)
     {
-        if (this.currentSnapshot is null)
+        if (this.currentSnapshot is null || premiumAvailable is null)
         {
             return false;
         }
@@ -338,7 +349,7 @@ public sealed partial class InventoryLifecycleCoordinator
 
         if (!this.premiumSaddleBagState.Needed)
         {
-            if (premiumAvailable is true && isSaddleBagOpen && !this.IsScopeFreshThisSession(InventoryScope.PremiumSaddleBag))
+            if (isSaddleBagOpen && !this.IsScopeFreshThisSession(InventoryScope.PremiumSaddleBag))
             {
                 this.premiumSaddleBagState.Needed = true;
                 this.premiumSaddleBagState.EventUtc = nowUtc.AddSeconds(-1d);
@@ -349,7 +360,7 @@ public sealed partial class InventoryLifecycleCoordinator
             }
         }
 
-        var retryInterval = (premiumAvailable is true && (isSaddleBagOpen || this.premiumSaddleBagState.ForceTimestamp))
+        var retryInterval = isSaddleBagOpen || this.premiumSaddleBagState.ForceTimestamp
             ? ActiveRetrySeconds
             : PassiveSaddlePollSeconds;
         return IsDue(this.premiumSaddleBagState, nowUtc, retryInterval);
