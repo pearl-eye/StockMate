@@ -6,7 +6,7 @@ using Dalamud.Interface.Textures;
 namespace StockMate.Windows;
 
 /// <summary>
-/// 默认打开的【介绍】页：居中卡片展示插件图标、名称、版本、作者与入门提示。
+/// 默认打开的【介绍】页：居中卡片展示插件图标、名称、版本与作者。
 /// </summary>
 internal sealed class IntroView
 {
@@ -18,7 +18,7 @@ internal sealed class IntroView
 
     private readonly Plugin plugin;
     private readonly ISharedImmediateTexture pluginIcon;
-    private float lastCardHeight = UiTheme.Scaled(300f);
+    private float lastCardHeight = UiTheme.Scaled(266f);
 
     public IntroView(Plugin plugin)
     {
@@ -56,10 +56,6 @@ internal sealed class IntroView
         ImGui.Dummy(new Vector2(0f, UiTheme.Scaled(4f)));
 
         DrawCenteredText(baseCursorX + cardOffsetX, cardWidth, UiFormat.ColorMuted, "作者：pearl-eye");
-
-        ImGui.Dummy(new Vector2(0f, UiTheme.Scaled(10f)));
-
-        DrawCenteredText(baseCursorX + cardOffsetX, cardWidth, UiFormat.ColorTextSoft, "使用传唤铃后，在“功能”页点击“一键扫描全部雇员”。");
 
         ImGui.Dummy(new Vector2(0f, CardPadBottom));
 
