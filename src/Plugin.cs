@@ -209,7 +209,7 @@ public sealed class Plugin : IAsyncDalamudPlugin
             this.BellInteract,
             () => this.IsAnyOtherAutomationRunning(this.IpcWithdraw));
         this.LocalInventory = new LocalInventoryService(
-            new LocalInventoryRuntime(framework, clientState, playerState, condition, gameGui, this.Inventory,
+            new LocalInventoryRuntime(framework, clientState, playerState, condition, gameGui, log, this.Inventory,
                 () => this.IsAnyOtherAutomationRunning(this.LocalInventory)),
             this.PrintNotice, ex => log.Error(ex, "[StockMate] 刷新背包和鞍囊时出现异常。"));
         this.ipcProvider = new StockMateIpcProvider(

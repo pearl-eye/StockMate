@@ -14,6 +14,7 @@ internal sealed class LocalInventoryRuntime(
     IPlayerState player,
     ICondition condition,
     IGameGui gui,
+    IPluginLog log,
     InventoryScanService inventory,
     Func<bool> otherRunning) : ILocalInventoryRuntime
 {
@@ -109,7 +110,7 @@ internal sealed class LocalInventoryRuntime(
 
     public bool Show(bool saddleBag) => saddleBag
         ? RetainerAddonHelper.CanShowSaddleBag() && RetainerAddonHelper.TryShowSaddleBag()
-        : RetainerAddonHelper.TryShowPlayerBag();
+        : RetainerAddonHelper.TryShowPlayerBag(gui, log);
 
     public bool Hide(bool saddleBag) => saddleBag
         ? RetainerAddonHelper.TryHideSaddleBag()

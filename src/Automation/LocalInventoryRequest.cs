@@ -12,6 +12,7 @@ internal sealed class LocalInventoryRequest
     private const int CloseTimeoutMs = 2000;
     private const int ReadIntervalMs = 150;
     private const int OpenDelayMs = 250;
+    private const int BagTransitionMs = 500;
 
     private readonly ILocalInventoryRuntime game;
     private readonly long started;
@@ -20,6 +21,7 @@ internal sealed class LocalInventoryRequest
     private long deadline;
     private long nextRead;
     private long? closeDeadline;
+    private long? bagHiddenSince;
     private bool readingSaddle;
     private bool verified;
     private bool unlocked;
@@ -34,7 +36,7 @@ internal sealed class LocalInventoryRequest
         this.started = game.Now;
         this.deadline = this.started + StageTimeoutMs;
         this.IsRefresh = id.Length > 0;
-        this.bag = new(false, this.IsRefresh ? game.GetWindow(false) : default);
+        this.bag = new(false, this.ReadBagWindow(this.started));
         this.saddle = new(true, game.GetWindow(true));
         this.Status = IpcLocalInventoryStatus.Empty(id, "Pending", "") with { IsRunning = true, Step = "等待开始" };
     }
@@ -78,10 +80,10 @@ internal sealed class LocalInventoryRequest
             return;
         }
 
-        var bagState = this.IsRefresh ? this.game.GetWindow(false) : default;
+        var bagState = this.ReadBagWindow(now);
         var saddleState = this.game.GetWindow(true);
-        if (this.saddle.HideSent && this.saddle.NeedsClose && saddleState.Window == default
-            && bagState.Window == default && !this.bag.HideSent && !this.bag.RestoreOriginal)
+        if (this.saddle.HideSent && this.saddle.NeedsClose && !saddleState.Visible
+            && !bagState.Visible && !this.bag.HideSent && !this.bag.RestoreOriginal)
         {
             this.bag.ClosedWithSaddleBag();
         }
@@ -114,6 +116,25 @@ internal sealed class LocalInventoryRequest
         {
             this.Restore(now, bagState, saddleState, block);
         }
+    }
+
+    private InventoryWindowState ReadBagWindow(long now)
+    {
+        if (!this.IsRefresh)
+        {
+            return default;
+        }
+
+        var state = this.game.GetWindow(false);
+        if (!state.AgentActive || state.Visible)
+        {
+            this.bagHiddenSince = null;
+            return state;
+        }
+
+        // 背包窗口出现前和消失后，Agent 仍可能处于活动状态。短暂等待后以实际可见的窗口为准。
+        this.bagHiddenSince ??= now;
+        return now - this.bagHiddenSince.Value < BagTransitionMs ? state : default;
     }
 
     private void Read(long now, InventoryWindowState bagState, InventoryWindowState saddleState)

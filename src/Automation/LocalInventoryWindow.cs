@@ -7,9 +7,11 @@ internal readonly record struct InventoryWindow(nint Address, ushort Id, int Tab
         && (this.TabIndex < 0 || other.TabIndex < 0 || this.TabIndex == other.TabIndex);
 }
 
-internal readonly record struct InventoryWindowState(InventoryWindow Window, bool AgentActive, bool CanHide, bool Ready)
+internal readonly record struct InventoryWindowState(
+    InventoryWindow Window, bool AgentActive, bool CanHide, bool Ready, bool MultipleVisible = false)
 {
-    internal bool Open => this.Window != default || this.AgentActive;
+    internal bool Visible => this.Window != default || this.MultipleVisible;
+    internal bool Open => this.Visible || this.AgentActive;
 }
 
 // 窗口和 Agent 可以在不同帧出现、消失。最初已有的窗口，或由玩家接管的窗口，均不发送 Hide。
@@ -39,6 +41,13 @@ internal sealed class LocalInventoryWindow(bool saddleBag, InventoryWindowState 
 
         if (state.Window == default)
         {
+            if (!saddleBag && this.observed == default)
+            {
+                // 首次看到背包前，Agent 状态变化不代表玩家关闭了窗口。
+                this.borrowed = !this.owned && state.Open;
+                return true;
+            }
+
             if (this.HideSent || (this.observed == default && (!this.agentSeen || state.AgentActive)))
             {
                 this.agentSeen |= state.AgentActive;

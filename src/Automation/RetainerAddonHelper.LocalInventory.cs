@@ -16,11 +16,29 @@ internal static unsafe partial class RetainerAddonHelper
         return agent != null && !agent->IsAgentActive() && agent->IsActivatable();
     }
 
-    internal static bool TryShowPlayerBag()
+    internal static bool TryShowPlayerBag(IGameGui gui, IPluginLog log)
     {
         var ui = UIModule.Instance();
         var agent = AgentInventory.Instance();
-        if (ui == null || agent == null || ui->IsInventoryOpen() || agent->IsAgentActive() || !agent->IsActivatable())
+        if (ui == null || agent == null || gui.GameUiHidden)
+        {
+            log.Debug("[StockMate] 背包界面不可用或游戏界面已隐藏。");
+            return false;
+        }
+
+        // 打开前再次确认三个布局均不可见，防止接管玩家刚打开的背包。
+        foreach (var layout in PlayerBagLayouts)
+        {
+            if (IsAddonVisible(gui, layout))
+            {
+                log.Debug($"[StockMate] 打开背包前检测到可见窗口 {layout}，已停止操作。");
+                return false;
+            }
+        }
+
+        var canOpen = agent->IsActivatable();
+        log.Debug($"[StockMate] 打开背包前，IsInventoryOpen={ui->IsInventoryOpen()}，IsAgentActive={agent->IsAgentActive()}，IsActivatable={canOpen}。");
+        if (!canOpen)
         {
             return false;
         }
@@ -69,7 +87,7 @@ internal static unsafe partial class RetainerAddonHelper
             if (state.Window != default)
             {
                 // 布局切换期间同时可见，暂时无法确认 Agent 控制哪个窗口。
-                return new InventoryWindowState(default, true, false, false);
+                return new InventoryWindowState(default, true, false, false, MultipleVisible: true);
             }
 
             var addon = (AtkUnitBase*)ptr.Address;

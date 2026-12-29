@@ -122,6 +122,77 @@ public sealed class LocalInventoryRequestTests
     }
 
     [Fact]
+    public void ActiveBagAgentWithoutWindow_OpensOnceAndFinishesEvenIfAgentStaysActive()
+    {
+        var hidden = new InventoryWindowState(default, true, false, false);
+        var game = new Game { PlayerWindow = hidden, Unlocked = false, AutoHide = false };
+        var start = game.Service.StartRefresh();
+        game.Tick(100);
+        Assert.Empty(game.Actions);
+        Assert.Empty(game.Reads);
+
+        game.Until(() => game.Actions.Contains("-bag"));
+        game.PlayerWindow = hidden;
+        game.Tick(100);
+        Assert.True(game.Service.IsRunning);
+        Assert.Equal("Ready", game.Finish(start.RequestId).Status);
+        Assert.Equal(["+bag", "-bag"], game.Actions);
+        Assert.Equal([InventoryScope.PlayerBag], game.Reads);
+    }
+
+    [Fact]
+    public void ActiveBagAgentAppearingAfterStart_DoesNotPreventRefresh()
+    {
+        var game = new Game();
+        var start = game.Service.StartRefresh();
+        game.PlayerWindow = new(default, true, false, false);
+        game.Tick(100);
+        Assert.Empty(game.Actions);
+        Assert.Equal("Ready", game.Finish(start.RequestId).Status);
+        Assert.Equal(["+bag", "+saddle", "-saddle", "-bag"], game.Actions);
+    }
+
+    [Fact]
+    public void SlowBagOpen_AfterActiveAgentWait_DoesNotRepeatShowOrLoseOwnership()
+    {
+        var game = new Game { PlayerWindow = new(default, true, false, false), AutoShow = false, Unlocked = false };
+        var start = game.Service.StartRefresh();
+        game.Until(() => game.Actions.Contains("+bag"));
+        game.Tick(750);
+        Assert.Empty(game.Reads);
+        game.PlayerWindow = Bag;
+        Assert.Equal("Ready", game.Finish(start.RequestId).Status);
+        Assert.Equal(["+bag", "-bag"], game.Actions);
+    }
+
+    [Fact]
+    public void MultipleBagLayouts_OnlyUseTheRemainingVisibleWindow()
+    {
+        var game = new Game { PlayerWindow = new(default, true, false, false, MultipleVisible: true) };
+        var start = game.Service.StartRefresh();
+        game.Tick(100);
+        game.Tick(750);
+        Assert.Empty(game.Actions);
+        Assert.Empty(game.Reads);
+        game.PlayerWindow = Bag;
+        Assert.Equal("Ready", game.Finish(start.RequestId).Status);
+        Assert.Equal(["+saddle", "-saddle"], game.Actions);
+        Assert.Equal(Bag, game.PlayerWindow);
+    }
+
+    [Fact]
+    public void CancelDuringBagAgentWait_LeavesWindowsUntouched()
+    {
+        var game = new Game { PlayerWindow = new(default, true, false, false) };
+        var start = game.Service.StartRefresh();
+        game.Tick(100);
+        Assert.True(game.Service.CancelRefresh(start.RequestId));
+        Assert.Equal("Cancelled", game.Finish(start.RequestId).Status);
+        Assert.Empty(game.Actions);
+        Assert.Empty(game.Reads);
+    }
+
+    [Fact]
     public void AgentAlreadyOpening_DoesNotAcquireWindowAndWaitsForReady()
     {
         var game = new Game { PlayerWindow = new(default, true, false, false) };
