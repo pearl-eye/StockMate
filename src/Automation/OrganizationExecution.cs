@@ -364,7 +364,7 @@ internal sealed class OrganizationExecution
 
         if (task.Item.IsUnique && (withdraw ? this.known[task.Target] : dst).Any(s => s.ItemId == task.Item.ItemId))
         {
-            this.Fallback(task, "目标已持有同款珍稀物品", now);
+            this.Fallback(task, OrganizationBlockers.Unique, now);
             return;
         }
 
@@ -379,7 +379,7 @@ internal sealed class OrganizationExecution
         {
             if (!withdraw)
             {
-                this.Fallback(task, "允许的目标仓库均无足够空间", now);
+                this.Fallback(task, OrganizationBlockers.Full, now);
             }
             else if (this.routes.Any(r => r.Transit.Count != 0))
             {
@@ -393,7 +393,7 @@ internal sealed class OrganizationExecution
             return;
         }
 
-        if (!deposit && !task.HasRoom(this.known[task.Target], this.routes, decision.Source.Quantity))
+        if (!deposit && !task.HasRoom(this.known[task.Target], this.routes, decision.Source.Quantity, out var issue))
         {
             if (withdraw && this.routes.Any(r => r.Transit.Count != 0))
             {
@@ -401,7 +401,7 @@ internal sealed class OrganizationExecution
             }
             else
             {
-                this.Fallback(task, "目标仓库空间不足", now);
+                this.Fallback(task, issue, now);
             }
 
             return;
@@ -493,11 +493,12 @@ internal sealed class OrganizationExecution
 
     private void Fallback(OrganizationTransfer task, string reason, DateTime now)
     {
+        task.Blockers.Add(this.game.Name(task.Target), reason);
         while (task.AdvanceTarget())
         {
             if (!this.game.Extend(task.Target, out var unavailable))
             {
-                reason = unavailable;
+                task.Blockers.Add(this.game.Name(task.Target), unavailable);
                 continue;
             }
 
@@ -505,7 +506,7 @@ internal sealed class OrganizationExecution
             return;
         }
 
-        this.Skip(task, reason, now);
+        this.Skip(task, task.Blockers.ToString(), now);
     }
 
     private void Skip(OrganizationTransfer task, string reason, DateTime now)

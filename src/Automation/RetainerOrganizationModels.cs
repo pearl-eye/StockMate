@@ -100,6 +100,28 @@ public enum OrganizationMoveEffect
     Blocked = 3,
 }
 
+/// <summary>同一物品顺延失败时，按原因合并仓库名称。</summary>
+internal sealed class OrganizationBlockers
+{
+    internal const string Unique = "目标仓库已有同款珍稀物品，请改存其他仓库";
+    internal const string Full = "空间不足，请腾出空位后重试";
+    private readonly Dictionary<string, List<string>> namesByReason = new(StringComparer.Ordinal);
+
+    internal void Add(string name, string reason)
+    {
+        var key = reason.TrimEnd('。');
+        if (!this.namesByReason.TryGetValue(key, out var names))
+        {
+            this.namesByReason[key] = names = [];
+        }
+
+        names.Add(name);
+    }
+
+    public override string ToString() => string.Join("。", this.namesByReason.Select(
+        pair => $"【{string.Join("、", pair.Value)}】{pair.Key}"));
+}
+
 /// <summary>
 /// 单件物品用于分仓规则匹配与容量模拟的快照事实（纯 C#，解耦游戏运行时）。
 /// </summary>
