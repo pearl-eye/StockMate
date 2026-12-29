@@ -312,24 +312,32 @@ internal sealed partial class OrganizationView
     private void DrawRunningOrganization()
     {
         var exec = this.plugin.RetainerOrganization;
+        if (exec.CurrentRun is not { } run)
+        {
+            UiFormat.DrawColoredTextWrapped(UiFormat.ColorMuted, "正在结束上一次搬运。");
+            return;
+        }
+
         if (ImGui.Button("停止整理##orgStopBtn"u8))
         {
             exec.Stop();
         }
 
-        UiFormat.DrawColoredTextWrapped(UiFormat.ColorAccent, exec.CurrentStepDescription);
+        var progress = run.Progress;
+        UiFormat.DrawColoredTextWrapped(UiFormat.ColorAccent, progress.Step);
         ImGui.ProgressBar(exec.Progress, new Vector2(-1f, ImGui.GetFrameHeight()),
-            $"已完成 {exec.CompletedQuantity} / {exec.TotalPlannedQuantity} 件，跳过 {exec.SkippedCount} 项");
-        UiFormat.DrawSkippedDetailsPanel("跳过原因", exec.SkippedDetails, "StockMateOrgExecSkipped", UiFormat.ColorWarning);
-        if (exec.RecentLogs.Count > 0)
+            $"已完成 {progress.Completed} / {run.Total} 件，跳过 {progress.Skipped} 项");
+        UiFormat.DrawSkippedDetailsPanel("跳过原因", run.Log.SkippedDetails, "StockMateOrgExecSkipped", UiFormat.ColorWarning);
+        var logs = run.Log.RecentLogs;
+        if (logs.Count > 0)
         {
             ImGui.Separator();
             UiFormat.DrawColoredText(UiFormat.ColorGold, "最近执行记录");
             if (ImGui.BeginChild("StockMateOrgExecLogs"u8, Vector2.Zero, false, ImGuiWindowFlags.None))
             {
-                for (var i = exec.RecentLogs.Count - 1; i >= 0; i--)
+                for (var i = logs.Count - 1; i >= 0; i--)
                 {
-                    ImGui.TextWrapped(exec.RecentLogs[i]);
+                    ImGui.TextWrapped(logs[i]);
                 }
             }
 
@@ -339,15 +347,15 @@ internal sealed partial class OrganizationView
 
     private void DrawLastOrganizationResult()
     {
-        var exec = this.plugin.RetainerOrganization;
-        if (exec.Status == OrganizationExecStatus.Idle)
+        if (this.plugin.RetainerOrganization.CurrentRun is not { IsRunning: false } run)
         {
             return;
         }
 
-        UiFormat.DrawColoredTextWrapped(UiFormat.GetTaskStatusColor(exec.Status), $"上次结果：{exec.LastSummaryMessage}");
-        UiFormat.DrawSkippedDetailsPanel("上次分仓结束时留在背包的物品", exec.RemainingTransitDetails, "StockMateOrgRemaining", UiFormat.ColorDanger);
-        UiFormat.DrawSkippedDetailsPanel("跳过原因", exec.SkippedDetails, "StockMateOrgExecSkipped", UiFormat.ColorWarning);
+        var label = run.Transfer == null ? "上次分仓整理" : "上次快捷转存";
+        UiFormat.DrawColoredTextWrapped(UiFormat.GetTaskStatusColor(run.Progress.Status), $"{label}　{run.Summary}");
+        UiFormat.DrawSkippedDetailsPanel("请检查背包中的中转物品", run.Remaining, "StockMateOrgRemaining", UiFormat.ColorDanger);
+        UiFormat.DrawSkippedDetailsPanel("跳过原因", run.Log.SkippedDetails, "StockMateOrgExecSkipped", UiFormat.ColorWarning);
         ImGui.Separator();
     }
 

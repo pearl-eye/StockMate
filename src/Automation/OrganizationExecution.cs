@@ -76,8 +76,7 @@ internal sealed class OrganizationExecution
     internal int Skipped { get; private set; }
     internal int Sorted { get; private set; }
 
-    internal IReadOnlyList<string> Remaining => this.routes.SelectMany(r => r.Transit.Select(t =>
-        $"{r.Label} ×{t.Value}（背包第 {t.Key.Page} 页第 {t.Key.Slot + 1} 格）")).Concat(this.transitNotes).ToArray();
+    internal IReadOnlyList<string> Remaining { get; private set; } = [];
 
     internal void Stop() => this.stop = true;
 
@@ -605,6 +604,8 @@ internal sealed class OrganizationExecution
             this.Step += $"有 {this.sortFailures} 个仓库未确认排序。";
         }
 
+        this.Remaining = this.routes.SelectMany(r => r.Transit.Select(t =>
+            $"{r.Label} ×{t.Value}（背包第 {t.Key.Page} 页第 {t.Key.Slot + 1} 格）")).Concat(this.transitNotes).ToArray();
         this.Log.AppendLog(this.Step);
         foreach (var detail in this.Remaining)
         {

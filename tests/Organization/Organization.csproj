@@ -55,6 +55,7 @@
     <Compile Include="../../src/Automation/StackMergePlanner.cs" />
     <Compile Include="../../src/Automation/RetainerSwapPlanner.cs" />
     <Compile Include="../../src/Automation/OrganizationExecution.cs" />
+    <Compile Include="../../src/Automation/OrganizationRun.cs" />
     <Compile Include="../../src/Automation/OrganizationTransfer.cs" />
     <Compile Include="../../src/Automation/OrganizationRuleSet.cs" />
     <Compile Include="../../src/Automation/OrganizationRuleConflicts.cs" />

@@ -1,6 +1,4 @@
 using System;
-using System.Collections.Generic;
-using System.Linq;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using StockMate.Automation;
@@ -9,11 +7,8 @@ namespace StockMate.Windows;
 
 internal sealed partial class InventoryView
 {
-    private InventoryTransferPlan? lastTransfer;
+    private WeakReference<OrganizationRun>? collapsedTransfer;
     private bool followingTransfer;
-    private bool showTransferResult;
-    private IReadOnlyList<string> transitDetails = [];
-    private IReadOnlyList<string> previewSkips = [];
 
     private void DrawTransferPreview(TransferDialog dialog, InventoryTransferPlan plan)
     {
@@ -122,16 +117,15 @@ internal sealed partial class InventoryView
     private void DrawTransferStatus()
     {
         var service = this.plugin.RetainerOrganization;
-        var plan = service.TransferPlan;
-        if (plan == null || this.plugin.Inventory.CurrentSnapshot?.CharacterKey != plan.CharacterKey
-            || this.plugin.Inventory.SessionStartedAtUtc != plan.Session)
+        var run = service.CurrentRun;
+        if (run?.Transfer is not { } transfer)
         {
-            this.lastTransfer = null;
             this.followingTransfer = false;
             return;
         }
 
-        if (service.IsRunning)
+        var progress = run.Progress;
+        if (run.IsRunning)
         {
             ImGui.Separator();
             if (ImGui.Button("停止转存##stopTransfer"u8))
@@ -145,54 +139,40 @@ internal sealed partial class InventoryView
                 ImGui.SetScrollHereY(0f);
             }
 
-            UiFormat.DrawColoredTextWrapped(UiFormat.ColorAccent, $"正在转存到 {plan.Target.Name}　{service.CurrentStepDescription}");
+            UiFormat.DrawColoredTextWrapped(UiFormat.ColorAccent, $"正在转存到 {transfer.TargetName}　{progress.Step}");
             ImGui.ProgressBar(service.Progress, new Vector2(-1f, ImGui.GetFrameHeight()),
-                $"已转存 {service.CompletedQuantity} / {service.TotalPlannedQuantity} 件，执行时跳过 {service.SkippedCount} 项");
+                $"已转存 {progress.Completed} / {run.Total} 件，执行时跳过 {progress.Skipped} 项");
             return;
         }
 
         this.followingTransfer = false;
-        if (plan.Lines[0].Source.Scope != this.scope)
-        {
-            return;
-        }
-
-        if (this.lastTransfer != plan)
-        {
-            this.lastTransfer = plan;
-            this.showTransferResult = true;
-            this.transitDetails = service.RemainingTransitDetails;
-            this.previewSkips = plan.Lines.Where(l => l.SkippedQuantity > 0)
-                .Select(l => $"{l.Source.SourceName}　{l.Source.Item.DisplayName} {UiFormat.FormatQualityTag(l.Source.IsHq)} ×{l.SkippedQuantity}　{l.Reason}")
-                .ToArray();
-        }
-
-        if (!this.showTransferResult)
+        if (transfer.SourceScope != this.scope
+            || (this.collapsedTransfer?.TryGetTarget(out var hidden) == true && hidden == run))
         {
             return;
         }
 
         ImGui.Separator();
-        var unfinished = service.TotalPlannedQuantity - service.CompletedQuantity;
-        UiFormat.DrawColoredTextWrapped(UiFormat.GetTaskStatusColor(service.Status),
-            $"转存到 {plan.Target.Name}　{service.CurrentStepDescription}");
-        if (plan.SkippedQuantity != 0)
+        var unfinished = run.Total - progress.Completed;
+        UiFormat.DrawColoredTextWrapped(UiFormat.GetTaskStatusColor(progress.Status),
+            $"转存到 {transfer.TargetName}　{progress.Step}");
+        if (transfer.SkippedQuantity != 0)
         {
             UiFormat.DrawColoredTextWrapped(UiFormat.ColorWarning,
-                $"预览时跳过 {plan.SkippedQuantity} 件。");
+                $"预览时跳过 {transfer.SkippedQuantity} 件。");
         }
 
         if (unfinished != 0)
         {
-            UiFormat.DrawColoredTextWrapped(UiFormat.ColorWarning, $"计划转存 {plan.Quantity} 件，仍有 {unfinished} 件未确认入仓。");
+            UiFormat.DrawColoredTextWrapped(UiFormat.ColorWarning, $"计划转存 {transfer.Quantity} 件，仍有 {unfinished} 件未确认入仓。");
         }
 
-        UiFormat.DrawSkippedDetailsPanel("请检查背包中的中转物品", this.transitDetails, "TransferRemaining", UiFormat.ColorDanger);
-        UiFormat.DrawSkippedDetailsPanel("预览时跳过", this.previewSkips, "TransferSkippedPreview", UiFormat.ColorWarning);
-        UiFormat.DrawSkippedDetailsPanel("执行时跳过", service.SkippedDetails, "TransferSkipped", UiFormat.ColorWarning);
+        UiFormat.DrawSkippedDetailsPanel("请检查背包中的中转物品", run.Remaining, "TransferRemaining", UiFormat.ColorDanger);
+        UiFormat.DrawSkippedDetailsPanel("预览时跳过", transfer.PreviewSkips, "TransferSkippedPreview", UiFormat.ColorWarning);
+        UiFormat.DrawSkippedDetailsPanel("执行时跳过", run.Log.SkippedDetails, "TransferSkipped", UiFormat.ColorWarning);
         if (ImGui.SmallButton("收起转存结果"u8))
         {
-            this.showTransferResult = false;
+            this.collapsedTransfer = new(run);
         }
     }
 }

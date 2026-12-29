@@ -589,7 +589,7 @@ public sealed partial class OrganizationExecutionTests
 
         internal OrganizationExecution RunTransfer(InventoryTransferPlan plan) => this.RunCore(plan.Moves, plan);
 
-        private OrganizationExecution RunCore(IReadOnlyList<OrganizationMoveEntry> plans, InventoryTransferPlan? transfer)
+        private OrganizationExecution StartExecution(IReadOnlyList<OrganizationMoveEntry> plans, InventoryTransferPlan? transfer)
         {
             Assert.True(OrganizationTransfer.Validate(plans, out var reason), reason);
             this.Access = OrganizationAccess.For(plans.SelectMany(p => new[] { p.SourceRetainerKey ?? Bag, p.TargetRetainerKey! }));
@@ -598,17 +598,22 @@ public sealed partial class OrganizationExecutionTests
                 this.cache[key] = this.live[key].ToArray();
             }
 
+            return this.execution = new OrganizationExecution(this, plans, this.AutoSort, DateTime.UnixEpoch, transfer);
+        }
+
+        private OrganizationExecution RunCore(IReadOnlyList<OrganizationMoveEntry> plans, InventoryTransferPlan? transfer)
+        {
             var now = DateTime.UnixEpoch;
-            this.execution = new OrganizationExecution(this, plans, this.AutoSort, now, transfer);
-            for (var i = 0; i < 3000 && this.execution.Status == OrganizationExecStatus.Running; i++)
+            var active = this.StartExecution(plans, transfer);
+            for (var i = 0; i < 3000 && active.Status == OrganizationExecStatus.Running; i++)
             {
                 this.pendingTicks--;
-                this.execution.Tick(now, this.ShutdownToken);
+                active.Tick(now, this.ShutdownToken);
                 now = now.AddMilliseconds(100);
             }
 
-            Assert.NotEqual(OrganizationExecStatus.Running, this.execution.Status);
-            return this.execution;
+            Assert.NotEqual(OrganizationExecStatus.Running, active.Status);
+            return active;
         }
 
         public bool Check(out string reason) => (reason = this.Error).Length == 0;

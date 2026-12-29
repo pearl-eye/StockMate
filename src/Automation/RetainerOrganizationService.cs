@@ -24,7 +24,8 @@ public sealed partial class RetainerOrganizationService : IDisposable
     private readonly RetainerNavigationDriver navigation;
     private readonly OrganizationWindows windows;
     private readonly CancellationToken shutdownToken;
-    private OrganizationExecution? execution;
+    private readonly Lock executionLock = new();
+    private OrganizationRun? run;
     private Runtime? runtime;
     private bool disposed;
 
@@ -58,22 +59,26 @@ public sealed partial class RetainerOrganizationService : IDisposable
         this.isOtherTaskRunning = isOtherTaskRunning;
     }
 
-    public OrganizationExecStatus Status => this.execution?.Status ?? OrganizationExecStatus.Idle;
-    public bool IsRunning => this.Status == OrganizationExecStatus.Running;
-    internal InventoryTransferPlan? TransferPlan => this.execution?.TransferPlan;
-    public OrganizationPlanMode ActiveMode { get; private set; }
-    public int TotalPlannedEntries { get; private set; }
-    public int CompletedMoves => this.execution?.CompletedMoves ?? 0;
-    public int StackedSaves => this.execution?.StackedSaves ?? 0;
-    public int SkippedCount => this.execution?.Skipped ?? 0;
-    public long CompletedQuantity => this.execution?.Completed ?? 0;
-    public long TotalPlannedQuantity => this.execution?.Total ?? 0;
-    public float Progress => this.TotalPlannedQuantity == 0 ? 0 : (float)this.CompletedQuantity / this.TotalPlannedQuantity;
-    public string CurrentStepDescription => this.execution?.Step ?? "空闲";
-    public string LastSummaryMessage { get; private set; } = "暂无分仓整理记录。";
-    public IReadOnlyList<string> RecentLogs => this.execution?.Log.RecentLogs ?? [];
-    public IReadOnlyList<string> SkippedDetails => this.execution?.Log.SkippedDetails ?? [];
-    public IReadOnlyList<string> RemainingTransitDetails => this.execution?.Remaining ?? [];
+    private OrganizationSession CurrentSession => this.inventory.IsCurrentCharacterReady
+        ? new(this.inventory.ActiveCharacterKey, this.inventory.SessionStartedAtUtc) : default;
+
+    // 互斥、停止和释放使用真实运行态。所有页面只读取本次登录的任务。
+    public bool IsRunning => this.run?.IsRunning == true;
+    internal OrganizationRun? CurrentRun => this.disposed ? null : this.run?.ForSession(this.CurrentSession);
+    public OrganizationExecStatus Status => this.CurrentRun?.Progress.Status ?? OrganizationExecStatus.Idle;
+    public OrganizationPlanMode ActiveMode => this.CurrentRun?.Mode ?? default;
+    public int TotalPlannedEntries => this.CurrentRun?.EntryCount ?? 0;
+    public int CompletedMoves => this.CurrentRun?.Progress.CompletedMoves ?? 0;
+    public int StackedSaves => this.CurrentRun?.Progress.StackedSaves ?? 0;
+    public int SkippedCount => this.CurrentRun?.Progress.Skipped ?? 0;
+    public long CompletedQuantity => this.CurrentRun?.Progress.Completed ?? 0;
+    public long TotalPlannedQuantity => this.CurrentRun?.Total ?? 0;
+    public float Progress => this.CurrentRun is { Total: > 0 } current ? (float)current.Progress.Completed / current.Total : 0;
+    public string CurrentStepDescription => this.CurrentRun?.Progress.Step ?? "空闲";
+    public string LastSummaryMessage => this.CurrentRun?.Summary ?? "暂无分仓整理记录。";
+    public IReadOnlyList<string> RecentLogs => this.CurrentRun?.Log.RecentLogs ?? [];
+    public IReadOnlyList<string> SkippedDetails => this.CurrentRun?.Log.SkippedDetails ?? [];
+    public IReadOnlyList<string> RemainingTransitDetails => this.CurrentRun?.Remaining ?? [];
     public string ModeDisplayName => this.ActiveMode == OrganizationPlanMode.BagToRetainers ? "背包物品入仓" : "跨仓整理";
 
     public int GetLivePlayerBagEmptySlots() => this.framework.IsInFrameworkUpdateThread
@@ -139,13 +144,6 @@ public sealed partial class RetainerOrganizationService : IDisposable
 
     internal bool TryStart(InventoryTransferPlan transfer, out string message)
     {
-        if (this.inventory.CurrentSnapshot?.CharacterKey != transfer.CharacterKey
-            || this.inventory.SessionStartedAtUtc != transfer.Session)
-        {
-            message = "角色已切换，请重新勾选物品。";
-            return false;
-        }
-
         var mode = transfer.Moves.All(e => e.SourceScope == InventoryScope.PlayerBag)
             ? OrganizationPlanMode.BagToRetainers : OrganizationPlanMode.CrossRetainerReorganize;
         return this.TryStartCore(mode, transfer.Moves, out message, false, transfer);
@@ -159,50 +157,74 @@ public sealed partial class RetainerOrganizationService : IDisposable
             return false;
         }
 
-        this.ActiveMode = mode;
-        this.TotalPlannedEntries = selectedEntries.Count;
-        this.windows.Begin(access.Bell, access.Saddle, access.Premium);
-        this.runtime = new Runtime(this, access, selectedEntries);
-        this.execution = new OrganizationExecution(this.runtime, selectedEntries, autoSortRetainers, DateTime.UtcNow, transfer);
-        this.inventory.SuspendPassiveRetainerScan = true;
-        this.inventory.SuspendPassiveLocalScan = true;
-        this.framework.Update += this.OnFrameworkUpdate;
-        return true;
+        var owner = this.CurrentSession;
+        if (string.IsNullOrEmpty(owner.CharacterKey) || (transfer != null
+            && !owner.Matches(new(transfer.CharacterKey, transfer.Session))))
+        {
+            message = "登录状态已变化，请重新预览。";
+            return false;
+        }
+
+        lock (this.executionLock)
+        {
+            if (this.disposed || this.shutdownToken.IsCancellationRequested)
+            {
+                message = "插件正在卸载。";
+                return false;
+            }
+
+            this.windows.Begin(access.Bell, access.Saddle, access.Premium);
+            this.runtime = new Runtime(this, access, selectedEntries);
+            var execution = new OrganizationExecution(this.runtime, selectedEntries, autoSortRetainers, DateTime.UtcNow, transfer);
+            this.run = new OrganizationRun(owner, execution, mode, selectedEntries.Count);
+            this.inventory.SuspendPassiveRetainerScan = true;
+            this.inventory.SuspendPassiveLocalScan = true;
+            this.framework.Update += this.OnFrameworkUpdate;
+            return true;
+        }
     }
 
     public void Stop()
     {
-        if (this.IsRunning)
+        lock (this.executionLock)
         {
-            this.execution!.Stop();
-            this.windows.CancelPendingBell();
+            if (this.run?.Active is { Status: OrganizationExecStatus.Running } active)
+            {
+                active.Stop();
+                this.windows.CancelPendingBell();
+            }
         }
     }
 
     private void OnFrameworkUpdate(IFramework _)
     {
-        if (this.disposed || !this.IsRunning)
+        // 异步卸载可能在 Framework 线程外执行，避免与终止和释放交错。
+        lock (this.executionLock)
         {
-            return;
-        }
+            if (this.disposed || this.run is not { IsRunning: true, Active: { } active } current)
+            {
+                return;
+            }
 
-        try
-        {
-            this.execution!.Tick(DateTime.UtcNow, this.shutdownToken);
-        }
-        catch (Exception ex)
-        {
-            this.log.Error(ex, "[StockMate] 分仓整理异常。");
-            this.execution!.Abort("分仓整理中断，请核对库存。");
-        }
+            try
+            {
+                current.Tick(this.shutdownToken.IsCancellationRequested ? default : this.CurrentSession,
+                    DateTime.UtcNow, this.shutdownToken);
+            }
+            catch (Exception ex)
+            {
+                this.log.Error(ex, "[StockMate] 分仓整理异常。");
+                active.Abort("分仓整理中断，请核对库存。");
+            }
 
-        if (!this.IsRunning)
-        {
-            this.Release();
+            if (!current.IsRunning)
+            {
+                this.Release(current);
+            }
         }
     }
 
-    private void Release()
+    private void Release(OrganizationRun result)
     {
         this.framework.Update -= this.OnFrameworkUpdate;
         var canAccessGame = this.framework.IsInFrameworkUpdateThread && !this.framework.IsFrameworkUnloading;
@@ -219,42 +241,54 @@ public sealed partial class RetainerOrganizationService : IDisposable
         }
         finally
         {
-            this.windows.Reset();
             this.inventory.SuspendPassiveLocalScan = false;
             this.inventory.SuspendPassiveRetainerScan = false;
             this.runtime = null;
-        }
-
-        this.LastSummaryMessage = this.CurrentStepDescription;
-        var remaining = this.RemainingTransitDetails;
-        if (remaining.Count > 0)
-        {
-            this.LastSummaryMessage += $" 请检查背包中的中转物品，共 {remaining.Count} 条，详见分仓记录。";
-        }
-
-        this.log.Information($"[StockMate] {this.LastSummaryMessage}");
-        foreach (var detail in remaining)
-        {
-            this.log.Information($"[StockMate] {detail}");
-        }
-
-        if (canAccessGame)
-        {
-            this.chatGui.Print($"[StockMate] {this.LastSummaryMessage}");
-            foreach (var detail in remaining.Take(3))
+            try
             {
-                this.chatGui.Print($"[StockMate] {detail}");
+                this.windows.Reset();
             }
+            finally
+            {
+                result.Finish(line => this.log.Information($"[StockMate] {line}"));
+            }
+        }
+
+        if (this.disposed || this.shutdownToken.IsCancellationRequested || !canAccessGame)
+        {
+            this.run = null;
+            return;
+        }
+
+        // 角色编号短暂不可读时不播报。若仍是同一次登录，恢复就绪后可继续核对中转物品。
+        if (this.CurrentRun != result)
+        {
+            return;
+        }
+
+        this.chatGui.Print($"[StockMate] {result.Summary}");
+        foreach (var detail in result.Remaining.Take(3))
+        {
+            this.chatGui.Print($"[StockMate] {detail}");
         }
     }
 
     public void Dispose()
     {
-        this.disposed = true;
-        if (this.IsRunning)
+        lock (this.executionLock)
         {
-            this.execution!.Abort("插件卸载，已停止分仓");
-            this.Release();
+            this.disposed = true;
+            if (this.run is { Active: { } active } current)
+            {
+                if (current.IsRunning)
+                {
+                    active.Abort("插件卸载，已停止分仓");
+                }
+
+                this.Release(current);
+            }
+
+            this.run = null;
         }
     }
 }
