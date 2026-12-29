@@ -27,6 +27,9 @@ public sealed class StockMateIpcProvider : IDisposable
     public const string IpcStartWithdraw = "StockMate.StartWithdraw";
     public const string IpcGetWithdrawStatus = "StockMate.GetWithdrawStatus";
     public const string IpcStopWithdraw = "StockMate.StopWithdraw";
+    public const string IpcEnsureLocalInventory = "StockMate.EnsureLocalInventory";
+    public const string IpcCancelLocalInventory = "StockMate.CancelLocalInventory";
+    public const string IpcInventoryRevision = "StockMate.InventoryRevision";
 
     private static readonly GameInventoryType[] BagTypes =
     [
@@ -94,6 +97,9 @@ public sealed class StockMateIpcProvider : IDisposable
     private readonly ICallGateProvider<string, string> startWithdrawProvider;
     private readonly ICallGateProvider<string> getWithdrawStatusProvider;
     private readonly ICallGateProvider<object> stopWithdrawProvider;
+    private readonly ICallGateProvider<string> ensureLocalInventoryProvider;
+    private readonly ICallGateProvider<object> cancelLocalInventoryProvider;
+    private readonly ICallGateProvider<long> inventoryRevisionProvider;
 
     private bool disposed;
 
@@ -123,6 +129,9 @@ public sealed class StockMateIpcProvider : IDisposable
         this.startWithdrawProvider = pluginInterface.GetIpcProvider<string, string>(IpcStartWithdraw);
         this.getWithdrawStatusProvider = pluginInterface.GetIpcProvider<string>(IpcGetWithdrawStatus);
         this.stopWithdrawProvider = pluginInterface.GetIpcProvider<object>(IpcStopWithdraw);
+        this.ensureLocalInventoryProvider = pluginInterface.GetIpcProvider<string>(IpcEnsureLocalInventory);
+        this.cancelLocalInventoryProvider = pluginInterface.GetIpcProvider<object>(IpcCancelLocalInventory);
+        this.inventoryRevisionProvider = pluginInterface.GetIpcProvider<long>(IpcInventoryRevision);
 
         this.apiVersionProvider.RegisterFunc(GetApiVersion);
         this.isReadyProvider.RegisterFunc(this.HandleIsReady);
@@ -134,6 +143,9 @@ public sealed class StockMateIpcProvider : IDisposable
         this.startWithdrawProvider.RegisterFunc(this.HandleStartWithdraw);
         this.getWithdrawStatusProvider.RegisterFunc(this.HandleGetWithdrawStatus);
         this.stopWithdrawProvider.RegisterAction(this.HandleStopWithdraw);
+        this.ensureLocalInventoryProvider.RegisterFunc(this.HandleEnsureLocalInventory);
+        this.cancelLocalInventoryProvider.RegisterAction(this.HandleCancelLocalInventory);
+        this.inventoryRevisionProvider.RegisterFunc(this.HandleInventoryRevision);
     }
 
     public void Dispose()
@@ -154,6 +166,9 @@ public sealed class StockMateIpcProvider : IDisposable
         this.startWithdrawProvider.UnregisterFunc();
         this.getWithdrawStatusProvider.UnregisterFunc();
         this.stopWithdrawProvider.UnregisterAction();
+        this.ensureLocalInventoryProvider.UnregisterFunc();
+        this.cancelLocalInventoryProvider.UnregisterAction();
+        this.inventoryRevisionProvider.UnregisterFunc();
     }
 
     private static int GetApiVersion() => StockMateIpcJson.CurrentApiVersion;
@@ -161,6 +176,10 @@ public sealed class StockMateIpcProvider : IDisposable
     private bool HandleIsReady() => this.RunSafe(
         () => this.plugin.Inventory.IsCurrentCharacterReady,
         fallback: false);
+
+    private long HandleInventoryRevision() => this.RunSafe(
+        () => this.plugin.Inventory.IsCurrentCharacterReady ? this.plugin.Inventory.SnapshotRevision : 0L,
+        fallback: 0L);
 
     private bool HandleIsBusy() => this.RunSafe(
         () => this.plugin.IsAnyAutomationRunning,
@@ -231,6 +250,18 @@ public sealed class StockMateIpcProvider : IDisposable
     private string HandleGetWithdrawStatus() => this.RunOnMainThreadSafe(
         () => StockMateIpcJson.Serialize(this.coordinator.GetStatus()),
         () => StockMateIpcJson.Serialize(new IpcWithdrawStatusResponse("Idle", false, 0, 0, "空闲", "状态读取失败。", [])));
+
+    private string HandleEnsureLocalInventory() =>
+        this.RunOnMainThreadSafe(this.plugin.LocalInventory.Ensure, () => "Failed");
+
+    private void HandleCancelLocalInventory()
+    {
+        this.RunOnMainThreadSafe(() =>
+        {
+            this.plugin.LocalInventory.Cancel();
+            return true;
+        }, () => false);
+    }
 
     private void HandleStopWithdraw()
     {

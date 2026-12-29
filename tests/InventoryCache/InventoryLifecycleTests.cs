@@ -407,6 +407,52 @@ public sealed class InventoryLifecycleTests : IDisposable
         Assert.True(coordinator.CurrentSnapshot.RetainerEquippedByKey.ContainsKey("retKeep"));
     }
 
+    [Fact]
+    public void SaddleCache_RequiresBothPagesAndOnlySubscribedScopes()
+    {
+        var now = DateTime.UtcNow;
+        var coordinator = new InventoryLifecycleCoordinator(new InventoryCacheStore(this.tempDir), DefaultMeta, now);
+        coordinator.SwitchCharacter("A", "甲", now);
+        Assert.False(coordinator.HasSaddleBagCache(false));
+        Assert.False(coordinator.CommitAtomicPlayerScope(InventoryScope.SaddleBag, [[]], now));
+        Assert.False(coordinator.HasSaddleBagCache(false));
+        Assert.True(coordinator.CommitAtomicPlayerScope(InventoryScope.SaddleBag, [[], []], now));
+        Assert.True(coordinator.HasSaddleBagCache(false));
+        Assert.False(coordinator.HasSaddleBagCache(true));
+        Assert.True(coordinator.CommitAtomicPlayerScope(InventoryScope.PremiumSaddleBag, MakeTwoPages(100, 3), now));
+        Assert.True(coordinator.HasSaddleBagCache(true));
+
+        coordinator.NotifyScopesChanged(InventoryRefreshScopes.PremiumSaddleBag, now);
+        coordinator.RequestImmediateRefresh(now);
+        Assert.True(coordinator.HasSaddleBagCache(false));
+        Assert.False(coordinator.HasSaddleBagCache(true));
+        Assert.True(coordinator.CommitAtomicPlayerScope(InventoryScope.PremiumSaddleBag, [[], []], now));
+        Assert.True(coordinator.HasSaddleBagCache(true));
+        coordinator.NotifyScopesChanged(InventoryRefreshScopes.SaddleBag, now);
+        Assert.False(coordinator.HasSaddleBagCache(false));
+    }
+
+    [Fact]
+    public void SaddleCache_RestoresOnlyTheCurrentCharactersCompletePagesAfterRestart()
+    {
+        var now = DateTime.UtcNow;
+        var coordinator = new InventoryLifecycleCoordinator(new InventoryCacheStore(this.tempDir), DefaultMeta, now);
+        coordinator.SwitchCharacter("A", "甲", now);
+        Assert.True(coordinator.CommitAtomicPlayerScope(InventoryScope.PlayerBag, MakeBagPages(100, 8), now));
+        Assert.True(coordinator.CommitAtomicPlayerScope(InventoryScope.SaddleBag, MakeTwoPages(200, 5), now));
+        Assert.True(coordinator.CommitAtomicPlayerScope(InventoryScope.PremiumSaddleBag, [[], []], now));
+        coordinator.LeaveCharacter(now.AddSeconds(1));
+
+        var restored = new InventoryLifecycleCoordinator(new InventoryCacheStore(this.tempDir), DefaultMeta, now.AddMinutes(1));
+        restored.SwitchCharacter("B", "乙", now.AddMinutes(1));
+        Assert.False(restored.HasSaddleBagCache(false));
+        restored.SwitchCharacter("A", "甲", now.AddMinutes(2));
+        Assert.True(restored.IsSaddleBagRefreshPending);
+        Assert.True(restored.HasSaddleBagCache(true));
+        Assert.Equal(8, restored.CurrentSnapshot!.Containers.Count);
+        Assert.Equal(13, restored.CurrentSnapshot.Containers.SelectMany(c => c.Items).Sum(i => i.Quantity));
+    }
+
     private static ItemMetadata DefaultMeta(uint id) => new(id, $"物品{id}", 0, 10, false, 999);
 
     private static List<List<ItemStackSnapshot>> MakeBagPages(uint itemId, int qty) =>

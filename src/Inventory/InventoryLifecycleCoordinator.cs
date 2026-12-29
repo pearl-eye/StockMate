@@ -52,6 +52,7 @@ public sealed partial class InventoryLifecycleCoordinator
     private ScopeRefreshState playerBagState;
     private ScopeRefreshState saddleBagState;
     private ScopeRefreshState premiumSaddleBagState;
+    private InventoryRefreshScopes changedSaddleBags;
     private bool retainerRefreshRequested;
     private bool armoryRefreshRequested;
 
@@ -150,6 +151,7 @@ public sealed partial class InventoryLifecycleCoordinator
         }
 
         this.currentSnapshot = snapshot;
+        this.changedSaddleBags = InventoryRefreshScopes.None;
 
         if (InventoryValidityEvaluator.BackfillLegacyCollectables(snapshot, this.resolveMetadata))
         {
@@ -201,6 +203,7 @@ public sealed partial class InventoryLifecycleCoordinator
             return;
         }
 
+        this.changedSaddleBags |= scopes & (InventoryRefreshScopes.SaddleBag | InventoryRefreshScopes.PremiumSaddleBag);
         if ((scopes & InventoryRefreshScopes.PlayerBag) != 0)
         {
             this.playerBagState.Needed = true;
@@ -227,6 +230,30 @@ public sealed partial class InventoryLifecycleCoordinator
         if ((scopes & InventoryRefreshScopes.Armory) != 0)
         {
             this.armoryRefreshRequested = true;
+        }
+    }
+
+    // 登录后的首次后台刷新可能还在等待容器加载。只有实际变更才使完整的历史缓存失效。
+    internal bool HasSaddleBagCache(bool includePremium)
+    {
+        var required = InventoryRefreshScopes.SaddleBag
+            | (includePremium ? InventoryRefreshScopes.PremiumSaddleBag : InventoryRefreshScopes.None);
+        return (this.changedSaddleBags & required) == 0
+            && HasPages(InventoryScope.SaddleBag)
+            && (!includePremium || HasPages(InventoryScope.PremiumSaddleBag));
+
+        bool HasPages(InventoryScope scope)
+        {
+            var pages = InventoryValidityEvaluator.GetExpectedPageCount(scope);
+            for (var page = 1; page <= pages; page++)
+            {
+                if (this.currentSnapshot?.Containers.Any(c => c.Scope == scope && c.Page == page && c.LastScannedAtUtc != default) != true)
+                {
+                    return false;
+                }
+            }
+
+            return true;
         }
     }
 
@@ -626,11 +653,13 @@ public sealed partial class InventoryLifecycleCoordinator
                 this.playerBagState.LastAttemptUtc = nowUtc;
                 break;
             case InventoryScope.SaddleBag:
+                this.changedSaddleBags &= ~InventoryRefreshScopes.SaddleBag;
                 this.saddleBagState.Needed = false;
                 this.saddleBagState.ForceTimestamp = false;
                 this.saddleBagState.LastAttemptUtc = nowUtc;
                 break;
             case InventoryScope.PremiumSaddleBag:
+                this.changedSaddleBags &= ~InventoryRefreshScopes.PremiumSaddleBag;
                 this.premiumSaddleBagState.Needed = false;
                 this.premiumSaddleBagState.ForceTimestamp = false;
                 this.premiumSaddleBagState.LastAttemptUtc = nowUtc;

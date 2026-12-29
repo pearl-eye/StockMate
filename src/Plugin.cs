@@ -208,6 +208,9 @@ public sealed class Plugin : IAsyncDalamudPlugin
             this.RetainerAutoScan,
             this.BellInteract,
             () => this.IsAnyOtherAutomationRunning(this.IpcWithdraw));
+        this.LocalInventory = new LocalInventoryService(
+            framework, clientState, playerState, condition, gameGui, this.Inventory,
+            () => this.IsAnyOtherAutomationRunning(this.LocalInventory), log);
         this.ipcProvider = new StockMateIpcProvider(
             pluginInterface,
             this,
@@ -281,6 +284,8 @@ public sealed class Plugin : IAsyncDalamudPlugin
 
     public InventoryScanService Inventory { get; }
 
+    internal LocalInventoryService LocalInventory { get; }
+
     public ItemKnowledgeService Knowledge { get; }
 
     public AchievementArmoireService AchievementArmoire { get; }
@@ -331,6 +336,7 @@ public sealed class Plugin : IAsyncDalamudPlugin
             || ReferenceEquals(excludeService, this.RecipeRestock)
             || checkingBell;
         return (!checkingBell && this.BellInteract?.IsPending == true)
+            || (!ReferenceEquals(excludeService, this.LocalInventory) && this.LocalInventory?.IsRunning == true)
             || (!ReferenceEquals(excludeService, this.BatchDisposal) && this.BatchDisposal?.IsRunning == true)
             || (!ReferenceEquals(excludeService, this.StackMerge) && this.StackMerge?.IsRunning == true)
             || (!ReferenceEquals(excludeService, this.RecipeRestock)
@@ -409,6 +415,7 @@ public sealed class Plugin : IAsyncDalamudPlugin
         this.pluginInterface.UiBuilder.OpenMainUi -= this.OpenMainWindow;
         this.commandManager.RemoveHandler(CommandName);
         this.ipcProvider.Dispose();
+        this.LocalInventory.Dispose();
         this.IpcWithdraw.Dispose();
         this.bagContextMenu.Dispose();
         this.UiFont.Dispose();

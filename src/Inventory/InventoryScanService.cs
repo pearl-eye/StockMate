@@ -626,6 +626,25 @@ public sealed partial class InventoryScanService : IDisposable
         }
     }
 
+    internal bool TryCapturePlayerBag() =>
+        this.IsCurrentCharacterReady && !HasPendingInventoryOperations()
+        && this.TryRefreshPlayerScopeAtomic(InventoryScope.PlayerBag, PlayerBagTypes, DateTime.UtcNow);
+
+    internal bool TryCaptureSaddleBags(bool includePremium, bool allowCache)
+    {
+        if (!this.IsCurrentCharacterReady || HasPendingInventoryOperations())
+        {
+            return false;
+        }
+
+        var now = DateTime.UtcNow;
+        var normal = SaddleBagTypes.All(IsContainerLoaded)
+            && this.TryRefreshPlayerScopeAtomic(InventoryScope.SaddleBag, SaddleBagTypes, now);
+        var premium = !includePremium || (PremiumSaddleBagTypes.All(IsContainerLoaded)
+            && this.TryRefreshPlayerScopeAtomic(InventoryScope.PremiumSaddleBag, PremiumSaddleBagTypes, now));
+        return (normal && premium) || (allowCache && this.lifecycle.HasSaddleBagCache(includePremium));
+    }
+
     public void Dispose()
     {
         this.framework.Update -= this.OnFrameworkUpdate;
