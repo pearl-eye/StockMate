@@ -417,7 +417,7 @@ internal sealed partial class SettingsView
         var inventory = this.plugin.Inventory;
         if (!this.plugin.Knowledge.IsReady)
         {
-            UiFormat.DrawColoredText(UiFormat.ColorWarning, "正在加载材料和配方…");
+            UiFormat.DrawKnowledgeStatus(this.plugin.Knowledge);
         }
 
         ImGui.BeginDisabled(!inventory.IsLoggedIn || this.plugin.IsAnyAutomationRunning);

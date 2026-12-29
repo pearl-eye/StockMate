@@ -31,6 +31,9 @@ internal sealed partial class WhitelistView
 
     private string specialWeaponSearchText = string.Empty;
     private int specialWeaponGroupFilter = -1;
+    private int ownedSpecialCount;
+    private (string Search, int Group)? specialFilter;
+    private readonly List<(uint ItemId, string Name, uint IconId, SpecialWeaponClassification Cls, int Qty)> visibleSpecials = [];
 
     private bool IsViewingSpecialWeaponsGroup =>
         string.Equals(this.activeGroupFilterId, BuiltInWhitelistGroups.SpecialWeaponsGroupId, StringComparison.Ordinal);
@@ -62,7 +65,7 @@ internal sealed partial class WhitelistView
         ImGui.Spacing();
 
         UiFormat.DrawColoredText(UiFormat.ColorMuted, "内置保护组");
-        var ownedSwCount = this.CountOwnedSpecialWeapons();
+        var ownedSwCount = this.ownedSpecialCount;
         var swProtOn = this.plugin.Configuration.AutoProtectSpecialWeapons;
         var swSelected = this.IsViewingSpecialWeaponsGroup;
         Vector4? swColor = swProtOn ? (swSelected ? UiFormat.ColorGold : UiFormat.ColorAccent) : null;
@@ -242,8 +245,6 @@ internal sealed partial class WhitelistView
 
     private void DrawBuiltInSpecialWeaponsPane()
     {
-        var catalog = this.plugin.SpecialWeapons.Catalog;
-        var ownedMap = this.GetOwnedMapCached();
         var autoProtect = this.plugin.Configuration.AutoProtectSpecialWeapons;
 
         if (ImGui.Checkbox("自动保护特殊武器和绝境战图腾##wlSwAutoProt"u8, ref autoProtect))
@@ -289,42 +290,8 @@ internal sealed partial class WhitelistView
             ImGui.EndCombo();
         }
 
-        var term = this.specialWeaponSearchText.Trim();
-        var ownedSpecials = new List<(uint ItemId, string Name, uint IconId, SpecialWeaponClassification Cls, int Qty)>();
-        foreach (var (itemId, qty) in ownedMap)
-        {
-            if (qty <= 0 || !catalog.TryClassify(itemId, out var cls))
-            {
-                continue;
-            }
-
-            if (this.specialWeaponGroupFilter >= 0 && (int)cls.Group != this.specialWeaponGroupFilter)
-            {
-                continue;
-            }
-
-            var meta = this.plugin.Inventory.GetItemMetadata(itemId);
-            var name = UiFormat.ResolveItemDisplayName(itemId, meta.Name);
-            if (term.Length > 0
-                && !name.Contains(term, StringComparison.OrdinalIgnoreCase)
-                && !cls.SeriesName.Contains(term, StringComparison.OrdinalIgnoreCase)
-                && !cls.StageName.Contains(term, StringComparison.OrdinalIgnoreCase)
-                && !itemId.ToString(CultureInfo.InvariantCulture).Contains(term, StringComparison.Ordinal))
-            {
-                continue;
-            }
-
-            ownedSpecials.Add((itemId, name, meta.IconId, cls, qty));
-        }
-
-        ownedSpecials.Sort(static (a, b) =>
-        {
-            var cmp = a.Cls.Group.CompareTo(b.Cls.Group);
-            if (cmp != 0) return cmp;
-            cmp = a.Cls.SeriesKind.CompareTo(b.Cls.SeriesKind);
-            if (cmp != 0) return cmp;
-            return StringComparer.CurrentCulture.Compare(a.Name, b.Name);
-        });
+        this.RefreshVisibleSpecials();
+        var ownedSpecials = this.visibleSpecials;
 
         ImGui.SameLine(0f, UiTheme.Scaled(10f));
         UiFormat.DrawColoredText(UiFormat.ColorMuted, $"显示已持有的 {ownedSpecials.Count} 种物品");
@@ -365,9 +332,8 @@ internal sealed partial class WhitelistView
         ImGui.TableSetupColumn("持有 / 状态"u8, ImGuiTableColumnFlags.WidthStretch, 0.85f);
         ImGui.TableHeadersRow();
 
-        for (var i = 0; i < ownedSpecials.Count; i++)
+        foreach (var (itemId, name, iconId, cls, qty) in UiFormat.VisibleRows(ownedSpecials))
         {
-            var (itemId, name, iconId, cls, qty) = ownedSpecials[i];
             ImGui.TableNextRow();
             ImGui.PushID((int)itemId);
 
@@ -401,20 +367,63 @@ internal sealed partial class WhitelistView
         ImGui.EndTable();
     }
 
-    private int CountOwnedSpecialWeapons()
+    private void RefreshOwnedItems()
     {
-        var catalog = this.plugin.SpecialWeapons.Catalog;
-        var ownedMap = this.GetOwnedMapCached();
-        var count = 0;
-        foreach (var (itemId, qty) in ownedMap)
+        var map = this.quantities.Get(this.plugin.Inventory);
+        if (ReferenceEquals(map, this.cachedOwnedMap))
         {
-            if (qty > 0 && catalog.IsSpecialWeapon(itemId))
-            {
-                count++;
-            }
+            return;
         }
 
-        return count;
+        this.cachedOwnedMap = map;
+        var catalog = this.plugin.SpecialWeapons.Catalog;
+        this.ownedSpecialCount = this.cachedOwnedMap.Count(pair => pair.Value > 0 && catalog.IsSpecialWeapon(pair.Key));
+        this.specialFilter = null;
+        this.visibleSpecials.Clear();
+    }
+
+    private void RefreshVisibleSpecials()
+    {
+        var filter = (this.specialWeaponSearchText, this.specialWeaponGroupFilter);
+        if (this.specialFilter == filter)
+        {
+            return;
+        }
+
+        this.visibleSpecials.Clear();
+        var term = this.specialWeaponSearchText.Trim();
+        var catalog = this.plugin.SpecialWeapons.Catalog;
+        foreach (var (itemId, qty) in this.cachedOwnedMap)
+        {
+            if (qty <= 0 || !catalog.TryClassify(itemId, out var cls)
+                || (this.specialWeaponGroupFilter >= 0 && (int)cls.Group != this.specialWeaponGroupFilter))
+            {
+                continue;
+            }
+
+            var meta = this.plugin.Inventory.GetItemMetadata(itemId);
+            var name = UiFormat.ResolveItemDisplayName(itemId, meta.Name);
+            if (term.Length > 0
+                && !name.Contains(term, StringComparison.OrdinalIgnoreCase)
+                && !cls.SeriesName.Contains(term, StringComparison.OrdinalIgnoreCase)
+                && !cls.StageName.Contains(term, StringComparison.OrdinalIgnoreCase)
+                && !itemId.ToString(CultureInfo.InvariantCulture).Contains(term, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            this.visibleSpecials.Add((itemId, name, meta.IconId, cls, qty));
+        }
+
+        this.visibleSpecials.Sort(static (a, b) =>
+        {
+            var cmp = a.Cls.Group.CompareTo(b.Cls.Group);
+            if (cmp != 0) return cmp;
+            cmp = a.Cls.SeriesKind.CompareTo(b.Cls.SeriesKind);
+            if (cmp != 0) return cmp;
+            return StringComparer.CurrentCulture.Compare(a.Name, b.Name);
+        });
+        this.specialFilter = filter;
     }
 
     private void OpenRenameGroupModal(WhitelistGroupDefinition grp)

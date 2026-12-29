@@ -102,15 +102,8 @@ public sealed class MainWindow : Window
     {
         this.IsOpen = true;
         this.BringToFront();
-        var usage = this.plugin.Knowledge.GetProfile(itemId).Usage;
-        if (usage.DirectRecipeCount == 0)
-        {
-            this.plugin.PrintNotice(this.plugin.Knowledge.IsReady ? "暂未找到直接使用该物品的配方。" : "正在加载配方，请稍后再试。");
-        }
-
-        var meta = this.plugin.DataManager.GetExcelSheet<Lumina.Excel.Sheets.Item>().GetRowOrDefault(itemId);
-        this.usageModal.Open(itemId, meta?.Icon ?? 0, false,
-            UiFormat.ResolveItemDisplayName(itemId, meta?.Name.ToString()), usage);
+        var meta = this.plugin.Inventory.GetItemMetadata(itemId);
+        this.usageModal.Open(itemId, meta.IconId, false, UiFormat.ResolveItemDisplayName(itemId, meta.Name));
     }
 
     public void LocateItemInPlayerBag(uint itemId)

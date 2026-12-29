@@ -58,8 +58,14 @@ internal sealed partial class SettingsView
         if (!knowledge.IsReady || inventory.CurrentSnapshot is null)
         {
             this.lastRulesFrame = -2;
-            UiFormat.DrawColoredText(UiFormat.ColorMuted, !knowledge.IsReady
-                ? "正在读取材料和配方，完成后显示库存建议。" : "当前角色暂无库存记录。");
+            if (!knowledge.IsReady)
+            {
+                UiFormat.DrawKnowledgeStatus(knowledge);
+            }
+            else
+            {
+                UiFormat.DrawColoredText(UiFormat.ColorMuted, "当前角色暂无库存记录。");
+            }
             return;
         }
 

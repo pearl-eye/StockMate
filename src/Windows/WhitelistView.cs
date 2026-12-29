@@ -33,6 +33,7 @@ internal sealed partial class WhitelistView
     private readonly ManualOverrideNoteModal manualNoteModal;
     private readonly WhitelistPresetModal presetModal;
     private readonly WhitelistItemSearchModal itemSearchModal;
+    private readonly WhitelistQuantityCache quantities = new();
     private readonly HashSet<uint> selectedItemIds = [];
 
     private string searchText = string.Empty;
@@ -67,9 +68,6 @@ internal sealed partial class WhitelistView
     private WhitelistFilterSignature cachedFilterSig;
     private List<WhitelistRow> cachedVisibleRows = [];
 
-    // 库存持有量映射缓存：随快照版本刷新
-    private string? cachedOwnedCharKey;
-    private long cachedOwnedSnapshotRev = -1;
     private IReadOnlyDictionary<uint, int> cachedOwnedMap = new Dictionary<uint, int>();
 
     private readonly record struct WhitelistFilterSignature(
@@ -93,8 +91,8 @@ internal sealed partial class WhitelistView
         this.plugin = plugin;
         this.usageModal = usageModal;
         this.manualNoteModal = manualNoteModal;
-        this.presetModal = new WhitelistPresetModal(plugin, this.ShowToast);
-        this.itemSearchModal = new WhitelistItemSearchModal(plugin, this.ShowToast);
+        this.presetModal = new WhitelistPresetModal(plugin, this.ShowToast, this.quantities);
+        this.itemSearchModal = new WhitelistItemSearchModal(plugin, this.ShowToast, this.quantities);
     }
 
     public int SelectedCount => this.selectedItemIds.Count;
@@ -105,9 +103,39 @@ internal sealed partial class WhitelistView
         string DisplayName,
         ItemKnowledgeProfile Profile,
         ItemEvaluationResult AutoEvaluation,
-        string AutoCompactLabel,
-        string AutoTooltip,
-        string UsageTooltip);
+        bool IsKnowledgeReady)
+    {
+        private string? autoTooltip;
+        private string? usageTooltip;
+        private string? verdictLabel;
+        private string? groupNames;
+
+        public string AutoTooltip => this.autoTooltip ??= this.IsKnowledgeReady
+            ? this.AutoEvaluation.FormatDetailedTooltip(this.Profile, this.DisplayName)
+            : "整理建议暂不可用。";
+
+        public string UsageTooltip => this.usageTooltip ??= this.IsKnowledgeReady
+            ? this.Profile.Usage.FormatUsageTooltip()
+            : "材料用途暂不可用。";
+
+        public string VerdictLabel => this.verdictLabel ??= this.FormatVerdictLabel();
+
+        public string GetGroupNames(ManualOverrideStore store) => this.groupNames ??=
+            this.Entry.IsProtected && this.Entry.GroupIds.Count > 0
+                ? string.Join("、", this.Entry.GroupIds.Select(store.GetGroupName))
+                : string.Empty;
+
+        private string FormatVerdictLabel()
+        {
+            var automatic = this.IsKnowledgeReady ? this.AutoEvaluation.FormatCompactVerdictLabel(this.Profile) : "待确认";
+            return this.Entry.VerdictOverride switch
+            {
+                ManualVerdictOverride.ForceHighDifficulty => $"[手动保留] {automatic}",
+                ManualVerdictOverride.ForceLowDifficulty => $"[手动精简] {automatic}",
+                _ => automatic,
+            };
+        }
+    }
 
     public void Draw()
     {
@@ -118,13 +146,6 @@ internal sealed partial class WhitelistView
         UiFormat.DrawColoredText(
             UiFormat.ColorMuted,
             $"永久保护 {store.ProtectedCount} 种 · 手动标记 {store.VerdictOverrideCount} 种");
-        if (!this.plugin.Knowledge.IsReady)
-        {
-            UiFormat.DrawColoredText(
-                UiFormat.ColorWarning,
-                "正在读取材料用途和整理建议…");
-        }
-
         ImGui.Spacing();
 
         if (!ImGui.BeginTabBar("StockMateWhitelistSubTabs"u8, ImGuiTabBarFlags.None))
@@ -165,7 +186,7 @@ internal sealed partial class WhitelistView
 
     private void DrawExistingWhitelistTab(ManualOverrideStore store)
     {
-        this.EnsureRowsCache(store);
+        this.RefreshOwnedItems();
 
         var avail = ImGui.GetContentRegionAvail();
         var leftWidth = Math.Clamp(avail.X * 0.21f, UiTheme.Scaled(168f), UiTheme.Scaled(240f));
@@ -188,6 +209,12 @@ internal sealed partial class WhitelistView
             }
             else
             {
+                if (!this.plugin.Knowledge.IsReady)
+                {
+                    UiFormat.DrawKnowledgeStatus(this.plugin.Knowledge);
+                }
+
+                this.EnsureRowsCache(store);
                 if (this.IsViewingCustomGroup)
                 {
                     this.DrawActiveCustomGroupHeader(store);

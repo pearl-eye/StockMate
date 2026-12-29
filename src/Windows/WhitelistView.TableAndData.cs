@@ -56,7 +56,7 @@ internal sealed partial class WhitelistView
         ImGui.TableHeadersRow();
 
         var configChanged = false;
-        var ownedMap = this.GetOwnedMapCached();
+        var ownedMap = this.cachedOwnedMap;
         var rowHeight = ImGui.GetFrameHeight();
         var iconOffsetY = MathF.Max(0f, (rowHeight - UiTheme.Scaled(18f)) * 0.5f);
         var clipper = ImGui.ImGuiListClipper();
@@ -69,9 +69,7 @@ internal sealed partial class WhitelistView
                 {
                     var row = rows[i];
                     var entry = row.Entry;
-                    var groupNames = entry.IsProtected && entry.GroupIds.Count > 0
-                        ? string.Join("、", entry.GroupIds.Select(store.GetGroupName))
-                        : string.Empty;
+                    var groupNames = row.GetGroupNames(store);
                     ImGui.TableNextRow();
                     ImGui.PushID((int)entry.ItemId);
 
@@ -184,8 +182,8 @@ internal sealed partial class WhitelistView
                     ImGui.TableNextColumn();
                     ImGui.AlignTextToFramePadding();
                     var usage = row.Profile.Usage;
-                    var usageLabel = usage.FormatCompactLabel();
-                    if (usage.HasUsage)
+                    var usageLabel = row.IsKnowledgeReady ? usage.FormatCompactLabel() : "待确认";
+                    if (row.IsKnowledgeReady && usage.HasUsage)
                     {
                         ImGui.PushStyleColor(ImGuiCol.Text, UiFormat.GetExpansionColor(usage.MaxExpansionBand));
                         if (ImGui.Selectable($"{usageLabel}##wlUsage", false, ImGuiSelectableFlags.None))
@@ -207,15 +205,9 @@ internal sealed partial class WhitelistView
 
                     ImGui.TableNextColumn();
                     ImGui.AlignTextToFramePadding();
-                    var verdictDisplay = entry.VerdictOverride switch
-                    {
-                        ManualVerdictOverride.ForceHighDifficulty => $"[手动保留] {row.AutoCompactLabel}",
-                        ManualVerdictOverride.ForceLowDifficulty => $"[手动精简] {row.AutoCompactLabel}",
-                        _ => row.AutoCompactLabel,
-                    };
                     UiFormat.DrawColoredText(
                         UiFormat.GetVerdictColor(row.AutoEvaluation.Verdict.Verdict),
-                        verdictDisplay);
+                        row.VerdictLabel);
                     if (ImGui.IsItemHovered())
                     {
                         ImGui.SetTooltip(row.AutoTooltip);
@@ -330,23 +322,6 @@ internal sealed partial class WhitelistView
         return this.cachedVisibleRows;
     }
 
-    private IReadOnlyDictionary<uint, int> GetOwnedMapCached()
-    {
-        var inventory = this.plugin.Inventory;
-        var charKey = inventory.CurrentSnapshot?.CharacterKey;
-        var snapRev = inventory.SnapshotRevision;
-        if (string.Equals(this.cachedOwnedCharKey, charKey, StringComparison.Ordinal)
-            && this.cachedOwnedSnapshotRev == snapRev)
-        {
-            return this.cachedOwnedMap;
-        }
-
-        this.cachedOwnedMap = inventory.GetOwnedQuantityByItem();
-        this.cachedOwnedCharKey = charKey;
-        this.cachedOwnedSnapshotRev = snapRev;
-        return this.cachedOwnedMap;
-    }
-
     private static int ComputeExpansionsMask(HashSet<UsageExpansionBand> bands)
     {
         var mask = 0;
@@ -361,6 +336,7 @@ internal sealed partial class WhitelistView
     private List<WhitelistRow> BuildRows(ManualOverrideStore store)
     {
         var entries = store.GetAllEntries();
+        var knowledgeReady = this.plugin.Knowledge.IsReady;
         var list = new List<WhitelistRow>(entries.Count);
         foreach (var entry in entries)
         {
@@ -374,9 +350,7 @@ internal sealed partial class WhitelistView
                 displayName,
                 profile,
                 autoEval,
-                autoEval.FormatCompactVerdictLabel(profile),
-                autoEval.FormatDetailedTooltip(profile, displayName),
-                profile.Usage.FormatUsageTooltip()));
+                knowledgeReady));
         }
 
         return list;

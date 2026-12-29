@@ -649,6 +649,11 @@ internal sealed partial class OrganizationView
         ImGui.Separator();
         ImGui.Spacing();
 
+        if (!this.plugin.Knowledge.IsReady)
+        {
+            return;
+        }
+
         UiFormat.DrawColoredText(UiFormat.ColorGold, "仓库预计用量");
         ImGui.SameLine(0f, UiTheme.Scaled(8f));
         if (ImGui.SmallButton(this.dashboardPreviewMode == OrganizationPlanMode.CrossRetainerReorganize

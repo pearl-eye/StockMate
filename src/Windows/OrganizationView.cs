@@ -104,7 +104,8 @@ internal sealed partial class OrganizationView
     private string cachedStartLabel = string.Empty;
     private string cachedSaddleBagHint = string.Empty;
     private string cachedPlanSummary = string.Empty;
-    private string cachedExecTabLabel = string.Empty;
+    private string cachedExecTabLabel = "预览与整理###OrgExecTab";
+    private readonly Dictionary<uint, OrganizationItemFact> cachedFacts = [];
     private int cachedAssignedCount;
     private bool hasAssignedRules;
     private (long Plan, string Search, string Rule, string Target)? cachedFilter;
@@ -166,7 +167,8 @@ internal sealed partial class OrganizationView
 
         var charKey = snapshot.CharacterKey;
         var rules = this.plugin.OrganizationRules.GetRules(charKey);
-        if (storageTargets.Count > 0)
+        var knowledgeReady = this.plugin.Knowledge.IsReady;
+        if (knowledgeReady && storageTargets.Count > 0)
         {
             this.EnsurePlansFresh(charKey, snapshot, storageTargets, rules);
         }
@@ -176,7 +178,9 @@ internal sealed partial class OrganizationView
         ImGui.SameLine(0f, UiTheme.Scaled(14f));
         UiFormat.DrawColoredText(
             UiFormat.ColorMuted,
-            $"规则 {rules.Count} 条  |  已分配仓库 {assignedStorageCount} / {storageTargets.Count}");
+            knowledgeReady
+                ? $"规则 {rules.Count} 条  |  已分配仓库 {assignedStorageCount} / {storageTargets.Count}"
+                : $"规则 {rules.Count} 条");
         ImGui.Spacing();
 
         if (storageTargets.Count == 0)
@@ -195,9 +199,9 @@ internal sealed partial class OrganizationView
             this.autoBell.Draw(this.plugin);
         }
 
-        if (!this.plugin.Knowledge.IsReady)
+        if (!knowledgeReady)
         {
-            UiFormat.DrawColoredText(UiFormat.ColorAccent, "正在读取材料用途，完成后将更新预览。");
+            UiFormat.DrawKnowledgeStatus(this.plugin.Knowledge);
         }
 
         if (!ImGui.BeginTabBar("StockMateOrgSubTabs"u8, ImGuiTabBarFlags.None))
@@ -217,7 +221,10 @@ internal sealed partial class OrganizationView
         if (ImGui.BeginTabItem(this.cachedExecTabLabel, flags))
         {
             ImGui.Spacing();
-            this.DrawExecutionTab(charKey, snapshot, storageTargets, rules);
+            if (knowledgeReady)
+            {
+                this.DrawExecutionTab(charKey, snapshot, storageTargets, rules);
+            }
             ImGui.EndTabItem();
         }
 
@@ -352,6 +359,12 @@ internal sealed partial class OrganizationView
         var effectiveSources = this.GetEffectiveSourceScopes(storageTargets);
         if (baseChanged || this.cachedEffectiveSources != effectiveSources)
         {
+            if (baseChanged)
+            {
+                // 整理计划、容量预览和白名单冲突检查共用本次解析的物品信息。
+                this.cachedFacts.Clear();
+            }
+
             this.cachedFullPlan = RetainerOrganizationPlanner.BuildPlan(
                 effectiveSources,
                 rules,
@@ -402,14 +415,11 @@ internal sealed partial class OrganizationView
 
         if (baseChanged || this.cachedDashMode != this.dashboardPreviewMode)
         {
-            this.cachedDashPlan = RetainerOrganizationPlanner.BuildPlan(
-                this.dashboardPreviewMode,
-                rules,
-                snapshot,
-                storageTargets,
-                this.ResolveItemFact,
-                includeBagInCrossRetainer: true,
-                resolveRuleTitle: this.FormatRuleTitle);
+            var dashboardSources = OrganizationSourceScopesHelper.FromPlanMode(this.dashboardPreviewMode, includeBagInCrossRetainer: true);
+            this.cachedDashPlan = dashboardSources == effectiveSources
+                ? this.cachedFullPlan
+                : RetainerOrganizationPlanner.BuildPlan(
+                    dashboardSources, rules, snapshot, storageTargets, this.ResolveItemFact, resolveRuleTitle: this.FormatRuleTitle);
             this.cachedDashMode = this.dashboardPreviewMode;
         }
 
@@ -424,6 +434,11 @@ internal sealed partial class OrganizationView
 
     private OrganizationItemFact ResolveItemFact(uint itemId)
     {
+        if (this.cachedFacts.TryGetValue(itemId, out var cached))
+        {
+            return cached;
+        }
+
         var meta = this.plugin.Inventory.GetItemMetadata(itemId);
         var profile = this.plugin.Knowledge.GetProfile(itemId);
         var autoEval = this.plugin.Knowledge.EvaluateItem(itemId, this.plugin.Policy);
@@ -455,7 +470,7 @@ internal sealed partial class OrganizationView
         var uiCategoryId = this.plugin.Knowledge.GetItemUiCategoryId(itemId);
         var specialSubtype = this.plugin.Knowledge.GetItemSpecialSubtype(itemId, profile.IsMaterialInScope);
 
-        return new OrganizationItemFact(
+        var fact = new OrganizationItemFact(
             itemId,
             displayName,
             meta.IconId,
@@ -477,6 +492,8 @@ internal sealed partial class OrganizationView
             SpecialWeaponGroup: profile.SpecialWeapon?.Group,
             SpecialWeaponRole: profile.SpecialWeapon?.Role,
             CanBeCollectable: meta.CanBeCollectable);
+        this.cachedFacts[itemId] = fact;
+        return fact;
     }
 
     private IEnumerable<uint> ResolveRuleSpecialWeaponItemIds(RetainerOrganizationRule rule)
