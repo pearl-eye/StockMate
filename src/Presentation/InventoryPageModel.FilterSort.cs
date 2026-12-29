@@ -11,6 +11,8 @@ namespace StockMate.Presentation;
 
 internal sealed partial class InventoryPageModel
 {
+    private readonly Dictionary<uint, List<InventoryRowViewModel>> rowsByMarketableItemId = [];
+
     public string MinDifficultyScoreText { get; set; } = string.Empty;
     public string MaxDifficultyScoreText { get; set; } = string.Empty;
     public MarketRowFilter MarketFilter { get; set; }
@@ -20,6 +22,144 @@ internal sealed partial class InventoryPageModel
     public int CheapMarketCount { get; private set; }
     internal (int Revision, int Settings, uint World) MarketSignature { get; set; }
     internal DateTimeOffset MarketExpiresAt { get; set; }
+
+    internal bool TryGetRowsByItemId(uint itemId, out List<InventoryRowViewModel> rows)
+        => this.rowsByMarketableItemId.TryGetValue(itemId, out rows!);
+
+    internal void ApplyRowMarketCountDelta(
+        bool isMaterialInScope,
+        RuleVerdict oldVerdict,
+        RuleVerdict newVerdict,
+        bool oldPromoted,
+        bool newPromoted,
+        bool oldCheap,
+        bool newCheap)
+    {
+        if (oldPromoted != newPromoted)
+        {
+            this.PromotedByMarketCount += newPromoted ? 1 : -1;
+        }
+
+        if (oldCheap != newCheap)
+        {
+            this.CheapMarketCount += newCheap ? 1 : -1;
+        }
+
+        if (oldVerdict == newVerdict)
+        {
+            return;
+        }
+
+        var allLow = this.stats.AllLowCount;
+        var allHigh = this.stats.AllHighCount;
+        var allPending = this.stats.AllPendingCount;
+        var matLow = this.stats.MaterialLowCount;
+        var matHigh = this.stats.MaterialHighCount;
+        var matPending = this.stats.MaterialPendingCount;
+
+        AdjustVerdictCounters(oldVerdict, -1, isMaterialInScope, ref allLow, ref allHigh, ref allPending, ref matLow, ref matHigh, ref matPending);
+        AdjustVerdictCounters(newVerdict, 1, isMaterialInScope, ref allLow, ref allHigh, ref allPending, ref matLow, ref matHigh, ref matPending);
+
+        this.stats = this.stats with
+        {
+            MaterialLowCount = matLow,
+            MaterialHighCount = matHigh,
+            MaterialPendingCount = matPending,
+            AllLowCount = allLow,
+            AllHighCount = allHigh,
+            AllPendingCount = allPending,
+        };
+    }
+
+    internal void NotifyMarketRowsUpdated(bool verdictChanged, bool marketFieldChanged, bool selectedChanged)
+    {
+        if (selectedChanged)
+        {
+            this.cachedSummaryRowsVersion = -1;
+        }
+
+        var needsFilterOrSort =
+            (verdictChanged && (this.verdictFilter != VerdictFilter.All || this.sortField == InventorySortField.Importance))
+            || (marketFieldChanged && (this.MarketFilter != MarketRowFilter.All || this.sortField >= InventorySortField.MarketUnitPrice));
+        if (needsFilterOrSort)
+        {
+            this.InvalidateVisibleCache();
+        }
+    }
+
+    private void RebuildMarketItemIndex(IReadOnlyList<InventoryRowViewModel> rows)
+    {
+        this.rowsByMarketableItemId.Clear();
+        for (var i = 0; i < rows.Count; i++)
+        {
+            var row = rows[i];
+            if (!row.IsMarketable)
+            {
+                continue;
+            }
+
+            if (!this.rowsByMarketableItemId.TryGetValue(row.ItemId, out var list))
+            {
+                list = new List<InventoryRowViewModel>(1);
+                this.rowsByMarketableItemId[row.ItemId] = list;
+            }
+
+            list.Add(row);
+        }
+    }
+
+    private void ClearMarketItemIndex() => this.rowsByMarketableItemId.Clear();
+
+    private void AdjustVerdictCounters(
+        RuleVerdict verdict,
+        int delta,
+        bool isMaterialInScope,
+        ref int allLow,
+        ref int allHigh,
+        ref int allPending,
+        ref int matLow,
+        ref int matHigh,
+        ref int matPending)
+    {
+        switch (verdict)
+        {
+            case RuleVerdict.LowDifficulty:
+                allLow += delta;
+                if (isMaterialInScope)
+                {
+                    matLow += delta;
+                }
+
+                break;
+
+            case RuleVerdict.HighDifficulty:
+                allHigh += delta;
+                if (isMaterialInScope)
+                {
+                    matHigh += delta;
+                }
+
+                break;
+
+            case RuleVerdict.PendingReview:
+                allPending += delta;
+                if (isMaterialInScope)
+                {
+                    matPending += delta;
+                }
+
+                break;
+
+            case RuleVerdict.PriorityKeep:
+                this.PriorityKeepCount += delta;
+                if (isMaterialInScope)
+                {
+                    this.MaterialPriorityKeepCount += delta;
+                }
+
+                break;
+        }
+    }
 
     public int UnselectDisposalHighValueWarningItems()
     {

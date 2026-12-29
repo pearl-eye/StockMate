@@ -2,17 +2,33 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Dalamud.Bindings.ImGui;
+using StockMate.Market;
 using StockMate.Presentation;
 
 namespace StockMate.Windows;
 
 internal sealed partial class InventoryView
 {
+    private const long VisibleScrollSettleMs = 150;
+
     private readonly HashSet<uint> visibleIds = [];
+    private readonly HashSet<uint> pendingVisibleIds = [];
     private readonly HashSet<uint> requestedIds = [];
+    private long visibleChangedAtTick;
     private long nextVisibleCheck;
     private uint requestedWorld;
     private int requestedRevision = -1;
+    private bool hasPendingVisibleChange;
+
+    public void OnDeactivated()
+    {
+        this.visibleIds.Clear();
+        this.pendingVisibleIds.Clear();
+        this.requestedIds.Clear();
+        this.hasPendingVisibleChange = false;
+        this.nextVisibleCheck = 0;
+        this.requestedRevision = -1;
+    }
 
     private void DrawMarketActions()
     {
@@ -73,10 +89,50 @@ internal sealed partial class InventoryView
         var market = this.plugin.Market;
         var world = this.plugin.Inventory.CurrentHomeWorldId;
         var now = Environment.TickCount64;
-        var changed = this.requestedWorld != world || !this.requestedIds.SetEquals(this.visibleIds);
-        if (!changed && this.requestedRevision == market.CacheRevision && now < this.nextVisibleCheck)
+        if (this.visibleIds.Count == 0)
         {
+            if (this.requestedIds.Count > 0 || this.hasPendingVisibleChange)
+            {
+                this.requestedIds.Clear();
+                this.pendingVisibleIds.Clear();
+                this.hasPendingVisibleChange = false;
+                market.CancelVisibleQueue();
+            }
+
             return;
+        }
+
+        var worldChanged = this.requestedWorld != world;
+        var itemsChanged = worldChanged || !this.requestedIds.SetEquals(this.visibleIds);
+        if (itemsChanged)
+        {
+            if (!worldChanged && this.requestedIds.Count > 0)
+            {
+                if (!this.hasPendingVisibleChange || !this.pendingVisibleIds.SetEquals(this.visibleIds))
+                {
+                    this.pendingVisibleIds.Clear();
+                    this.pendingVisibleIds.UnionWith(this.visibleIds);
+                    this.visibleChangedAtTick = now;
+                    this.hasPendingVisibleChange = true;
+                    return;
+                }
+
+                if (now - this.visibleChangedAtTick < VisibleScrollSettleMs)
+                {
+                    return;
+                }
+            }
+
+            this.hasPendingVisibleChange = false;
+            this.pendingVisibleIds.Clear();
+        }
+        else
+        {
+            this.hasPendingVisibleChange = false;
+            if (this.requestedRevision == market.CacheRevision && now < this.nextVisibleCheck)
+            {
+                return;
+            }
         }
 
         this.nextVisibleCheck = now + 2000;
@@ -84,16 +140,28 @@ internal sealed partial class InventoryView
         this.requestedRevision = market.CacheRevision;
         this.requestedIds.Clear();
         this.requestedIds.UnionWith(this.visibleIds);
+
         var config = this.plugin.Configuration.Market;
+        var normalizedWorld = MarketWorldCatalog.Normalize(world);
         var utc = DateTimeOffset.UtcNow;
+        var needsFetch = false;
         foreach (var id in this.visibleIds)
         {
             if (!market.TryGetPrice(id, world, out var price) || price == null
-                || price.QueriedWorldId.GetValueOrDefault() != world || price.IsExpired(utc, config))
+                || price.QueriedWorldId != normalizedWorld || price.IsExpired(utc, config))
             {
-                market.RequestVisiblePrices(this.visibleIds, world);
+                needsFetch = true;
                 break;
             }
+        }
+
+        if (needsFetch)
+        {
+            market.RequestVisiblePrices(this.visibleIds, world);
+        }
+        else
+        {
+            market.CancelVisibleQueue();
         }
     }
 }

@@ -390,6 +390,7 @@ internal sealed partial class InventoryPageModel
 
         this.scopeContainers = containers;
         this.allRows = rows;
+        this.RebuildMarketItemIndex(rows);
         this.stats = new InventorySummaryStats(
             containers.Count,
             freshContainers,
@@ -443,6 +444,7 @@ internal sealed partial class InventoryPageModel
         this.cachedSnapshotRev = -1;
         this.scopeContainers = [];
         this.allRows = [];
+        this.ClearMarketItemIndex();
         this.retainerOptions = [];
         this.stats = default;
         this.UpdateMarketCounts([]);
