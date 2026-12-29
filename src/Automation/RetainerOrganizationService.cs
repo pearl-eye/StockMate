@@ -7,20 +7,7 @@ using static StockMate.Automation.AutomationTimings;
 
 namespace StockMate.Automation;
 
-public enum OrganizationExecStatus
-{
-    Idle = 0,
-    Running = 1,
-    Completed = 2,
-    Stopped = 3,
-    Aborted = 4,
-}
-
-/// <summary>
-/// 雇员分仓整理执行器：支持「背包物品入仓」与「跨雇员自动重整」。
-/// 通过 MoveItemSlot 执行移动，支持同规则多雇员满仓顺延、背包空位余量分批中转，
-/// 并保护未被选中的玩家背包同类槽位不被存入。
-/// </summary>
+/// <summary>校验选中计划并在 Framework 线程执行，未运行时不订阅每帧更新。</summary>
 public sealed partial class RetainerOrganizationService : IDisposable
 {
     private const double RetainerSortSettleSeconds = 0.80d;
