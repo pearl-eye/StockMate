@@ -24,6 +24,9 @@
     <Compile Include="../../src/Inventory/InventoryLifecycleCoordinator.cs" />
     <Compile Include="../../src/Inventory/InventoryLifecycleCoordinator.Equipment.cs" />
     <Compile Include="../../src/Inventory/InventoryLifecycleCoordinator.Persistence.cs" />
+    <Compile Include="../../src/Inventory/InventoryCacheManagementModel.cs" />
+    <Compile Include="../../src/Inventory/InventoryCacheManagementService.cs" />
+    <Compile Include="../../src/Inventory/InventoryCacheManagementService.Query.cs" />
     <Compile Include="../../src/Inventory/RetainerScanInfo.cs" />
     <Compile Include="../../src/Inventory/AutoScanRetainerTarget.cs" />
     <Compile Include="../../src/Inventory/InventoryLiveContextCache.cs" />
