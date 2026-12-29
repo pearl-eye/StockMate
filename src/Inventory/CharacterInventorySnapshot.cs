@@ -51,6 +51,95 @@ public sealed class CharacterInventorySnapshot
 
     /// <summary>已缓存的成就非入柜已解锁道具 ID 列表（升序排列）。</summary>
     public List<uint> UnlockedAchievementItemIds { get; set; } = [];
+
+    public CharacterInventorySnapshot CreateDetachedSnapshot()
+    {
+        var containers = new List<ContainerSnapshot>(this.Containers.Count);
+        for (var i = 0; i < this.Containers.Count; i++)
+        {
+            var container = this.Containers[i];
+            if (container is not null)
+            {
+                containers.Add(container);
+            }
+        }
+
+        var equipped = new Dictionary<string, RetainerEquippedSnapshot>(this.RetainerEquippedByKey.Count, StringComparer.Ordinal);
+        foreach (var (key, value) in this.RetainerEquippedByKey)
+        {
+            if (!string.IsNullOrWhiteSpace(key) && value is not null)
+            {
+                equipped[key] = value;
+            }
+        }
+
+        return new CharacterInventorySnapshot
+        {
+            CharacterKey = this.CharacterKey,
+            CharacterName = this.CharacterName,
+            UpdatedAtUtc = this.UpdatedAtUtc,
+            Containers = containers,
+            ArmoireScannedAtUtc = this.ArmoireScannedAtUtc,
+            ArmoireCabinetRowIds = this.ArmoireCabinetRowIds,
+            GlamourDresserScannedAtUtc = this.GlamourDresserScannedAtUtc,
+            GlamourDresserItemIds = this.GlamourDresserItemIds,
+            RetainerEquippedByKey = equipped,
+            AchievementsScannedAtUtc = this.AchievementsScannedAtUtc,
+            CompletedAchievementIds = this.CompletedAchievementIds,
+            AchievementRewardBitmapBase64 = this.AchievementRewardBitmapBase64,
+            ArmoryScannedAtUtc = this.ArmoryScannedAtUtc,
+            ArmoryAndEquippedItemIds = this.ArmoryAndEquippedItemIds,
+            UnlockedActionsScannedAtUtc = this.UnlockedActionsScannedAtUtc,
+            UnlockedAchievementItemIds = this.UnlockedAchievementItemIds,
+        };
+    }
+
+    public CharacterInventorySnapshot CreateDeepClone()
+    {
+        var containers = new List<ContainerSnapshot>(this.Containers.Count);
+        for (var i = 0; i < this.Containers.Count; i++)
+        {
+            var container = this.Containers[i];
+            if (container is not null)
+            {
+                containers.Add(container.CreateDeepClone());
+            }
+        }
+
+        var equipped = new Dictionary<string, RetainerEquippedSnapshot>(this.RetainerEquippedByKey.Count, StringComparer.Ordinal);
+        foreach (var (key, value) in this.RetainerEquippedByKey)
+        {
+            if (!string.IsNullOrWhiteSpace(key) && value is not null)
+            {
+                equipped[key] = new RetainerEquippedSnapshot
+                {
+                    RetainerName = value.RetainerName,
+                    ScannedAtUtc = value.ScannedAtUtc,
+                    ItemIds = [.. value.ItemIds],
+                };
+            }
+        }
+
+        return new CharacterInventorySnapshot
+        {
+            CharacterKey = this.CharacterKey,
+            CharacterName = this.CharacterName,
+            UpdatedAtUtc = this.UpdatedAtUtc,
+            Containers = containers,
+            ArmoireScannedAtUtc = this.ArmoireScannedAtUtc,
+            ArmoireCabinetRowIds = [.. this.ArmoireCabinetRowIds],
+            GlamourDresserScannedAtUtc = this.GlamourDresserScannedAtUtc,
+            GlamourDresserItemIds = [.. this.GlamourDresserItemIds],
+            RetainerEquippedByKey = equipped,
+            AchievementsScannedAtUtc = this.AchievementsScannedAtUtc,
+            CompletedAchievementIds = [.. this.CompletedAchievementIds],
+            AchievementRewardBitmapBase64 = this.AchievementRewardBitmapBase64,
+            ArmoryScannedAtUtc = this.ArmoryScannedAtUtc,
+            ArmoryAndEquippedItemIds = [.. this.ArmoryAndEquippedItemIds],
+            UnlockedActionsScannedAtUtc = this.UnlockedActionsScannedAtUtc,
+            UnlockedAchievementItemIds = [.. this.UnlockedAchievementItemIds],
+        };
+    }
 }
 
 /// <summary>

@@ -281,7 +281,8 @@ public static class StackFragmentationAnalyzer
     public static StackFragmentationReport Analyze(
         CharacterInventorySnapshot? snapshot,
         Func<uint, ItemMetadata> resolveMetadata,
-        IReadOnlyDictionary<string, (int SortOrder, string Name)>? liveRetainerMap = null)
+        IReadOnlyDictionary<string, (int SortOrder, string Name)>? liveRetainerMap = null,
+        InventoryLiveContext? liveContext = null)
     {
         if (snapshot is null || snapshot.Containers.Count == 0)
         {
@@ -293,11 +294,29 @@ public static class StackFragmentationAnalyzer
 
         foreach (var container in snapshot.Containers)
         {
+            if (liveContext is not null)
+            {
+                var availability = InventoryValidityEvaluator.EvaluateAvailability(
+                    container.Scope,
+                    container.RetainerKey,
+                    liveContext);
+                if (!InventoryValidityEvaluator.CanIncludeInActiveStock(availability))
+                {
+                    continue;
+                }
+            }
+
             var (locKey, locName, locOrder) = ResolveLocation(container, liveRetainerMap);
 
             foreach (var stack in container.Items)
             {
-                if (stack.ItemId == 0 || stack.Quantity <= 0)
+                if (stack.ItemId == 0 || stack.Quantity <= 0 || stack.IsCollectable)
+                {
+                    continue;
+                }
+
+                var metaCheck = resolveMetadata(stack.ItemId);
+                if (InventoryValidityEvaluator.IsStackEffectivelyCollectable(stack, metaCheck))
                 {
                     continue;
                 }

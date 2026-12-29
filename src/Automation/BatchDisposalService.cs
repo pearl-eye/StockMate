@@ -536,6 +536,7 @@ public sealed partial class BatchDisposalService : IDisposable
 
     private void CompleteRetainerTask()
     {
+        this.inventory.RequestImmediateRefresh();
         this.inventory.FlushSaveNow();
         var gilPart = this.activeAction == BatchDisposalAction.SellToNpcForGil
             ? $"，预计获得 {this.EstimatedGilGained.ToString("N0", CultureInfo.InvariantCulture)} 金币"
@@ -551,6 +552,10 @@ public sealed partial class BatchDisposalService : IDisposable
         this.Status = status;
         this.state = ExecState.Idle;
         this.inventory.SuspendPassiveRetainerScan = false;
+        if (status != BatchDisposalStatus.Completed && this.CompletedSlots > 0)
+        {
+            this.inventory.RequestImmediateRefresh();
+        }
         this.CurrentStepDescription = status switch
         {
             BatchDisposalStatus.Completed => "已完成",

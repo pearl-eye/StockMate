@@ -253,9 +253,10 @@ public sealed class StockMateIpcProvider : IDisposable
         }
 
         var wantedSet = new HashSet<uint>(requestedIds.Where(static id => id != 0));
+        var liveContext = inventory.GetLiveContext();
         var liveRetainers = inventory.GetRetainers();
         var hasFreshRetainerScan = StockMateIpcPlanner.ComputeHasFreshRetainerScan(
-            snapshot, liveRetainers, inventory.SessionStartedAtUtc);
+            snapshot, liveRetainers, inventory.SessionStartedAtUtc, liveContext.RetainerListReady);
 
         if (wantedSet.Count == 0)
         {
@@ -266,24 +267,31 @@ public sealed class StockMateIpcProvider : IDisposable
         var hasLiveBag = this.TryReadLiveScopedCounts(InventoryScope.PlayerBag, BagTypes, wantedSet, liveBag);
 
         var liveArmory = new Dictionary<uint, int>();
-        foreach (var type in ArmoryTypes)
+        var hasLiveArmory = InventoryScanService.AreAllArmoryAndEquippedLoaded();
+        if (hasLiveArmory)
         {
-            foreach (var item in this.gameInventory.GetInventoryItems(type))
+            foreach (var type in ArmoryTypes)
             {
-                if (item.IsEmpty || item.Quantity <= 0 || !wantedSet.Contains(item.BaseItemId))
+                foreach (var item in this.gameInventory.GetInventoryItems(type))
                 {
-                    continue;
-                }
+                    if (item.IsEmpty || item.Quantity <= 0 || !wantedSet.Contains(item.BaseItemId))
+                    {
+                        continue;
+                    }
 
-                liveArmory[item.BaseItemId] = liveArmory.GetValueOrDefault(item.BaseItemId) + item.Quantity;
+                    liveArmory[item.BaseItemId] = liveArmory.GetValueOrDefault(item.BaseItemId) + item.Quantity;
+                }
             }
         }
 
         var liveSaddle = new Dictionary<uint, (int Nq, int Hq)>();
         var hasLiveSaddle = this.TryReadLiveScopedCounts(InventoryScope.SaddleBag, SaddleTypes, wantedSet, liveSaddle);
-        var hasLivePremiumSaddle = this.TryReadLiveScopedCounts(InventoryScope.PremiumSaddleBag, PremiumSaddleTypes, wantedSet, liveSaddle);
+        var hasLivePremiumSaddle = liveContext.PremiumSaddleBagAvailable != false
+            && this.TryReadLiveScopedCounts(InventoryScope.PremiumSaddleBag, PremiumSaddleTypes, wantedSet, liveSaddle);
 
         var liveRetainerEquipped = new HashSet<uint>();
+        var hasLiveRetainerEquipped = false;
+        string? liveRetainerEquippedKey = null;
         IpcLiveRetainerOverride? liveActiveRetainer = null;
         if (inventory.ActiveRetainerId != 0 && !string.IsNullOrEmpty(inventory.ActiveRetainerKey))
         {
@@ -291,7 +299,8 @@ public sealed class StockMateIpcProvider : IDisposable
             var retEq = invManager != null
                 ? invManager->GetInventoryContainer((InventoryType)GameInventoryType.RetainerEquippedItems)
                 : null;
-            if (retEq != null && (retEq->IsLoaded || (retEq->Items != null && retEq->Size > 0)))
+            var retEqLoaded = retEq != null && retEq->IsLoaded;
+            if (retEqLoaded || (retEq != null && retEq->Items != null && retEq->Size > 0))
             {
                 foreach (var item in this.gameInventory.GetInventoryItems(GameInventoryType.RetainerEquippedItems))
                 {
@@ -299,6 +308,12 @@ public sealed class StockMateIpcProvider : IDisposable
                     {
                         liveRetainerEquipped.Add(item.BaseItemId);
                     }
+                }
+
+                if (retEqLoaded || liveRetainerEquipped.Count > 0)
+                {
+                    hasLiveRetainerEquipped = true;
+                    liveRetainerEquippedKey = inventory.ActiveRetainerKey;
                 }
             }
 
@@ -364,10 +379,14 @@ public sealed class StockMateIpcProvider : IDisposable
                     hasLiveSaddle,
                     hasLivePremiumSaddle,
                     liveRetainerEquipped.Contains(id),
-                    ownership.IsInArmoire(id) || ownership.IsInGlamourDresser(id));
+                    ownership.IsInArmoire(id) || ownership.IsInGlamourDresser(id),
+                    hasLiveArmory,
+                    hasLiveRetainerEquipped,
+                    liveRetainerEquippedKey);
             },
             liveRetainerMap,
-            liveActiveRetainer);
+            liveActiveRetainer,
+            liveContext);
 
         return StockMateIpcJson.Serialize(response);
     }

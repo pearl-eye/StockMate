@@ -475,7 +475,8 @@ internal sealed partial class OrganizationView
             SpecialSubtype: specialSubtype,
             WhitelistGroupIds: manual?.IsProtected == true ? manual.GroupIds : null,
             SpecialWeaponGroup: profile.SpecialWeapon?.Group,
-            SpecialWeaponRole: profile.SpecialWeapon?.Role);
+            SpecialWeaponRole: profile.SpecialWeapon?.Role,
+            CanBeCollectable: meta.CanBeCollectable);
     }
 
     private IEnumerable<uint> ResolveRuleSpecialWeaponItemIds(RetainerOrganizationRule rule)

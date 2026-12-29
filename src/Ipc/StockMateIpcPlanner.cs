@@ -17,7 +17,10 @@ public readonly record struct IpcLiveContainerCounts(
     bool HasLiveSaddleBag,
     bool HasLivePremiumSaddleBag,
     bool LiveRetainerEquipped,
-    bool GlamourOrArmoire);
+    bool GlamourOrArmoire,
+    bool HasLiveArmory = true,
+    bool HasLiveRetainerEquipped = false,
+    string? LiveRetainerEquippedKey = null);
 
 public sealed record IpcLiveRetainerOverride(
     string RetainerKey,
@@ -73,7 +76,8 @@ public static class StockMateIpcPlanner
         IReadOnlyList<IpcWithdrawItemRequest> requests,
         CharacterInventorySnapshot? snapshot,
         Func<uint, ItemMetadata> resolveMetadata,
-        IReadOnlyDictionary<(InventoryScope Scope, uint ItemId), (int Nq, int Hq)>? liveSaddleOverrides = null)
+        IReadOnlyDictionary<(InventoryScope Scope, uint ItemId), (int Nq, int Hq)>? liveSaddleOverrides = null,
+        InventoryLiveContext? liveContext = null)
     {
         var tasks = new List<SaddleBagWithdrawTask>();
         if (requests.Count == 0)
@@ -81,7 +85,7 @@ public static class StockMateIpcPlanner
             return tasks;
         }
 
-        var saddleCounts = CollectSaddleCounts(snapshot, liveSaddleOverrides);
+        var saddleCounts = CollectSaddleCounts(snapshot, liveSaddleOverrides, liveContext);
         foreach (var req in requests)
         {
             if (!req.IncludeSaddleBag || req.ItemId <= 19 || req.Quantity <= 0)
@@ -96,7 +100,19 @@ public static class StockMateIpcPlanner
 
             foreach (var scope in new[] { InventoryScope.SaddleBag, InventoryScope.PremiumSaddleBag })
             {
-                if (remaining <= 0 || !saddleCounts.TryGetValue((scope, req.ItemId), out var counts))
+                if (remaining <= 0)
+                {
+                    continue;
+                }
+
+                if (liveContext is not null
+                    && !InventoryValidityEvaluator.CanIncludeInActiveStock(
+                        InventoryValidityEvaluator.EvaluateAvailability(scope, null, liveContext)))
+                {
+                    continue;
+                }
+
+                if (!saddleCounts.TryGetValue((scope, req.ItemId), out var counts))
                 {
                     continue;
                 }
@@ -122,7 +138,8 @@ public static class StockMateIpcPlanner
         Func<uint, ItemMetadata> resolveMetadata,
         IReadOnlyDictionary<string, (int SortOrder, string Name)>? liveRetainerMap = null,
         IReadOnlyDictionary<(uint ItemId, bool RequireHq), int>? satisfiedQuantities = null,
-        IpcLiveRetainerOverride? liveActiveRetainer = null)
+        IpcLiveRetainerOverride? liveActiveRetainer = null,
+        InventoryLiveContext? liveContext = null)
     {
         var tasks = new List<RecipeWithdrawTask>();
         if (requests.Count == 0)
@@ -130,7 +147,7 @@ public static class StockMateIpcPlanner
             return tasks;
         }
 
-        var retainerStock = CollectRetainerCounts(snapshot, liveRetainerMap, liveActiveRetainer);
+        var retainerStock = CollectRetainerCounts(snapshot, liveRetainerMap, liveActiveRetainer, filterIds: null, liveContext);
         foreach (var req in requests)
         {
             if (req.ItemId <= 19 || req.Quantity <= 0)
@@ -190,30 +207,50 @@ public static class StockMateIpcPlanner
     public static bool ComputeHasFreshRetainerScan(
         CharacterInventorySnapshot? snapshot,
         IReadOnlyList<RetainerScanInfo> liveRetainers,
-        DateTime sessionStartedAtUtc)
+        DateTime sessionStartedAtUtc,
+        bool retainerListReady = false)
     {
         if (snapshot is null)
         {
             return false;
         }
 
-        if (liveRetainers.Count > 0)
+        if (liveRetainers.Count > 0 || retainerListReady)
         {
             var available = liveRetainers.Where(static r => r.IsAvailable).ToList();
-            return available.Count == 0 || available.All(static r => r.IsScannedThisSession);
+            if (available.Count == 0)
+            {
+                return true;
+            }
+
+            var liveMap = liveRetainers.ToDictionary(
+                static r => r.RetainerKey,
+                static r => new LiveRetainerState(r.RetainerKey, r.Name, r.SortOrder, r.IsAvailable),
+                StringComparer.Ordinal);
+            var ctx = new InventoryLiveContext
+            {
+                SessionStartedAtUtc = sessionStartedAtUtc,
+                RetainerListReady = true,
+                LiveRetainers = liveMap,
+            };
+
+            return available.All(r =>
+                r.IsScannedThisSession
+                && InventoryValidityEvaluator.EvaluateLogicalContainer(snapshot, InventoryScope.Retainer, r.RetainerKey, ctx).IsScannedThisSession);
         }
 
-        var retainerContainers = snapshot.Containers
+        var retainerKeys = snapshot.Containers
             .Where(static c => c.Scope == InventoryScope.Retainer && !string.IsNullOrEmpty(c.RetainerKey))
+            .Select(static c => c.RetainerKey!)
+            .Distinct(StringComparer.Ordinal)
             .ToList();
-        if (retainerContainers.Count == 0)
+        if (retainerKeys.Count == 0)
         {
             return false;
         }
 
-        return retainerContainers
-            .GroupBy(static c => c.RetainerKey!, StringComparer.Ordinal)
-            .All(group => group.Max(static c => c.LastScannedAtUtc) >= sessionStartedAtUtc);
+        // 雇员列表尚未就绪前，历史雇员的可用性与新鲜度均处于未确认状态。
+        return false;
     }
 
     public static IpcQueryItemsResponse BuildQueryItemsResponse(
@@ -223,7 +260,8 @@ public static class StockMateIpcPlanner
         CharacterInventorySnapshot? snapshot,
         Func<uint, IpcLiveContainerCounts> getLiveCounts,
         IReadOnlyDictionary<string, (int SortOrder, string Name)>? liveRetainerMap = null,
-        IpcLiveRetainerOverride? liveActiveRetainer = null)
+        IpcLiveRetainerOverride? liveActiveRetainer = null,
+        InventoryLiveContext? liveContext = null)
     {
         if (!characterReady)
         {
@@ -248,12 +286,25 @@ public static class StockMateIpcPlanner
         var bagSnap = new Dictionary<uint, (int Nq, int Hq)>();
         var saddleSnap = new Dictionary<uint, (int Nq, int Hq)>();
         var premiumSaddleSnap = new Dictionary<uint, (int Nq, int Hq)>();
-        var retainerEquippedSnap = new HashSet<uint>();
+        var armorySnap = new HashSet<uint>();
+        var retainerEquippedSnapByKey = new Dictionary<string, HashSet<uint>>(StringComparer.Ordinal);
 
         if (snapshot is not null)
         {
             foreach (var container in snapshot.Containers)
             {
+                if (liveContext is not null)
+                {
+                    var availability = InventoryValidityEvaluator.EvaluateAvailability(
+                        container.Scope,
+                        container.RetainerKey,
+                        liveContext);
+                    if (!InventoryValidityEvaluator.CanIncludeInActiveStock(availability))
+                    {
+                        continue;
+                    }
+                }
+
                 var target = container.Scope switch
                 {
                     InventoryScope.PlayerBag => bagSnap,
@@ -277,25 +328,49 @@ public static class StockMateIpcPlanner
                 }
             }
 
+            if (snapshot.ArmoryScannedAtUtc != default)
+            {
+                foreach (var armoryId in snapshot.ArmoryAndEquippedItemIds)
+                {
+                    if (seen.Contains(armoryId))
+                    {
+                        armorySnap.Add(armoryId);
+                    }
+                }
+            }
+
             foreach (var (retKey, equipped) in snapshot.RetainerEquippedByKey)
             {
-                if (liveActiveRetainer is not null
-                    && string.Equals(retKey, liveActiveRetainer.RetainerKey, StringComparison.Ordinal))
+                if (liveContext is not null)
                 {
-                    continue;
+                    var availability = InventoryValidityEvaluator.EvaluateAvailability(
+                        InventoryScope.Retainer,
+                        retKey,
+                        liveContext);
+                    if (!InventoryValidityEvaluator.CanIncludeInActiveStock(availability))
+                    {
+                        continue;
+                    }
                 }
 
+                HashSet<uint>? set = null;
                 foreach (var itemId in equipped.ItemIds)
                 {
                     if (seen.Contains(itemId))
                     {
-                        retainerEquippedSnap.Add(itemId);
+                        set ??= [];
+                        set.Add(itemId);
                     }
+                }
+
+                if (set is not null)
+                {
+                    retainerEquippedSnapByKey[retKey] = set;
                 }
             }
         }
 
-        var retainers = CollectRetainerCounts(snapshot, liveRetainerMap, liveActiveRetainer, seen);
+        var retainers = CollectRetainerCounts(snapshot, liveRetainerMap, liveActiveRetainer, seen, liveContext);
         var entries = new List<IpcQueryItemEntry>(uniqueIds.Count);
         foreach (var itemId in uniqueIds)
         {
@@ -304,20 +379,28 @@ public static class StockMateIpcPlanner
                 ? (live.BagNq, live.BagHq)
                 : bagSnap.GetValueOrDefault(itemId);
 
+            var armory = live.HasLiveArmory
+                ? live.Armory
+                : (armorySnap.Contains(itemId) ? 1 : 0);
+
+            var includePremiumSaddle = liveContext is null
+                || InventoryValidityEvaluator.CanIncludeInActiveStock(
+                    InventoryValidityEvaluator.EvaluateAvailability(InventoryScope.PremiumSaddleBag, null, liveContext));
+
             int saddleNq;
             int saddleHq;
-            if (live.HasLiveSaddleBag && live.HasLivePremiumSaddleBag)
+            if (live.HasLiveSaddleBag && (live.HasLivePremiumSaddleBag || !includePremiumSaddle))
             {
                 saddleNq = live.SaddleBagNq;
                 saddleHq = live.SaddleBagHq;
             }
             else if (live.HasLiveSaddleBag)
             {
-                var prem = premiumSaddleSnap.GetValueOrDefault(itemId);
+                var prem = includePremiumSaddle ? premiumSaddleSnap.GetValueOrDefault(itemId) : default;
                 saddleNq = live.SaddleBagNq + prem.Nq;
                 saddleHq = live.SaddleBagHq + prem.Hq;
             }
-            else if (live.HasLivePremiumSaddleBag)
+            else if (live.HasLivePremiumSaddleBag && includePremiumSaddle)
             {
                 var std = saddleSnap.GetValueOrDefault(itemId);
                 saddleNq = std.Nq + live.SaddleBagNq;
@@ -326,7 +409,7 @@ public static class StockMateIpcPlanner
             else
             {
                 var std = saddleSnap.GetValueOrDefault(itemId);
-                var prem = premiumSaddleSnap.GetValueOrDefault(itemId);
+                var prem = includePremiumSaddle ? premiumSaddleSnap.GetValueOrDefault(itemId) : default;
                 saddleNq = std.Nq + prem.Nq;
                 saddleHq = std.Hq + prem.Hq;
             }
@@ -346,12 +429,31 @@ public static class StockMateIpcPlanner
                 retainerEntries.Add(new IpcRetainerItemEntry(ret.Name, c.Nq, c.Hq));
             }
 
-            var retainerEquipped = live.LiveRetainerEquipped || retainerEquippedSnap.Contains(itemId);
+            var skipEquippedKey = live.HasLiveRetainerEquipped
+                ? (live.LiveRetainerEquippedKey ?? liveActiveRetainer?.RetainerKey)
+                : null;
+            var cachedEquipped = false;
+            foreach (var (retKey, ids) in retainerEquippedSnapByKey)
+            {
+                if (!string.IsNullOrEmpty(skipEquippedKey)
+                    && string.Equals(retKey, skipEquippedKey, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                if (ids.Contains(itemId))
+                {
+                    cachedEquipped = true;
+                    break;
+                }
+            }
+
+            var retainerEquipped = live.LiveRetainerEquipped || cachedEquipped;
             entries.Add(new IpcQueryItemEntry(
                 itemId,
                 bagNq,
                 bagHq,
-                live.Armory,
+                armory,
                 saddleNq,
                 saddleHq,
                 retainerNq,
@@ -403,7 +505,8 @@ public static class StockMateIpcPlanner
 
     private static Dictionary<(InventoryScope Scope, uint ItemId), (int Nq, int Hq)> CollectSaddleCounts(
         CharacterInventorySnapshot? snapshot,
-        IReadOnlyDictionary<(InventoryScope Scope, uint ItemId), (int Nq, int Hq)>? liveOverrides)
+        IReadOnlyDictionary<(InventoryScope Scope, uint ItemId), (int Nq, int Hq)>? liveOverrides,
+        InventoryLiveContext? liveContext = null)
     {
         var map = new Dictionary<(InventoryScope Scope, uint ItemId), (int Nq, int Hq)>();
         var overriddenScopes = new HashSet<InventoryScope>();
@@ -411,6 +514,13 @@ public static class StockMateIpcPlanner
         {
             foreach (var (key, value) in liveOverrides)
             {
+                if (liveContext is not null
+                    && !InventoryValidityEvaluator.CanIncludeInActiveStock(
+                        InventoryValidityEvaluator.EvaluateAvailability(key.Scope, null, liveContext)))
+                {
+                    continue;
+                }
+
                 overriddenScopes.Add(key.Scope);
                 map[key] = value;
             }
@@ -425,6 +535,13 @@ public static class StockMateIpcPlanner
         {
             if (container.Scope is not (InventoryScope.SaddleBag or InventoryScope.PremiumSaddleBag)
                 || overriddenScopes.Contains(container.Scope))
+            {
+                continue;
+            }
+
+            if (liveContext is not null
+                && !InventoryValidityEvaluator.CanIncludeInActiveStock(
+                    InventoryValidityEvaluator.EvaluateAvailability(container.Scope, null, liveContext)))
             {
                 continue;
             }
@@ -455,7 +572,8 @@ public static class StockMateIpcPlanner
         CharacterInventorySnapshot? snapshot,
         IReadOnlyDictionary<string, (int SortOrder, string Name)>? liveRetainerMap,
         IpcLiveRetainerOverride? liveActiveRetainer,
-        HashSet<uint>? filterIds = null)
+        HashSet<uint>? filterIds = null,
+        InventoryLiveContext? liveContext = null)
     {
         var byKey = new Dictionary<string, RetainerStockAggregate>(StringComparer.Ordinal);
         if (liveActiveRetainer is not null && !string.IsNullOrEmpty(liveActiveRetainer.RetainerKey))
@@ -485,6 +603,13 @@ public static class StockMateIpcPlanner
                     continue;
                 }
 
+                if (liveContext is not null
+                    && !InventoryValidityEvaluator.CanIncludeInActiveStock(
+                        InventoryValidityEvaluator.EvaluateAvailability(InventoryScope.Retainer, container.RetainerKey, liveContext)))
+                {
+                    continue;
+                }
+
                 if (liveActiveRetainer is not null
                     && string.Equals(container.RetainerKey, liveActiveRetainer.RetainerKey, StringComparison.Ordinal))
                 {
@@ -495,7 +620,15 @@ public static class StockMateIpcPlanner
                 {
                     var name = container.RetainerName ?? container.RetainerKey;
                     var order = container.RetainerOrder ?? int.MaxValue;
-                    if (liveRetainerMap is not null && liveRetainerMap.TryGetValue(container.RetainerKey, out var liveInfo))
+                    if (liveContext?.LiveRetainers is not null && liveContext.LiveRetainers.TryGetValue(container.RetainerKey, out var liveState))
+                    {
+                        order = liveState.SortOrder;
+                        if (!string.IsNullOrWhiteSpace(liveState.Name))
+                        {
+                            name = liveState.Name;
+                        }
+                    }
+                    else if (liveRetainerMap is not null && liveRetainerMap.TryGetValue(container.RetainerKey, out var liveInfo))
                     {
                         order = liveInfo.SortOrder;
                         if (!string.IsNullOrWhiteSpace(liveInfo.Name))

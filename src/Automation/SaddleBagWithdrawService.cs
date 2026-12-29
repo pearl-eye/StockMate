@@ -364,6 +364,7 @@ public sealed class SaddleBagWithdrawService : IDisposable
     {
         if (!this.work.TryPeek(out var task))
         {
+            this.inventory.TryRefreshPlayerAndSaddleBagsNow();
             this.BeginGate(SaddleBagTarget.CloseSaddleBag, now);
             return;
         }
@@ -481,6 +482,7 @@ public sealed class SaddleBagWithdrawService : IDisposable
         this.taskLog.AppendLog(this.LastSummaryMessage);
         if (!this.disposed)
         {
+            this.inventory.RequestImmediateRefresh();
             this.chatGui.Print($"[StockMate] {this.LastSummaryMessage}");
         }
     }

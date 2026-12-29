@@ -196,10 +196,20 @@ public sealed class CharacterItemOwnershipReader
 
         if (this.inventory.IsLoggedIn)
         {
-            // 1) 实时已装备 + 兵装库（同步更新持久化缓存；若容器瞬时未就绪则回退缓存）
+            var liveContext = this.inventory.GetLiveContext();
+
+            // 1) 实时已装备 + 兵装库（全部容器均已加载时才写回缓存，任一容器未就绪时结合缓存避免覆盖）
             var allLiveArmoryIds = new HashSet<uint>();
+            var allArmoryLoaded = true;
+            var loadedLiveItemIds = new HashSet<uint>();
             foreach (var (type, label) in LiveHeldContainers)
             {
+                if (!InventoryScanService.IsContainerLoaded(type))
+                {
+                    allArmoryLoaded = false;
+                    continue;
+                }
+
                 var items = this.gameInventory.GetInventoryItems(type);
                 foreach (var item in items)
                 {
@@ -215,6 +225,7 @@ public sealed class CharacterItemOwnershipReader
                     }
 
                     allLiveArmoryIds.Add(itemId);
+                    loadedLiveItemIds.Add(itemId);
                     if (filterItemIds is null || filterItemIds.Contains(itemId))
                     {
                         AddLocation(locations, itemId, label);
@@ -225,25 +236,28 @@ public sealed class CharacterItemOwnershipReader
 
             if (snapshot is not null)
             {
-                if (allLiveArmoryIds.Count > 0)
+                if (allArmoryLoaded)
                 {
                     var sortedArmory = allLiveArmoryIds.ToList();
                     sortedArmory.Sort();
                     if (snapshot.ArmoryScannedAtUtc == default
-                        || (nowUtc - snapshot.ArmoryScannedAtUtc).TotalSeconds >= 120.0d
+                        || snapshot.ArmoryScannedAtUtc < this.inventory.SessionStartedAtUtc
                         || !snapshot.ArmoryAndEquippedItemIds.SequenceEqual(sortedArmory))
                     {
+                        var effectiveNow = nowUtc >= this.inventory.SessionStartedAtUtc ? nowUtc : this.inventory.SessionStartedAtUtc;
                         snapshot.ArmoryAndEquippedItemIds = sortedArmory;
-                        snapshot.ArmoryScannedAtUtc = nowUtc;
-                        snapshot.UpdatedAtUtc = nowUtc;
-                        this.inventory.MarkSnapshotModified(nowUtc);
+                        snapshot.ArmoryScannedAtUtc = effectiveNow;
+                        snapshot.UpdatedAtUtc = effectiveNow;
+                        this.inventory.MarkSnapshotModified(effectiveNow);
                     }
                 }
                 else if (snapshot.ArmoryScannedAtUtc != default && snapshot.ArmoryAndEquippedItemIds.Count > 0)
                 {
                     foreach (var cachedId in snapshot.ArmoryAndEquippedItemIds)
                     {
-                        if (cachedId != 0 && (filterItemIds is null || filterItemIds.Contains(cachedId)))
+                        if (cachedId != 0
+                            && !loadedLiveItemIds.Contains(cachedId)
+                            && (filterItemIds is null || filterItemIds.Contains(cachedId)))
                         {
                             AddLocation(locations, cachedId, "兵装库(缓存)");
                             AddQuantity(quantities, cachedId, 1);
@@ -252,7 +266,7 @@ public sealed class CharacterItemOwnershipReader
                 }
             }
 
-            // 2) 实时当前打开雇员的装备栏（实时优先于本地缓存）
+            // 2) 实时当前打开雇员的装备栏（实时已加载时优先于本地缓存并同步写回）
             string? liveRetainerEquippedKey = null;
             if (this.inventory.ActiveRetainerId != 0)
             {
@@ -260,13 +274,16 @@ public sealed class CharacterItemOwnershipReader
                 var retEqContainer = invManager != null
                     ? invManager->GetInventoryContainer((InventoryType)GameInventoryType.RetainerEquippedItems)
                     : null;
-                if (retEqContainer != null && (retEqContainer->IsLoaded || (retEqContainer->Items != null && retEqContainer->Size > 0)))
+                var retEqLoaded = retEqContainer != null && retEqContainer->IsLoaded;
+                var retEqAvailable = retEqLoaded || (retEqContainer != null && retEqContainer->Items != null && retEqContainer->Size > 0);
+                if (retEqAvailable)
                 {
-                    liveRetainerEquippedKey = this.inventory.ActiveRetainerKey;
+                    var activeRetKey = this.inventory.ActiveRetainerKey;
                     var activeRetName = this.inventory.ActiveRetainerName;
                     var eqLabel = string.IsNullOrWhiteSpace(activeRetName)
                         ? "当前雇员装备中"
                         : $"雇员「{activeRetName}」装备中";
+                    var eqIds = new List<uint>();
                     var eqItems = this.gameInventory.GetInventoryItems(GameInventoryType.RetainerEquippedItems);
                     foreach (var item in eqItems)
                     {
@@ -276,27 +293,61 @@ public sealed class CharacterItemOwnershipReader
                         }
 
                         var itemId = item.BaseItemId;
-                        if (itemId != 0 && (filterItemIds is null || filterItemIds.Contains(itemId)))
+                        if (itemId == 0)
+                        {
+                            continue;
+                        }
+
+                        eqIds.Add(itemId);
+                        if (filterItemIds is null || filterItemIds.Contains(itemId))
                         {
                             AddLocation(locations, itemId, eqLabel);
                             AddQuantity(quantities, itemId, item.Quantity);
                         }
                     }
+
+                    if (retEqLoaded || eqIds.Count > 0)
+                    {
+                        liveRetainerEquippedKey = activeRetKey;
+                    }
+
+                    if (!string.IsNullOrEmpty(activeRetKey))
+                    {
+                        this.inventory.UpdateActiveRetainerEquipped(
+                            activeRetKey,
+                            activeRetName ?? activeRetKey,
+                            new RetainerEquippedCapture(retEqLoaded, eqIds),
+                            nowUtc);
+                    }
                 }
             }
 
-            // 3) 背包 / 陆行鸟包 / 已缓存雇员仓库与雇员装备栏
+            // 3) 背包 / 陆行鸟包 / 已缓存雇员仓库与雇员装备栏（排除已解雇雇员，停用容器附加标记）
             var retainerKeys = new HashSet<string>(StringComparer.Ordinal);
             if (snapshot is not null)
             {
                 foreach (var container in snapshot.Containers)
                 {
+                    var availability = InventoryValidityEvaluator.EvaluateAvailability(
+                        container.Scope,
+                        container.RetainerKey,
+                        liveContext);
+                    if (!InventoryValidityEvaluator.CanIncludeInOwnership(availability))
+                    {
+                        continue;
+                    }
+
                     if (container.Scope == InventoryScope.Retainer && !string.IsNullOrEmpty(container.RetainerKey))
                     {
                         retainerKeys.Add(container.RetainerKey);
                     }
 
                     var label = FormatContainerLocation(container);
+                    if (availability == InventoryContainerAvailability.Unavailable)
+                    {
+                        label += "(已停用)";
+                    }
+
                     foreach (var stack in container.Items)
                     {
                         if (stack.Quantity <= 0 || stack.ItemId == 0)
@@ -314,6 +365,15 @@ public sealed class CharacterItemOwnershipReader
 
                 foreach (var (retKey, equippedSnap) in snapshot.RetainerEquippedByKey)
                 {
+                    var availability = InventoryValidityEvaluator.EvaluateAvailability(
+                        InventoryScope.Retainer,
+                        retKey,
+                        liveContext);
+                    if (!InventoryValidityEvaluator.CanIncludeInOwnership(availability))
+                    {
+                        continue;
+                    }
+
                     retainerKeys.Add(retKey);
                     if (string.Equals(retKey, liveRetainerEquippedKey, StringComparison.Ordinal))
                     {
@@ -323,6 +383,11 @@ public sealed class CharacterItemOwnershipReader
                     var eqLabel = string.IsNullOrWhiteSpace(equippedSnap.RetainerName)
                         ? "雇员装备中"
                         : $"雇员「{equippedSnap.RetainerName}」装备中";
+                    if (availability == InventoryContainerAvailability.Unavailable)
+                    {
+                        eqLabel += "(已停用)";
+                    }
+
                     foreach (var itemId in equippedSnap.ItemIds)
                     {
                         if (itemId != 0 && (filterItemIds is null || filterItemIds.Contains(itemId)))

@@ -152,6 +152,14 @@ internal sealed class InventoryRowViewModel
 
     public bool IsFreshThisSession { get; set; }
 
+    public InventoryDataFreshness Freshness { get; set; } = InventoryDataFreshness.Historical;
+
+    public InventoryContainerAvailability Availability { get; set; } = InventoryContainerAvailability.Available;
+
+    public bool HasUnconfirmedCollectable { get; set; }
+
+    public bool IsUnavailableHistorical => this.Availability == InventoryContainerAvailability.Unavailable;
+
     public Dictionary<int, int> QuantityByPage { get; } = [];
 
     public List<InventorySlotRef> Slots { get; } = [];
