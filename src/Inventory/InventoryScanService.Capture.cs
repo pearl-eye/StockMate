@@ -306,7 +306,10 @@ public sealed partial class InventoryScanService
             pageItems[i] = items;
         }
 
-        return this.lifecycle.CommitAtomicPlayerScope(scope, pageItems, now, forceTimestampOverride);
+        return scope == InventoryScope.PlayerBag
+            ? this.lifecycle.CommitAtomicPlayerScope(scope, pageItems, now, forceTimestampOverride)
+            : this.lifecycle.TryCommitSaddleBagRead(scope, pageItems, now,
+                this.GetEmptySaddleBagWindow(scope, pageItems[0].Count > 0, pageItems[1].Count > 0), forceTimestampOverride);
     }
 
     private void CheckRetainer(DateTime now)
@@ -784,17 +787,5 @@ public sealed partial class InventoryScanService
         }
 
         return (UnnamedRetainer(retainerKey), null, null, false, null);
-    }
-
-    private bool IsSaddleBagWindowOpen()
-    {
-        var normal = this.gameGui.GetAddonByName("InventoryBuddy", 1);
-        if (!normal.IsNull && normal.IsVisible)
-        {
-            return true;
-        }
-
-        var two = this.gameGui.GetAddonByName("InventoryBuddy2", 1);
-        return !two.IsNull && two.IsVisible;
     }
 }

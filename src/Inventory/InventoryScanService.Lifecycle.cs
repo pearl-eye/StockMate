@@ -281,13 +281,24 @@ public sealed partial class InventoryScanService
         this.cachedSaddleWindowOpen = false;
     }
 
+    private nint GetEmptySaddleBagWindow(InventoryScope scope, bool firstPageHasItems, bool secondPageHasItems)
+    {
+        if (this.lifecycle.CanUseLiveScope(scope, firstPageHasItems, secondPageHasItems))
+        {
+            return 0;
+        }
+
+        var state = Automation.RetainerAddonHelper.GetInventoryWindow(this.gameGui, true);
+        return state.Ready ? state.Window.Address : 0;
+    }
+
     private bool SampleSaddleBagWindowOpen(DateTime now)
     {
         if (this.lastSaddleWindowCheckUtc == DateTime.MinValue
             || (now - this.lastSaddleWindowCheckUtc).TotalSeconds >= SaddleWindowCheckIntervalSeconds)
         {
             this.lastSaddleWindowCheckUtc = now;
-            this.cachedSaddleWindowOpen = this.IsSaddleBagWindowOpen();
+            this.cachedSaddleWindowOpen = Automation.RetainerAddonHelper.GetInventoryWindow(this.gameGui, true).Ready;
         }
 
         return this.cachedSaddleWindowOpen;

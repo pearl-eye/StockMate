@@ -419,6 +419,35 @@ public sealed class LocalInventoryRequestTests
     }
 
     [Fact]
+    public void Ensure_OpensOnceToCheckAnEmptyLoginSnapshotAndWaitsForBothBags()
+    {
+        var game = new Game { Premium = true };
+        var now = game.Session.StartedUtc;
+        Assert.True(game.Cache.CommitAtomicPlayerScope(InventoryScope.SaddleBag, [[], []], now));
+        Assert.True(game.Cache.CommitAtomicPlayerScope(InventoryScope.PremiumSaddleBag, [[], []], now));
+        game.Session = game.Session with { StartedUtc = now.AddMinutes(2) };
+        game.Cache.SwitchCharacter("A", "甲", game.Session.StartedUtc);
+        game.Quantities[InventoryScope.SaddleBag] = 0;
+        game.Quantities[InventoryScope.PremiumSaddleBag] = 0;
+        Assert.Equal("Pending", game.Service.Ensure());
+        game.Tick(250);
+        game.Tick(150);
+        Assert.True(game.Service.IsRunning);
+        Assert.False(game.Cache.CanReuseSaddleBagCache(false));
+        game.Tick(250);
+        Assert.True(game.Service.IsRunning);
+        game.Quantities[InventoryScope.SaddleBag] = 2;
+        game.Tick(150);
+        game.Until(() => !game.Service.IsRunning);
+        Assert.Equal("Ready", game.Service.Ensure());
+        Assert.Equal("Ready", game.Service.Ensure());
+        Assert.Equal(2, game.Query().SaddleBagNq);
+        Assert.True(game.Cache.CanReuseSaddleBagCache(true));
+        Assert.Equal(["+saddle", "-saddle"], game.Actions);
+        Assert.True(game.Reads.Count(s => s == InventoryScope.PremiumSaddleBag) >= 4);
+    }
+
+    [Fact]
     public void Ensure_ReusesCacheAndPreservesLegacyResultsAndCancellation()
     {
         var game = new Game { Unlocked = false };
@@ -534,7 +563,7 @@ public sealed class LocalInventoryRequestTests
             return this.Commit(scope, this.Quantities[scope]);
         }
 
-        public bool TryEnsureSaddleBags(bool premium) => this.Cache.HasSaddleBagCache(premium);
+        public bool TryEnsureSaddleBags(bool premium) => this.Cache.CanReuseSaddleBagCache(premium);
 
         public InventoryWindowState GetWindow(bool saddleBag) => saddleBag ? this.SaddleWindow : this.PlayerWindow;
 
@@ -646,7 +675,11 @@ public sealed class LocalInventoryRequestTests
                 pages[0].Add(new ItemStackSnapshot { ItemId = 100, Quantity = quantity });
             }
 
-            return this.Cache.CommitAtomicPlayerScope(scope, pages, DateTime.UtcNow);
+            var now = this.Session.StartedUtc.AddMilliseconds(this.Now);
+            return scope == InventoryScope.PlayerBag
+                ? this.Cache.CommitAtomicPlayerScope(scope, pages, now)
+                : this.Cache.TryCommitSaddleBagRead(scope, pages, now,
+                    this.SaddleWindow.Ready ? this.SaddleWindow.Window.Address : 0);
         }
     }
 }

@@ -409,6 +409,123 @@ public sealed class InventoryLifecycleTests : IDisposable
     }
 
     [Fact]
+    public void LoginEmptyPages_PreserveWeaponsUntilConfirmedAndDoNotMaskHistoryInIpc()
+    {
+        var now = DateTime.UtcNow;
+        var coordinator = new InventoryLifecycleCoordinator(new InventoryCacheStore(this.tempDir), DefaultMeta, now);
+        coordinator.SwitchCharacter("A", "甲", now);
+        List<ItemStackSnapshot>[] weapons = [
+            [new() { ItemId = 10056, Quantity = 1 }], [new() { ItemId = 10061, Quantity = 1 }],
+        ];
+        Assert.True(coordinator.TryCommitSaddleBagRead(InventoryScope.SaddleBag, weapons, now, 0));
+        now = now.AddMinutes(1);
+        coordinator.SwitchCharacter("A", "甲", now);
+        var revision = coordinator.SnapshotRevision;
+        Assert.False(coordinator.TryCommitSaddleBagRead(InventoryScope.SaddleBag, [[], []], now, 0));
+        Assert.False(coordinator.ShouldAttemptSaddleBagRefresh(now.AddSeconds(5), false));
+        Assert.False(coordinator.CanReuseSaddleBagCache(false));
+        Assert.True(coordinator.IsSaddleBagRefreshPending);
+        Assert.Equal(revision, coordinator.SnapshotRevision);
+        Assert.True(coordinator.CanUseLiveScope(InventoryScope.PlayerBag, false, false));
+        Assert.True(coordinator.CanUseLiveScope(InventoryScope.SaddleBag, true, true));
+        Assert.False(coordinator.CanUseLiveScope(InventoryScope.SaddleBag, false, false));
+        Assert.Equal([1, 1], Query());
+
+        now = now.AddSeconds(6);
+        Assert.True(coordinator.ShouldAttemptSaddleBagRefresh(now, true));
+        Assert.False(coordinator.TryCommitSaddleBagRead(InventoryScope.SaddleBag, [[], []], now, 1));
+        Assert.Equal([1, 1], Query());
+        Assert.True(coordinator.TryCommitSaddleBagRead(InventoryScope.SaddleBag, weapons, now.AddMilliseconds(150), 1));
+        Assert.True(coordinator.CanReuseSaddleBagCache(false));
+        Assert.False(coordinator.CanReuseSaddleBagCache(true));
+        Assert.False(coordinator.CanUseLiveScope(InventoryScope.PremiumSaddleBag, false, false));
+        coordinator.NotifyScopesChanged(InventoryRefreshScopes.SaddleBag, now.AddSeconds(1));
+        Assert.True(coordinator.TryCommitSaddleBagRead(InventoryScope.SaddleBag, [[], []], now.AddSeconds(2), 0));
+        Assert.True(coordinator.CanUseLiveScope(InventoryScope.SaddleBag, false, false));
+        Assert.All(coordinator.CurrentSnapshot!.Containers, page => Assert.Empty(page.Items));
+        Assert.Equal([0, 0], Query());
+
+        int[] Query() => StockMateIpcPlanner.BuildQueryItemsResponse(
+            true, false, [10056u, 10061u], coordinator.CurrentSnapshot,
+            _ => default(IpcLiveContainerCounts) with { HasLiveSaddleBag = coordinator.CanUseLiveScope(InventoryScope.SaddleBag, false, false) },
+            liveContext: new InventoryLiveContext { PremiumSaddleBagAvailable = false }).Items.Select(i => i.SaddleBagNq).ToArray();
+    }
+
+    [Fact]
+    public void ClosedSaddleBag_RetriesBrieflyAndAcceptsLatePagesWithoutAnInventoryEvent()
+    {
+        var now = DateTime.UtcNow;
+        var coordinator = new InventoryLifecycleCoordinator(new InventoryCacheStore(this.tempDir), DefaultMeta, now);
+        coordinator.SwitchCharacter("A", "甲", now);
+        const InventoryScope scope = InventoryScope.SaddleBag;
+        Assert.False(coordinator.TryCommitSaddleBagRead(scope, [[], []], now, 0));
+        Assert.False(coordinator.ShouldAttemptSaddleBagRefresh(now.AddMilliseconds(500), false));
+        Assert.True(coordinator.ShouldAttemptSaddleBagRefresh(now.AddSeconds(1), false));
+        Assert.False(coordinator.TryCommitSaddleBagRead(scope, [[], []], now.AddSeconds(1), 0));
+        Assert.True(coordinator.ShouldAttemptSaddleBagRefresh(now.AddSeconds(2), false));
+        var revision = coordinator.SnapshotRevision;
+        Assert.True(coordinator.TryCommitSaddleBagRead(scope, [[new() { ItemId = 10056, Quantity = 1 }], []], now.AddSeconds(2), 0));
+        Assert.True(coordinator.SnapshotRevision > revision);
+        Assert.False(coordinator.ShouldAttemptSaddleBagRefresh(now.AddSeconds(3), false));
+    }
+
+    [Theory]
+    [InlineData(InventoryScope.SaddleBag)]
+    [InlineData(InventoryScope.PremiumSaddleBag)]
+    public void SplitPages_KeepHistoryUntilTheOtherPageArrives(InventoryScope scope)
+    {
+        var now = DateTime.UtcNow;
+        var coordinator = new InventoryLifecycleCoordinator(new InventoryCacheStore(this.tempDir), DefaultMeta, now);
+        coordinator.SwitchCharacter("A", "甲", now);
+        List<ItemStackSnapshot>[] weapons = [
+            [new() { ItemId = 10056, Quantity = 1 }], [new() { ItemId = 10061, Quantity = 1 }],
+        ];
+        Assert.True(coordinator.TryCommitSaddleBagRead(scope, weapons, now, 0));
+        now = now.AddMinutes(1);
+        coordinator.SwitchCharacter("A", "甲", now);
+        var revision = coordinator.SnapshotRevision;
+        Assert.False(coordinator.TryCommitSaddleBagRead(scope, [[], []], now, 1));
+        Assert.False(coordinator.TryCommitSaddleBagRead(scope, [[], []], now.AddMilliseconds(600), 1));
+        Assert.False(coordinator.TryCommitSaddleBagRead(scope, [weapons[0], []], now.AddMilliseconds(750), 1));
+        Assert.False(coordinator.TryCommitSaddleBagRead(scope, [weapons[0], []], now.AddMilliseconds(1100), 1));
+        Assert.False(coordinator.CanUseLiveScope(scope, true, false));
+        Assert.False(coordinator.CanUseLiveScope(scope, false, true));
+        Assert.Equal(revision, coordinator.SnapshotRevision);
+        Assert.True(coordinator.TryCommitSaddleBagRead(scope, weapons, now.AddMilliseconds(1200), 1));
+        Assert.True(coordinator.CanUseLiveScope(scope, true, true));
+    }
+
+    [Theory]
+    [InlineData(InventoryScope.SaddleBag)]
+    [InlineData(InventoryScope.PremiumSaddleBag)]
+    public void EmptySaddleBag_RequiresStableOpenWindowAndResetsAcrossCharacters(InventoryScope scope)
+    {
+        var now = DateTime.UtcNow;
+        var coordinator = new InventoryLifecycleCoordinator(new InventoryCacheStore(this.tempDir), DefaultMeta, now);
+        coordinator.SwitchCharacter("A", "甲", now);
+        Assert.False(Read(0, 0));
+        Assert.False(Read(100, 1));
+        Assert.False(Read(400, 2));
+        Assert.False(Read(600, 0));
+        Assert.False(Read(900, 2));
+        coordinator.SwitchCharacter("B", "乙", now.AddMilliseconds(1000));
+        Assert.False(Read(1200, 2));
+        Assert.False(coordinator.TryCommitSaddleBagRead(scope, [[]], now.AddMilliseconds(1350), 2));
+        Assert.False(Read(1500, 2));
+        Assert.False(Read(1650, 2));
+        Assert.False(Read(2000, 2));
+        Assert.True(Read(2500, 2));
+        Assert.True(coordinator.CanUseLiveScope(scope, false, false));
+        Assert.True(Read(2700, 0));
+        coordinator.LeaveCharacter(now.AddSeconds(3));
+        Assert.False(coordinator.CanUseLiveScope(scope, false, false));
+        coordinator.SwitchCharacter("B", "乙", now.AddSeconds(4));
+        Assert.False(Read(4100, 0));
+
+        bool Read(int ms, nint window) => coordinator.TryCommitSaddleBagRead(scope, [[], []], now.AddMilliseconds(ms), window);
+    }
+
+    [Fact]
     public void SaddleCache_RequiresBothPagesAndOnlySubscribedScopes()
     {
         var now = DateTime.UtcNow;

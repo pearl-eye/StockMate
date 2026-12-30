@@ -24,6 +24,7 @@
     <Compile Include="../../src/Inventory/InventoryLifecycleCoordinator.cs" />
     <Compile Include="../../src/Inventory/InventoryLifecycleCoordinator.Equipment.cs" />
     <Compile Include="../../src/Inventory/InventoryLifecycleCoordinator.Persistence.cs" />
+    <Compile Include="../../src/Inventory/InventoryLifecycleCoordinator.SaddleBags.cs" />
     <Compile Include="../../src/Inventory/InventoryCacheManagementModel.cs" />
     <Compile Include="../../src/Inventory/InventoryCacheManagementService.cs" />
     <Compile Include="../../src/Inventory/InventoryCacheManagementService.Query.cs" />

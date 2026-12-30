@@ -286,6 +286,9 @@ public sealed partial class InventoryScanService : IDisposable
 
     internal InventoryRefreshScopes PendingLocalScopes => this.lifecycle.PendingLocalScopes;
 
+    internal bool CanUseLiveScope(InventoryScope scope, bool firstPageHasItems, bool secondPageHasItems) =>
+        this.lifecycle.CanUseLiveScope(scope, firstPageHasItems, secondPageHasItems);
+
     internal bool IsLocalInventoryCurrent(bool unlocked, bool premium) =>
         this.IsCurrentCharacterReady && !HasPendingInventoryOperations()
         && (!unlocked || TryGetPremiumSaddleBagAvailability() == premium)
@@ -712,11 +715,10 @@ public sealed partial class InventoryScanService : IDisposable
         }
 
         var now = DateTime.UtcNow;
-        var normal = SaddleBagTypes.All(IsContainerLoaded)
-            && this.TryRefreshPlayerScopeAtomic(InventoryScope.SaddleBag, SaddleBagTypes, now);
-        var premium = !includePremium || (PremiumSaddleBagTypes.All(IsContainerLoaded)
-            && this.TryRefreshPlayerScopeAtomic(InventoryScope.PremiumSaddleBag, PremiumSaddleBagTypes, now));
-        return (normal && premium) || (allowCache && this.lifecycle.HasSaddleBagCache(includePremium));
+        var normal = this.TryRefreshPlayerScopeAtomic(InventoryScope.SaddleBag, SaddleBagTypes, now);
+        var premium = !includePremium ||
+            this.TryRefreshPlayerScopeAtomic(InventoryScope.PremiumSaddleBag, PremiumSaddleBagTypes, now);
+        return (normal && premium) || (allowCache && this.lifecycle.CanReuseSaddleBagCache(includePremium));
     }
 
     private sealed class NativeLiveContextProbe : IInventoryLiveProbe

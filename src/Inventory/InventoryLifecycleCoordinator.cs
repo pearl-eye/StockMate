@@ -42,6 +42,10 @@ public sealed partial class InventoryLifecycleCoordinator
         public bool ForceTimestamp;
         public DateTime EventUtc;
         public DateTime LastAttemptUtc;
+        public bool WaitingForSaddleWindow;
+        public nint EmptyWindow;
+        public int EmptyPage;
+        public DateTime EmptySinceUtc;
     }
 
     private readonly InventoryCacheStore store;
@@ -187,6 +191,7 @@ public sealed partial class InventoryLifecycleCoordinator
         this.playerBagState = default;
         this.saddleBagState = default;
         this.premiumSaddleBagState = default;
+        this.changedSaddleBags = InventoryRefreshScopes.None;
         this.retainerRefreshRequested = false;
         this.retainerEventUtc = DateTime.MinValue;
         this.lastRetainerAttemptUtc = DateTime.MinValue;
@@ -224,12 +229,16 @@ public sealed partial class InventoryLifecycleCoordinator
 
         if ((scopes & InventoryRefreshScopes.SaddleBag) != 0)
         {
+            this.saddleBagState.WaitingForSaddleWindow = false;
+            this.saddleBagState.EmptyWindow = 0;
             this.saddleBagState.Needed = true;
             this.saddleBagState.EventUtc = nowUtc;
         }
 
         if ((scopes & InventoryRefreshScopes.PremiumSaddleBag) != 0)
         {
+            this.premiumSaddleBagState.WaitingForSaddleWindow = false;
+            this.premiumSaddleBagState.EmptyWindow = 0;
             this.premiumSaddleBagState.Needed = true;
             this.premiumSaddleBagState.EventUtc = nowUtc;
         }
@@ -364,10 +373,7 @@ public sealed partial class InventoryLifecycleCoordinator
             }
         }
 
-        var retryInterval = isSaddleBagOpen || this.saddleBagState.ForceTimestamp
-            ? ActiveRetrySeconds
-            : PassiveSaddlePollSeconds;
-        return IsDue(this.saddleBagState, nowUtc, retryInterval);
+        return ShouldReadSaddleBag(ref this.saddleBagState, nowUtc, isSaddleBagOpen);
     }
 
     private bool CanRefreshPremiumSaddleBag(bool? premiumAvailable)
@@ -376,6 +382,7 @@ public sealed partial class InventoryLifecycleCoordinator
         {
             this.premiumSaddleBagState.Needed = false;
             this.premiumSaddleBagState.ForceTimestamp = false;
+            this.premiumSaddleBagState.EmptyWindow = 0;
         }
         else if (premiumAvailable is true
             && (!this.premiumSaddleBagFreshThisSession
@@ -408,10 +415,7 @@ public sealed partial class InventoryLifecycleCoordinator
             }
         }
 
-        var retryInterval = isSaddleBagOpen || this.premiumSaddleBagState.ForceTimestamp
-            ? ActiveRetrySeconds
-            : PassiveSaddlePollSeconds;
-        return IsDue(this.premiumSaddleBagState, nowUtc, retryInterval);
+        return ShouldReadSaddleBag(ref this.premiumSaddleBagState, nowUtc, isSaddleBagOpen);
     }
 
     public void RecordScopeRefreshFailed(InventoryScope scope, DateTime nowUtc)
@@ -423,10 +427,12 @@ public sealed partial class InventoryLifecycleCoordinator
                 this.playerBagState.LastAttemptUtc = nowUtc;
                 break;
             case InventoryScope.SaddleBag:
+                this.saddleBagState.EmptyWindow = 0;
                 this.saddleBagState.Needed = true;
                 this.saddleBagState.LastAttemptUtc = nowUtc;
                 break;
             case InventoryScope.PremiumSaddleBag:
+                this.premiumSaddleBagState.EmptyWindow = 0;
                 this.premiumSaddleBagState.Needed = true;
                 this.premiumSaddleBagState.LastAttemptUtc = nowUtc;
                 break;
@@ -627,16 +633,12 @@ public sealed partial class InventoryLifecycleCoordinator
             case InventoryScope.SaddleBag:
                 this.changedSaddleBags &= ~InventoryRefreshScopes.SaddleBag;
                 this.saddleBagFreshThisSession = true;
-                this.saddleBagState.Needed = false;
-                this.saddleBagState.ForceTimestamp = false;
-                this.saddleBagState.LastAttemptUtc = nowUtc;
+                this.saddleBagState = new ScopeRefreshState { LastAttemptUtc = nowUtc };
                 break;
             case InventoryScope.PremiumSaddleBag:
                 this.changedSaddleBags &= ~InventoryRefreshScopes.PremiumSaddleBag;
                 this.premiumSaddleBagFreshThisSession = true;
-                this.premiumSaddleBagState.Needed = false;
-                this.premiumSaddleBagState.ForceTimestamp = false;
-                this.premiumSaddleBagState.LastAttemptUtc = nowUtc;
+                this.premiumSaddleBagState = new ScopeRefreshState { LastAttemptUtc = nowUtc };
                 break;
         }
     }

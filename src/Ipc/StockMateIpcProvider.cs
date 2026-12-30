@@ -330,7 +330,7 @@ public sealed class StockMateIpcProvider : IDisposable
         }
 
         var liveBag = new Dictionary<uint, (int Nq, int Hq)>();
-        var hasLiveBag = this.TryReadLiveScopedCounts(BagTypes, wantedSet, liveBag);
+        var hasLiveBag = this.TryReadLiveScopedCounts(InventoryScope.PlayerBag, BagTypes, wantedSet, liveBag);
 
         var now = DateTime.UtcNow;
         var liveArmory = new Dictionary<uint, int>();
@@ -338,9 +338,9 @@ public sealed class StockMateIpcProvider : IDisposable
 
         var liveSaddle = new Dictionary<uint, (int Nq, int Hq)>();
         var unlocked = this.plugin.LocalInventory.SaddleBagUnlocked != false;
-        var hasLiveSaddle = unlocked && this.TryReadLiveScopedCounts(SaddleTypes, wantedSet, liveSaddle);
+        var hasLiveSaddle = unlocked && this.TryReadLiveScopedCounts(InventoryScope.SaddleBag, SaddleTypes, wantedSet, liveSaddle);
         var hasLivePremiumSaddle = unlocked && liveContext.PremiumSaddleBagAvailable != false
-            && this.TryReadLiveScopedCounts(PremiumSaddleTypes, wantedSet, liveSaddle);
+            && this.TryReadLiveScopedCounts(InventoryScope.PremiumSaddleBag, PremiumSaddleTypes, wantedSet, liveSaddle);
 
         var liveRetainerEquipped = new List<uint>();
         var hasLiveRetainerEquipped = false;
@@ -446,15 +446,18 @@ public sealed class StockMateIpcProvider : IDisposable
     }
 
     private bool TryReadLiveScopedCounts(
+        InventoryScope scope,
         GameInventoryType[] types,
         HashSet<uint> wantedSet,
         Dictionary<uint, (int Nq, int Hq)> accumulator)
     {
         // 普通和高级鞍囊共用合计结果，任一类别读取失败时只回退该类别的完整快照。
         var counts = new Dictionary<uint, (int Nq, int Hq)>();
-        foreach (var type in types)
+        var firstPageHasItems = false;
+        var secondPageHasItems = false;
+        for (var index = 0; index < types.Length; index++)
         {
-            var page = this.plugin.Inventory.ReadLocalPage(type);
+            var page = this.plugin.Inventory.ReadLocalPage(types[index]);
             if (page.IsEmpty)
             {
                 return false;
@@ -462,7 +465,14 @@ public sealed class StockMateIpcProvider : IDisposable
 
             foreach (var item in page)
             {
-                if (item.IsEmpty || !wantedSet.Contains(item.BaseItemId))
+                if (item.IsEmpty)
+                {
+                    continue;
+                }
+
+                if (index == 0) firstPageHasItems = true;
+                if (index == 1) secondPageHasItems = true;
+                if (!wantedSet.Contains(item.BaseItemId))
                 {
                     continue;
                 }
@@ -472,6 +482,11 @@ public sealed class StockMateIpcProvider : IDisposable
                     ? (cur.Nq, cur.Hq + item.Quantity)
                     : (cur.Nq + item.Quantity, cur.Hq);
             }
+        }
+
+        if (!this.plugin.Inventory.CanUseLiveScope(scope, firstPageHasItems, secondPageHasItems))
+        {
+            return false;
         }
 
         foreach (var (id, count) in counts)
