@@ -64,18 +64,28 @@ internal static unsafe class RetainerAddonHelper
     public static ushort WarehouseId { get; set; } = 10;
     public static bool IsAddonVisible(IGameGui gui, string name) => Visible.Contains(name);
     public static ushort MenuId { get; set; } = 20;
+    public static ushort TalkId { get; set; }
+    public static string Speaker { get; set; } = "";
+    public static string Body { get; set; } = "";
+    public static Action? OnReadTalk { get; set; }
     public static ushort ListId { get; set; } = 30;
     public static bool TryGetReadyAddon(IGameGui gui, string name, out AtkUnitBase* addon)
     {
         fixed (AtkUnitBase* p = addonMemory)
-            addon = p + (name == RetainerListAddon ? 1 : 2);
-        addon->Id = name == RetainerListAddon ? ListId : MenuId;
+            addon = p + (name == RetainerListAddon ? 1 : name == TalkAddon ? 3 : 2);
+        addon->Id = name == RetainerListAddon ? ListId : name == TalkAddon ? TalkId : MenuId;
         return Visible.Contains(name);
     }
 
     // 分别模拟原生仓库、雇员列表和菜单的窗口编号。
     internal struct AtkUnitBase { public ushort Id; }
-    private static readonly AtkUnitBase[] addonMemory = GC.AllocateArray<AtkUnitBase>(3, pinned: true);
+    private static readonly AtkUnitBase[] addonMemory = GC.AllocateArray<AtkUnitBase>(4, pinned: true);
+    public static (string Speaker, string Body) ReadRetainerTalk(AtkUnitBase* talk)
+    {
+        var page = (Speaker, Body);
+        OnReadTalk?.Invoke();
+        return page;
+    }
     public static bool TryGetReadyRetainerInventoryAddon(IGameGui gui, out AtkUnitBase* addon)
     {
         fixed (AtkUnitBase* p = addonMemory)
