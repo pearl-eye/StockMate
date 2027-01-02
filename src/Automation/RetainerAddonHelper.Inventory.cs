@@ -663,41 +663,27 @@ internal static unsafe partial class RetainerAddonHelper
         return true;
     }
 
-    /// <summary>
-    /// 调用游戏原生 AgentInventoryContext.LowerItemQuality 将玩家背包（Inventory1..4）中的指定 HQ 槽位降低为 NQ。
-    /// 游戏仅允许对玩家背包内的非收藏品 HQ 槽位降质；若玩家开启了降质确认弹窗，后续由 IsLowerQualityYesnoPrompt 识别并确认。
-    /// </summary>
-    public static bool TryLowerPlayerBagItemQuality(IGameGui gameGui, InventoryType inventoryType, int slot)
+    // 降质作用于整格。保留本次调用同步创建的弹窗编号，无法关联的窗口不自动确认。
+    internal static bool TryLowerPlayerBagItemQuality(IGameGui gameGui, uint itemId, LiveSlotSpec slot, out uint dialogId)
     {
-        if (inventoryType is not (InventoryType.Inventory1
-            or InventoryType.Inventory2
-            or InventoryType.Inventory3
-            or InventoryType.Inventory4))
-        {
+        dialogId = 0;
+        if (!TryMapInventoryType(InventoryScope.PlayerBag, slot.Page, out var type) || (int)type != slot.ContainerKey
+            || slot.Slot < 0 || slot.Quantity <= 0 || HasPendingInventoryOperations() || IsAddonVisible(gameGui, SelectYesnoAddon))
             return false;
-        }
-
-        var inventoryManager = InventoryManager.Instance();
+        var manager = InventoryManager.Instance();
         var agent = AgentInventoryContext.Instance();
-        if (inventoryManager is null || agent is null || slot < 0)
-        {
-            return false;
-        }
+        if (manager is null || agent is null || agent->BlockingAddonId != 0) return false;
+        var container = manager->GetInventoryContainer(type);
+        if (container is null || !container->IsLoaded || container->Type != type || container->Items is null
+            || slot.Slot >= container->Size) return false;
+        var owner = GetVisiblePlayerInventoryAddonId(gameGui);
+        var item = manager->GetInventorySlot(type, slot.Slot);
+        if (item is null || item->IsEmpty() || item->GetBaseItemId() != itemId || item->Quantity != slot.Quantity
+            || !item->IsHighQuality() || item->IsCollectable()) return false;
 
-        var container = inventoryManager->GetInventoryContainer(inventoryType);
-        if (container is null || slot >= container->Size)
-        {
-            return false;
-        }
-
-        var item = inventoryManager->GetInventorySlot(inventoryType, slot);
-        if (item is null || item->IsEmpty() || item->Quantity <= 0 || !item->IsHighQuality() || item->IsCollectable())
-        {
-            return false;
-        }
-
-        var ownerAddonId = GetVisiblePlayerInventoryAddonId(gameGui);
-        agent->LowerItemQuality(item, inventoryType, slot, ownerAddonId);
+        agent->LowerItemQuality(item, type, slot.Slot, owner);
+        if (agent->DialogType == 2 && agent->BlockedInventoryId == type && agent->BlockedInventorySlotId == slot.Slot)
+            dialogId = agent->BlockingAddonId;
         return true;
     }
 

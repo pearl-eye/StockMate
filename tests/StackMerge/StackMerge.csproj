@@ -1,0 +1,48 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" PrivateAssets="all" />
+    <PackageReference Include="xunit" Version="2.9.3" PrivateAssets="all" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" PrivateAssets="all" />
+    <Compile Include="../../src/Automation/StackMerge*.cs" />
+    <Compile Include="../../src/Automation/InventoryOperation.cs" />
+    <Compile Include="../../src/Inventory/OrganizationStorageTarget.cs" />
+    <Compile Include="../../src/Automation/SlotTransferExecutor.cs" />
+    <Compile Include="../../src/Automation/AutomationGuards.cs" />
+    <Compile Include="../../src/Automation/AutomationTaskLog.cs" />
+    <Compile Include="../../src/Automation/SaddleBagWindowGate.cs" />
+    <Compile Include="../../src/Inventory/AutoScanRetainerTarget.cs" />
+    <Compile Include="../../src/Inventory/InventoryScope.cs" />
+    <Compile Include="../../src/Inventory/StackFragmentationAnalyzer.cs" />
+    <Compile Include="../../src/Inventory/ItemStackSnapshot.cs" />
+    <Compile Include="../../src/Inventory/ContainerSnapshot.cs" />
+    <Compile Include="../../src/Inventory/CharacterInventorySnapshot.cs" />
+    <Compile Include="../../src/Inventory/InventoryValidity.cs" />
+    <Compile Include="../../src/Inventory/ItemMetadata.cs" />
+    <Compile Include="../../src/Inventory/RetainerScanInfo.cs" />
+    <Compile Include="../../src/Inventory/InventoryKeys.cs" />
+    <Compile Include="../../src/Knowledge/MaterialUsageInfo.cs" />
+    <Compile Include="../../src/Knowledge/AcquisitionEvidence.cs" />
+    <Compile Include="../../src/Knowledge/ItemKnowledgeProfile.cs" />
+    <Compile Include="../../src/Knowledge/ItemKnowledgeEvaluation.cs" />
+    <Compile Include="../../src/SpecialWeapons/SpecialWeaponModels.cs" />
+    <Compile Include="../../src/Rules/AcquisitionSourceType.cs" />
+    <Compile Include="../../src/Rules/RuleTier.cs" />
+    <Compile Include="../../src/Rules/RuleVerdict.cs" />
+    <Compile Include="../../src/Rules/SourceRule.cs" />
+    <Compile Include="../../src/Rules/VerdictResult.cs" />
+    <Compile Include="../../src/Rules/RulePolicy.cs" />
+    <Compile Include="../../src/Rules/WhitelistGroup.cs" />
+    <Compile Include="../../src/Rules/ManualItemOverride.cs" />
+    <Compile Include="../../src/Rules/ItemCategoryTaxonomy.cs" />
+    <Compile Include="../../src/Rules/RetainerOrganizationRule.cs" />
+    <Compile Include="../../src/Rules/RetainerOrganizationStore.cs" />
+  </ItemGroup>
+</Project>

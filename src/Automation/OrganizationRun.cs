@@ -6,11 +6,6 @@ using StockMate.Inventory;
 
 namespace StockMate.Automation;
 
-internal readonly record struct OrganizationSession(string? CharacterKey, DateTime StartedAtUtc)
-{
-    internal bool Matches(OrganizationSession current) => !string.IsNullOrEmpty(this.CharacterKey) && this == current;
-}
-
 /// <summary>每次启动创建一份。结束后仅保留显示数据，释放执行机、运行环境和搬运路线。</summary>
 internal sealed class OrganizationRun(
     OrganizationSession owner, OrganizationExecution execution, OrganizationPlanMode mode, int entryCount)

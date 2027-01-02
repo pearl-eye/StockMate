@@ -34,6 +34,24 @@ public sealed class ConfigurationBoundaryTests : IDisposable
     }
 
     [Fact]
+    public void T1_AutoProtectionNotificationsUseEffectiveValueAndStayOutOfSavedConfiguration()
+    {
+        var config = new Configuration { AutoProtectSpecialWeapons = false };
+        var saved = Newtonsoft.Json.JsonConvert.SerializeObject(config);
+        var observed = new List<bool>();
+        void Changed() => observed.Add(config.AutoProtectSpecialWeapons);
+        config.AutoProtectionChanged += Changed;
+        config.AutoProtectSpecialWeapons = true;
+        config.AutoProtectSpecialWeapons = true;
+        config.AutoProtectSpecialWeapons = false;
+        Assert.Equal(new[] { true, false }, observed);
+        Assert.Equal(saved, Newtonsoft.Json.JsonConvert.SerializeObject(config));
+        config.AutoProtectionChanged -= Changed;
+        config.AutoProtectSpecialWeapons = true;
+        Assert.Equal(new[] { true, false }, observed);
+    }
+
+    [Fact]
     public void PrimaryMigration_WhenArchiveDirectoryUnavailable_BlocksAutomaticOverwrite()
     {
         var primaryPath = Path.Combine(this.tempRoot, "StockMate.json");

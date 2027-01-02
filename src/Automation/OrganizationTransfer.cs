@@ -6,9 +6,8 @@ using static StockMate.Inventory.OrganizationStorageKeys;
 
 namespace StockMate.Automation;
 
-internal readonly record struct OrganizationSlot(LiveSlotSpec Spec, uint ItemId, bool Hq, bool Collectable)
+internal readonly partial record struct OrganizationSlot
 {
-    internal (int Page, int Slot) Position => (this.Spec.Page, this.Spec.Slot);
     internal bool Matches(OrganizationMoveEntry item) =>
         this.ItemId == item.ItemId && this.Hq == item.IsHq && !this.Collectable;
 }

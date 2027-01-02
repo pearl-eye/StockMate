@@ -3,6 +3,8 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using Dalamud.Game.Addon.Lifecycle;
+using Dalamud.Game.Addon.Lifecycle.AddonArgTypes;
 using Dalamud.Game.Command;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
@@ -28,6 +30,7 @@ public sealed class Plugin : IAsyncDalamudPlugin
 
     private readonly IDalamudPluginInterface pluginInterface;
     private readonly ICommandManager commandManager;
+    private readonly IAddonLifecycle addonLifecycle;
     private readonly IChatGui chatGui;
     private readonly IPluginLog log;
     private readonly ConfigurationStore configStore;
@@ -43,6 +46,7 @@ public sealed class Plugin : IAsyncDalamudPlugin
         IChatGui chatGui,
         IPluginLog log,
         IGameInventory gameInventory,
+        IAddonLifecycle addonLifecycle,
         IFramework framework,
         IClientState clientState,
         IPlayerState playerState,
@@ -161,8 +165,20 @@ public sealed class Plugin : IAsyncDalamudPlugin
                 this.IsItemProtected,
                 () => this.Configuration.AutoSwitchSaddleBagWindow,
                 this.BellInteract,
-                () => this.Configuration.EnableAutoBellInteract);
+                () => this.Configuration.EnableAutoBellInteract,
+                id => this.Knowledge.IsReady && dataManager.GetExcelSheet<Lumina.Excel.Sheets.Item>().TryGetRow(id, out var row)
+                    && row.CanBeHq && !RetainerOrganizationRule.IsNonMovableUiCategory(id, row.ItemUICategory.RowId)
+                    ? this.Knowledge.GetProfile(id).Usage.MaxExpansionBand : null,
+                this.shutdownCoordinator.ShutdownToken);
             rollback.Register("StackMerge", () => this.StackMerge.Dispose());
+            rollback.Register("StackMergeProtection", this.UnregisterMergeProtection);
+            this.ManualOverrides.Changed += this.StackMerge.OnProtectionChanged;
+            this.Configuration.AutoProtectionChanged += this.StackMerge.OnProtectionChanged;
+            this.addonLifecycle = addonLifecycle;
+            rollback.Register("StackMergePrompt", this.UnregisterLowerPrompt);
+            addonLifecycle.RegisterListener(AddonEvent.PreSetup, RetainerAddonHelper.SelectYesnoAddon, this.LowerPromptChanged);
+            addonLifecycle.RegisterListener(AddonEvent.PreFinalize, RetainerAddonHelper.SelectYesnoAddon, this.LowerPromptChanged);
+            addonLifecycle.RegisterListener(AddonEvent.PreRefresh, RetainerAddonHelper.SelectYesnoAddon, this.LowerPromptChanged);
             this.RecipeRestock = new RecipeRestockService(
                 framework,
                 gameGui,
@@ -473,6 +489,17 @@ public sealed class Plugin : IAsyncDalamudPlugin
         this.log.Information($"[StockMate] 规则策略已恢复默认：{this.Policy.Describe()}");
     }
 
+    // 同一编号可能再次用于同一格的新弹窗。重建、刷新和销毁时撤销已有的自动确认资格。
+    private void LowerPromptChanged(AddonEvent _, AddonArgs args) => this.StackMerge.OnLowerPromptChanged();
+
+    private void UnregisterMergeProtection()
+    {
+        this.ManualOverrides.Changed -= this.StackMerge.OnProtectionChanged;
+        this.Configuration.AutoProtectionChanged -= this.StackMerge.OnProtectionChanged;
+    }
+
+    private void UnregisterLowerPrompt() => this.addonLifecycle.UnregisterListener(this.LowerPromptChanged);
+
     public ValueTask DisposeAsync()
     {
         LifecycleCleanupStep[] stopEntryPoints =
@@ -481,6 +508,8 @@ public sealed class Plugin : IAsyncDalamudPlugin
             LifecycleCleanupStep.Sync("UiBuilder.OpenConfigUi", () => this.pluginInterface.UiBuilder.OpenConfigUi -= this.OpenMainWindow),
             LifecycleCleanupStep.Sync("UiBuilder.OpenMainUi", () => this.pluginInterface.UiBuilder.OpenMainUi -= this.OpenMainWindow),
             LifecycleCleanupStep.Sync("CommandHandler", () => this.commandManager.RemoveHandler(CommandName)),
+            LifecycleCleanupStep.Sync("StackMergeProtection", this.UnregisterMergeProtection),
+            LifecycleCleanupStep.Sync("StackMergePrompt", this.UnregisterLowerPrompt),
             LifecycleCleanupStep.Sync("IpcProvider", () => this.ipcProvider.Dispose()),
             LifecycleCleanupStep.Sync("BagContextMenu", () => this.bagContextMenu.Dispose()),
         ];

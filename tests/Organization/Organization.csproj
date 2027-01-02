@@ -55,6 +55,10 @@
     <Compile Include="../../src/Automation/InventoryTransferPlan.cs" />
     <Compile Include="../../src/Automation/AutomationTaskLog.cs" />
     <Compile Include="../../src/Automation/StackMergePlanner.cs" />
+    <Compile Include="../../src/Automation/InventoryOperation.cs" />
+    <Compile Include="../../src/Automation/StackMergePlan.cs" />
+    <Compile Include="../../src/Automation/StackMergeScan.cs" />
+    <Compile Include="../../src/Automation/StackMergeGuard.cs" />
     <Compile Include="../../src/Automation/RetainerSwapPlanner.cs" />
     <Compile Include="../../src/Automation/OrganizationExecution.cs" />
     <Compile Include="../../src/Automation/OrganizationRun.cs" />

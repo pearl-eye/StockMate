@@ -41,6 +41,7 @@ public sealed partial class InventoryScanService
             this.lifecycle.FlushSaveNow(DateTime.UtcNow);
         }
 
+        this.verifiedRetainerScans.Clear();
         this.liveContextCache.Reset();
         this.wardrobeCoordinator.ResetForCharacter(null);
         this.cachedRetainers = null;
@@ -252,6 +253,7 @@ public sealed partial class InventoryScanService
         this.ActiveRetainerName = null;
         this.armoryChangeVersion++;
         this.retainerEquippedChangeVersion++;
+        this.verifiedRetainerScans.Clear();
         this.liveContextCache.Reset();
         this.wardrobeCoordinator.ResetForCharacter(characterKey);
         this.cachedRetainers = null;
@@ -273,6 +275,7 @@ public sealed partial class InventoryScanService
         this.ActiveRetainerName = null;
         this.armoryChangeVersion++;
         this.retainerEquippedChangeVersion++;
+        this.verifiedRetainerScans.Clear();
         this.liveContextCache.Reset();
         this.wardrobeCoordinator.ResetForCharacter(null);
         this.cachedRetainers = null;

@@ -212,6 +212,7 @@ public sealed partial class InventoryScanService : IDisposable
 
     internal void NotifyActiveCharacterCacheMutated(bool premiumSaddleBagCleared)
     {
+        this.verifiedRetainerScans.Clear();
         this.liveContextCache.Invalidate();
         this.cachedRetainers = null;
         this.cachedAuditRevision = -1;

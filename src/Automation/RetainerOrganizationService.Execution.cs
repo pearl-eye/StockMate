@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using FFXIVClientStructs.FFXIV.Client.Game;
 using StockMate.Inventory;
 using StockMate.Rules;
 using static StockMate.Automation.OrganizationTransfer;
@@ -310,7 +309,7 @@ public sealed partial class RetainerOrganizationService
             return this.navigation.TickOpen(now, out step, out error) == NavOpenOutcome.Ready;
         }
 
-        public unsafe bool Read(string key, out OrganizationSlot[] slots)
+        public bool Read(string key, out OrganizationSlot[] slots)
         {
             slots = [];
             var scope = key == Bag ? InventoryScope.PlayerBag : ResolveScope(key);
@@ -328,45 +327,9 @@ public sealed partial class RetainerOrganizationService
                 return false;
             }
 
-            var manager = InventoryManager.Instance();
-            if (manager == null || this.Pending)
+            if (!RetainerAddonHelper.TryReadCompleteScope(scope, out var live))
             {
                 return false;
-            }
-
-            var types = RetainerAddonHelper.GetScopeInventoryTypes(scope);
-            var expected = scope == InventoryScope.PlayerBag ? 4 * InventoryValidityEvaluator.LocalPageSize : GetMaxSlots(scope);
-            var live = new OrganizationSlot[expected];
-            var index = 0;
-            for (var page = 0; page < types.Length; page++)
-            {
-                var type = types[page];
-                var container = manager->GetInventoryContainer(type);
-                if (container == null || container->Type != type || !container->IsLoaded || container->Items == null
-                    || container->Size != expected / types.Length)
-                {
-                    return false;
-                }
-
-                for (var i = 0; i < container->Size; i++)
-                {
-                    var item = manager->GetInventorySlot(type, i);
-                    if (item == null)
-                    {
-                        return false;
-                    }
-
-                    var empty = item->IsEmpty();
-                    var id = empty ? 0u : item->GetBaseItemId();
-                    var quantity = empty ? 0 : item->Quantity;
-                    if (!empty && (id == 0 || quantity <= 0))
-                    {
-                        return false;
-                    }
-
-                    live[index++] = new(new((int)type, page + 1, i, quantity), id,
-                        !empty && item->IsHighQuality(), !empty && item->IsCollectable());
-                }
             }
 
             // 首次打开时，若雇员列表仍显示有物品，等待七页内容到齐。搬运后列表计数可能滞后。

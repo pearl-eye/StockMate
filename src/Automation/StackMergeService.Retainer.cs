@@ -31,6 +31,8 @@ public sealed partial class StackMergeService
 
         public HashSet<(int ContainerKey, int Slot)> ProtectedPlayerBagSlots { get; } = [];
 
+        public StackMergeGuard? Guard { get; set; }
+
         public int PendingDepositQuantity { get; set; }
         public bool RetrievedFromSaddleBag { get; set; }
 
@@ -41,6 +43,7 @@ public sealed partial class StackMergeService
         public bool TargetIntraMerged { get; set; }
 
         public bool TargetHqLowered { get; set; }
+        public bool WaitingForBagSpace { get; set; }
 
         public bool TargetRetainerFull { get; set; }
 
@@ -145,6 +148,16 @@ public sealed partial class StackMergeService
         this.CurrentStepDescription = step;
         if (outcome == NavOpenOutcome.Ready)
         {
+            if (this.plan != null)
+            {
+                var target = this.currentRoundVisits[this.currentVisitIndex].Retainer;
+                if (!this.navigation.TryGetWarehouseAddonId(target.RetainerId, out var id) || id == 0)
+                {
+                    this.AbortLower("无法确认雇员仓库窗口。");
+                    return;
+                }
+                this.openWarehouse = new(target.RetainerKey, target.RetainerId, id);
+            }
             this.EnterState(ExecState.RetainerExecuteMove, now);
         }
         else if (outcome is NavOpenOutcome.Failed or NavOpenOutcome.Unavailable)
@@ -466,9 +479,8 @@ public sealed partial class StackMergeService
                         if (needSpace)
                         {
                             item.TargetRetainerFull = true;
-                            this.RecordSkipped(
-                                item.DisplayLabel,
-                                $"雇员“{retainer.Name}”的仓库已满，剩余 {item.PendingDepositQuantity} 个物品留在背包中");
+                            // 降质任务可能在后续取回时腾出位置，结束时按最终待存量提示。
+                            if (item.Guard == null) this.ReportFullRetainer(item, retainer.Name);
                         }
                         else
                         {
@@ -497,16 +509,14 @@ public sealed partial class StackMergeService
                 return;
             }
 
+            // 后续目标可能释放背包空格。整轮结束后，仅在本轮实际腾出空格时再访问。
             foreach (var deferred in this.deferredTargetHq)
-            {
-                deferred.TargetHqLowered = true;
-                this.RecordSkipped(deferred.DisplayLabel,
-                    $"背包需要保留 {BagEmptySlotReserve} 格空位，待降低品质的物品仍在“{retainer.Name}”的仓库中");
-            }
+                deferred.WaitingForBagSpace = true;
 
             this.deferredTargetHq.Clear();
         }
 
+        this.freedSlotInRound |= this.freedBagSlotThisPass;
         // 本雇员所有操作完成，静置刷新缓存
         this.EnterState(ExecState.RetainerSettleAndRefresh, now);
     }
@@ -549,6 +559,7 @@ public sealed partial class StackMergeService
         }
 
         this.CompletedVisits++;
+        this.openWarehouse = null;
         this.navigation.BeginClose(visit.Retainer.Name, now);
         this.EnterState(ExecState.ClosingRetainer, now);
     }
@@ -576,6 +587,15 @@ public sealed partial class StackMergeService
             return;
         }
 
+        foreach (var item in this.items.Where(i => i.WaitingForBagSpace))
+        {
+            item.WaitingForBagSpace = false;
+            if (this.freedSlotInRound && this.GetLivePlayerBagEmptySlots() > BagEmptySlotReserve) continue;
+            item.TargetHqLowered = true;
+            this.RecordSkipped(item.DisplayLabel, $"背包需要保留 {BagEmptySlotReserve} 格空位，待降低品质的物品仍在{item.Request.Target.DisplayName}中");
+        }
+        this.freedSlotInRound = false;
+
         // 本轮（源雇员轮或目标雇员轮）全部访问完毕
         if (this.isDepositPhase && this.hitBagSpaceReserve && this.HasPendingSourceRetainers())
         {
@@ -600,7 +620,11 @@ public sealed partial class StackMergeService
         DateTime now,
         bool isDirectState)
     {
-        var effectiveQuality = item.Request.LowerQualityToNq ? false : item.Request.IsHq;
+        if (item.Guard != null)
+            return this.GuardedMove(item, scope, scope, scopeLabel, scopeLabel, MoveEffectKind.IntraMerge,
+                false, int.MaxValue, 0, now, isDirectState, out _);
+
+        var effectiveQuality = item.Request.IsHq;
         var liveSlots = RetainerAddonHelper.FindLiveItemSlots(scope, item.Request.ItemId, effectiveQuality)
             .Where(s => excludedSlots is null || !excludedSlots.Contains(((int)s.InventoryType, s.Slot)))
             .Select(static s => new LiveSlotSpec((int)s.InventoryType, s.Page, s.Slot, s.Quantity))
@@ -658,6 +682,9 @@ public sealed partial class StackMergeService
         bool? moveIsHqOverride = null)
     {
         var moveIsHq = moveIsHqOverride ?? (!item.Request.LowerQualityToNq && item.Request.IsHq);
+        if (item.Guard != null)
+            return this.GuardedMove(item, srcScope, dstScope, srcLabel, dstLabel, effectKind, moveIsHq,
+                maxTransferQuantity, emptySlotReserve, now, isDirectState, out needMoreSpace);
         var label = $"{item.Request.ItemName}[{(moveIsHq ? "HQ" : "NQ")}]";
         if (!SlotTransferExecutor.TryLaunch(
                 item, effectKind, item.Request.ItemId, moveIsHq, item.Request.StackSize, label,
@@ -684,13 +711,20 @@ public sealed partial class StackMergeService
             return true;
         }
 
-        if (!SlotTransferExecutor.TryVerifyActiveMove(
+        bool srcEmptied;
+        int actualMoved;
+        if (move.Item.Guard is { } guard)
+        {
+            if (!this.VerifyGuardedMove(guard, out srcEmptied, out actualMoved)) return false;
+        }
+        else if (!SlotTransferExecutor.TryVerifyActiveMove(
                 move, move.Item.Request.ItemId, now - this.stateEnteredAtUtc, waitForPending: true,
-                out timedOut, out var srcEmptied, out var actualMoved))
+                out timedOut, out srcEmptied, out actualMoved))
         {
             return false;
         }
 
+        if (move.Item.Guard == null) this.TrackOtherMove(move, srcEmptied);
         this.CompletedMoves++;
 
         // 数学上精确统计净省格数：每当一个源槽位完全清空并汇入非空目标槽位，总占用格数净减 1。
@@ -732,6 +766,11 @@ public sealed partial class StackMergeService
 
         this.AppendLog($"已合并：{move.Description}（实际移动 {actualMoved} 个）");
         this.activeMove = null;
+        if (this.revokedReason != null)
+        {
+            this.AbortLower(this.revokedReason);
+            return false;
+        }
         return true;
     }
 }
