@@ -148,7 +148,7 @@ internal sealed class InventoryRowViewModel
     public bool CanSellToNpc => this.IsKnowledgeReady && this.NpcSellPrice > 0;
 
     public bool CanDispose(bool isSell) =>
-        this.IsKnowledgeReady && !this.IsProtected && !this.IsUnavailableHistorical
+        this.IsKnowledgeReady && !this.IsProtected && !this.IsUnavailableHistorical && !this.HasUnconfirmedCollectable
         && (isSell ? this.CanSellToNpc : !this.IsIndisposable);
 
     public bool IsIndisposable { get; set; }

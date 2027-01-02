@@ -141,7 +141,7 @@ internal static unsafe partial class RetainerAddonHelper
     /// <summary>
     /// 点击推进雇员对话窗（Talk）。
     /// </summary>
-    public static bool ClickTalk(AtkUnitBase* talkAddon)
+    public static bool ClickTalk(AtkUnitBase* talkAddon, IGameGui? gui = null, Func<bool>? mayContinue = null)
     {
         if (!IsAddonReady(talkAddon))
         {
@@ -172,8 +172,14 @@ internal static unsafe partial class RetainerAddonHelper
             bytes[i] = 0;
         }
 
+        var address = (nint)talkAddon;
+        var id = talkAddon->Id;
         talkAddon->ReceiveEvent(AtkEventType.MouseDown, 0, evt, data);
+        if (gui != null && (mayContinue?.Invoke() != true || !TryGetReadyAddon(gui, TalkAddon, out talkAddon)
+            || (nint)talkAddon != address || talkAddon->Id != id || AtkStage.Instance() != stage)) return false;
         talkAddon->ReceiveEvent(AtkEventType.MouseClick, 0, evt, data);
+        if (gui != null && (mayContinue?.Invoke() != true || !TryGetReadyAddon(gui, TalkAddon, out talkAddon)
+            || (nint)talkAddon != address || talkAddon->Id != id || AtkStage.Instance() != stage)) return false;
         talkAddon->ReceiveEvent(AtkEventType.MouseUp, 0, evt, data);
         return true;
     }
@@ -333,7 +339,7 @@ internal static unsafe partial class RetainerAddonHelper
     public static bool TryOpenItemContextMenu(InventoryType inventoryType, int slot, uint ownerAddonId)
     {
         var agent = AgentInventoryContext.Instance();
-        if (agent is null || slot < 0)
+        if (agent is null || slot < 0 || ownerAddonId == 0 || agent->IsAgentActive() || agent->BlockingAddonId != 0)
         {
             return false;
         }
@@ -343,140 +349,72 @@ internal static unsafe partial class RetainerAddonHelper
     }
 
     /// <summary>
-    /// 在 ContextMenu 中定位并点击“委托雇员出售 / 让雇员出售”（卖店换金币）条目。
-    /// 严格排除任何含“市场”字样的菜单项，且只匹配原生可用条目。
+    /// 只接受本次同步打开且仍绑定原格的菜单。选择前重新取得窗口，不跨回调使用旧指针。
     /// </summary>
-    public static bool TrySelectNpcSellInContextMenu(
-        AtkUnitBase* contextMenuAddon,
-        InventoryType expectedInventoryType,
-        int expectedSlot,
-        uint expectedOwnerAddonId,
-        out string matchedText,
-        out string diagnostic)
+    internal static bool TrySelectNpcSellInContextMenu(IGameGui gui, DisposalWindow menu, DisposalCell item,
+        uint owner, Func<uint, string> label, Func<bool> beforeSend)
     {
-        matchedText = string.Empty;
-        diagnostic = string.Empty;
-
-        if (!IsAddonReady(contextMenuAddon) || contextMenuAddon->AtkValues is null || contextMenuAddon->AtkValuesCount <= 8)
-        {
-            diagnostic = "右键菜单尚未就绪。";
+        if (!TryReadSaleEntry(gui, menu, item, owner, out var index, out var row, out var text)) return false;
+        var nativeText = label(row).Trim();
+        if (nativeText != text || !IsNpcSaleLabel(text)) return false;
+        if (!TryReadSaleEntry(gui, menu, item, owner, out var current, out var currentRow, out var currentText)
+            || (current, currentRow, currentText) != (index, row, text) || !beforeSend()) return false;
+        if (!TryGetReadyAddon(gui, ContextMenuAddon, out var fresh) || (nint)fresh != menu.Address || fresh->Id != menu.Id)
             return false;
-        }
-
-        var agent = AgentInventoryContext.Instance();
-        if (agent is null
-            || !agent->IsAgentActive()
-            || agent->TargetInventoryId != expectedInventoryType
-            || agent->TargetInventorySlotId != expectedSlot
-            || (expectedOwnerAddonId != 0 && agent->OwnerAddonId != expectedOwnerAddonId))
-        {
-            diagnostic = "右键菜单目标与待售卖槽位不一致。";
-            return false;
-        }
-
-        var countVal = contextMenuAddon->AtkValues[0];
-        var entryCount = countVal.Type switch
-        {
-            AtkValueType.UInt => (int)countVal.UInt,
-            AtkValueType.Int => countVal.Int,
-            _ => 0,
-        };
-        if (entryCount <= 0)
-        {
-            diagnostic = "右键菜单没有任何条目。";
-            return false;
-        }
-
-        const int textOffset = 8;
-        var nativeLimit = agent->ContextItemCount > 0
-            ? Math.Min(entryCount, agent->ContextItemCount)
-            : entryCount;
-
-        var listComponent = contextMenuAddon->GetComponentListById(2);
-        var listItemCount = listComponent is not null ? listComponent->GetItemCount() : 0;
-
-        var preferredIndex = -1;
-        var preferredText = string.Empty;
-        var fallbackIndex = -1;
-        var fallbackText = string.Empty;
-        var seenEntries = new List<string>();
-
-        for (var i = 0; i < nativeLimit; i++)
-        {
-            var valueIndex = textOffset + i;
-            if (valueIndex >= contextMenuAddon->AtkValuesCount)
-            {
-                break;
-            }
-
-            var text = ReadAtkString(contextMenuAddon->AtkValues[valueIndex]).Trim();
-            if (text.Length == 0)
-            {
-                continue;
-            }
-
-            var disabledByAgent = agent is not null && agent->IsContextItemDisabled(i);
-            var disabledByRenderer = false;
-            if (listComponent is not null && i < listItemCount)
-            {
-                var renderer = listComponent->GetItemRenderer(i);
-                if (renderer is not null && !renderer->IsEnabled)
-                {
-                    disabledByRenderer = true;
-                }
-            }
-
-            var disabled = disabledByAgent || disabledByRenderer;
-            seenEntries.Add(disabled ? $"{i}:{text}(禁用)" : $"{i}:{text}");
-            if (disabled)
-            {
-                continue;
-            }
-
-            // 严格排除市场板上架条目（例如“到市场出售”“在市场上出售”）。
-            if (text.Contains("市场", StringComparison.Ordinal))
-            {
-                continue;
-            }
-
-            if ((text.Contains("雇员", StringComparison.Ordinal) || text.Contains("商店", StringComparison.Ordinal))
-                && text.Contains("出售", StringComparison.Ordinal))
-            {
-                preferredIndex = i;
-                preferredText = text;
-                break;
-            }
-
-            if ((string.Equals(text, "出售", StringComparison.Ordinal)
-                    || string.Equals(text, "出售道具", StringComparison.Ordinal))
-                && fallbackIndex < 0)
-            {
-                fallbackIndex = i;
-                fallbackText = text;
-            }
-        }
-
-        var chosenIndex = preferredIndex >= 0 ? preferredIndex : fallbackIndex;
-        var chosenText = preferredIndex >= 0 ? preferredText : fallbackText;
-        if (chosenIndex < 0)
-        {
-            var joined = seenEntries.Count > 0 ? string.Join("、", seenEntries) : "空";
-            diagnostic = $"右键菜单中未找到可用的商店出售项（当前菜单：{joined}）。";
-            return false;
-        }
-
         var values = stackalloc AtkValue[3];
         values[0] = new AtkValue { Type = AtkValueType.Int, Int = 0 };
-        values[1] = new AtkValue { Type = AtkValueType.Int, Int = chosenIndex };
+        values[1] = new AtkValue { Type = AtkValueType.Int, Int = index };
         values[2] = new AtkValue { Type = AtkValueType.Int, Int = 0 };
-        if (!contextMenuAddon->FireCallback(3, values, true))
-        {
-            diagnostic = $"触发右键菜单条目“{chosenText}”失败。";
-            return false;
-        }
+        return fresh->FireCallback(3, values, true);
+    }
 
-        matchedText = chosenText;
-        return true;
+    private static bool IsNpcSaleLabel(string text) => text is "委托雇员出售" or "让雇员出售" or "委托雇员出售道具"
+        or "让雇员出售道具" or "交给雇员出售" or "委托雇员卖给商店" or "委托雇员出售给商店";
+
+    internal static bool ValidSaleMenu(IGameGui gui, DisposalWindow menu, DisposalCell item, uint owner) =>
+        TryReadSaleEntry(gui, menu, item, owner, out _, out _, out _);
+
+    private static bool TryReadSaleEntry(IGameGui gui, DisposalWindow menu, DisposalCell item, uint owner,
+        out int index, out uint row, out string text)
+    {
+        index = -1;
+        row = 0;
+        text = string.Empty;
+        if (!TryGetReadyAddon(gui, ContextMenuAddon, out var addon) || (nint)addon != menu.Address || addon->Id != menu.Id
+            || addon->AtkValues is null || addon->AtkValuesCount <= 8 || owner == 0) return false;
+        var agent = AgentInventoryContext.Instance();
+        var retainer = AgentRetainer.Instance();
+        if (agent is null || retainer is null || !agent->IsAgentActive() || agent->ContextCallbackInfos is null
+            || agent->TargetInventoryId != item.Container || agent->TargetInventorySlotId != item.Slot
+            || agent->OwnerAddonId != owner || agent->BlockingAddonId != 0) return false;
+        // Agent 持有的地址只参与比较，重新从游戏取得当前格，不解引用旧地址。
+        var manager = InventoryManager.Instance();
+        if (manager is null || agent->TargetInventorySlot is null) return false;
+        var page = manager->GetInventoryContainer(item.Container);
+        if (page is not null && page->IsLoaded && page->Type == item.Container && page->Items is not null
+            && item.Slot >= 0 && item.Slot < page->Size && manager->GetInventorySlot(item.Container, item.Slot) != agent->TargetInventorySlot)
+            return false;
+        var count = agent->ContextItemCount;
+        var size = addon->AtkValues[0];
+        if (count is <= 0 or > 32 || size.Type is not (AtkValueType.UInt or AtkValueType.Int)
+            || (size.Type == AtkValueType.UInt ? (long)size.UInt : size.Int) != count || addon->AtkValuesCount < 8 + count) return false;
+        var list = addon->GetComponentListById(2);
+        if (list is null || list->GetItemCount() != count) return false;
+        for (var i = 0; i < count; i++)
+        {
+            var title = ReadAtkString(addon->AtkValues[8 + i]).Trim();
+            if (!IsNpcSaleLabel(title)) continue;
+            var renderer = list->GetItemRenderer(i);
+            if (index >= 0 || renderer is null || !renderer->IsEnabled || agent->IsContextItemDisabled(i)
+                || (agent->ContextItemSubmenuMask & (1u << i)) != 0) return false;
+            // API 15 的 InventoryContextEvent.HandleCallback 文档：仅 AgentRetainer 的参数 5 是商店售卖，2 是市场上架。
+            const ulong npcSale = 5;
+            var info = agent->ContextCallbackInfos[i];
+            if (info.Handler != &retainer->InventoryContextEvent || info.CallbackParam != npcSale
+                || !info.IsCustomItemContextMenu || info.LabelId == 0) return false;
+            (index, row, text) = (i, info.LabelId, title);
+        }
+        return index >= 0;
     }
 
     public static string ReadSelectYesnoPrompt(AtkUnitBase* selectYesnoAddon)

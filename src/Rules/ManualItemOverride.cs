@@ -81,7 +81,18 @@ public sealed partial class ManualOverrideStore
         this.LoadFrom(initialEntries, initialGroups);
     }
 
-    public long Revision { get; private set; } = 1;
+    // 所有分组、人工结论和备注变更都在更新记录后递增版本。订阅方自行核实有效保护。
+    internal event Action? Changed;
+
+    public long Revision
+    {
+        get;
+        private set
+        {
+            field = value;
+            this.Changed?.Invoke();
+        }
+    } = 1;
 
     public int Count => this.entries.Count;
 

@@ -3,6 +3,8 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using Dalamud.Game.Addon.Lifecycle;
+using Dalamud.Game.Addon.Lifecycle.AddonArgTypes;
 using Dalamud.Game.Command;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
@@ -29,6 +31,7 @@ public sealed class Plugin : IAsyncDalamudPlugin
     private readonly IDalamudPluginInterface pluginInterface;
     private readonly ICommandManager commandManager;
     private readonly IChatGui chatGui;
+    private readonly IAddonLifecycle addonLifecycle;
     private readonly IPluginLog log;
     private readonly ConfigurationStore configStore;
     private readonly object configSaveLock = new();
@@ -43,6 +46,7 @@ public sealed class Plugin : IAsyncDalamudPlugin
         IChatGui chatGui,
         IPluginLog log,
         IGameInventory gameInventory,
+        IAddonLifecycle addonLifecycle,
         IFramework framework,
         IClientState clientState,
         IPlayerState playerState,
@@ -146,8 +150,18 @@ public sealed class Plugin : IAsyncDalamudPlugin
                 log,
                 this.Inventory,
                 () => this.IsAnyOtherAutomationRunning(this.BatchDisposal),
-                this.IsItemProtected);
+                gameInventory,
+                id => dataManager.GetExcelSheet<Lumina.Excel.Sheets.Addon>().TryGetRow(id, out var row) ? row.Text.ToString() : string.Empty,
+                this.IsItemProtected,
+                this.shutdownCoordinator.ShutdownToken);
             rollback.Register("BatchDisposal", () => this.BatchDisposal.Dispose());
+            this.addonLifecycle = addonLifecycle;
+            rollback.Register("DisposalGuards", this.UnregisterDisposalGuards);
+            this.ManualOverrides.Changed += this.BatchDisposal.OnProtectionChanged;
+            this.Configuration.AutoProtectionChanged += this.BatchDisposal.OnProtectionChanged;
+            foreach (var evt in new[] { AddonEvent.PreSetup, AddonEvent.PreFinalize, AddonEvent.PreRefresh,
+                         AddonEvent.PreOpen, AddonEvent.PreClose, AddonEvent.PreShow, AddonEvent.PreHide })
+                addonLifecycle.RegisterListener(evt, DisposalWindows, this.DisposalWindowChanged);
             this.StackMerge = new StackMergeService(
                 framework,
                 gameGui,
@@ -473,10 +487,31 @@ public sealed class Plugin : IAsyncDalamudPlugin
         this.log.Information($"[StockMate] 规则策略已恢复默认：{this.Policy.Describe()}");
     }
 
+    private static readonly string[] DisposalWindows =
+    [
+        RetainerAddonHelper.SelectYesnoAddon, RetainerAddonHelper.ContextMenuAddon, RetainerAddonHelper.TalkAddon,
+        RetainerAddonHelper.RetainerSellAddon, "RetainerSellList", RetainerAddonHelper.InventoryRetainerAddon,
+        RetainerAddonHelper.InventoryRetainerLargeAddon, RetainerAddonHelper.InventoryBuddyAddon,
+        RetainerAddonHelper.InventoryBuddy2Addon, RetainerAddonHelper.InventoryAddon,
+        RetainerAddonHelper.InventoryLargeAddon, RetainerAddonHelper.InventoryExpansionAddon,
+    ];
+
+    private void DisposalWindowChanged(AddonEvent evt, AddonArgs args) =>
+        this.BatchDisposal.OnWindowChanged(args.AddonName, evt == AddonEvent.PreRefresh,
+            evt == AddonEvent.PreOpen, evt is AddonEvent.PreClose or AddonEvent.PreHide or AddonEvent.PreFinalize);
+
+    private void UnregisterDisposalGuards()
+    {
+        this.ManualOverrides.Changed -= this.BatchDisposal.OnProtectionChanged;
+        this.Configuration.AutoProtectionChanged -= this.BatchDisposal.OnProtectionChanged;
+        this.addonLifecycle.UnregisterListener(this.DisposalWindowChanged);
+    }
+
     public ValueTask DisposeAsync()
     {
         LifecycleCleanupStep[] stopEntryPoints =
         [
+            LifecycleCleanupStep.Sync("DisposalGuards", this.UnregisterDisposalGuards),
             LifecycleCleanupStep.Sync("UiBuilder.Draw", () => this.pluginInterface.UiBuilder.Draw -= this.DrawUi),
             LifecycleCleanupStep.Sync("UiBuilder.OpenConfigUi", () => this.pluginInterface.UiBuilder.OpenConfigUi -= this.OpenMainWindow),
             LifecycleCleanupStep.Sync("UiBuilder.OpenMainUi", () => this.pluginInterface.UiBuilder.OpenMainUi -= this.OpenMainWindow),

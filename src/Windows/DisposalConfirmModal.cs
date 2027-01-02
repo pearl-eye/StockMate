@@ -13,10 +13,8 @@ namespace StockMate.Windows;
 /// <summary>
 /// 核对 npc商店售卖和丢弃清单。
 /// </summary>
-internal sealed class DisposalConfirmModal
+internal sealed partial class DisposalConfirmModal
 {
-    private const string PopupId = "核对物品清单###StockMateDisposalConfirm";
-
     private static Vector2 ModalButtonSize => new(UiTheme.Scaled(168f), 0f);
     private static Vector2 TableSize => new(UiTheme.Scaled(820f), UiTheme.Scaled(260f));
 
@@ -32,8 +30,6 @@ internal sealed class DisposalConfirmModal
         InventorySlotRef[] Slots);
 
     private readonly Plugin plugin;
-    private bool requestOpen;
-    private bool isOpen;
     private InventoryScope scope;
     private DisposalActionKind action;
     private IReadOnlyList<InventoryRowViewModel> rows = [];
@@ -52,10 +48,10 @@ internal sealed class DisposalConfirmModal
         this.plugin = plugin;
     }
 
-    public void Close()
+    private BatchDisposalService Disposal => this.plugin.BatchDisposal;
+
+    private void ClearRows()
     {
-        this.requestOpen = false;
-        this.isOpen = false;
         this.rows = [];
         this.lastRiskSnapshot = [];
         this.onStartedCallback = null;
@@ -84,6 +80,7 @@ internal sealed class DisposalConfirmModal
             return;
         }
 
+        this.Close();
         this.getRows = getRows;
         this.unselectHighValue = unselectHighValue;
         this.isStillValid = isStillValid;
@@ -102,16 +99,7 @@ internal sealed class DisposalConfirmModal
 
     public void Draw()
     {
-        if (this.requestOpen)
-        {
-            ImGui.OpenPopup(PopupId);
-            this.requestOpen = false;
-        }
-
-        if (!ImGui.BeginPopupModal(PopupId, ref this.isOpen, ImGuiWindowFlags.AlwaysAutoResize))
-        {
-            return;
-        }
+        if (!this.BeginPopup()) return;
 
         var inventory = this.plugin.Inventory;
         if (!this.isOpen
@@ -132,6 +120,7 @@ internal sealed class DisposalConfirmModal
             if (!MatchesRiskSnapshot(this.lastRiskSnapshot, current))
             {
                 this.riskRevision++;
+                this.approval?.Cancel();
                 this.lastRiskSnapshot = BuildRiskSnapshot(current);
             }
 
@@ -196,7 +185,7 @@ internal sealed class DisposalConfirmModal
             {
                 UiFormat.DrawColoredTextWrapped(
                     UiFormat.ColorMuted,
-                    "丢弃前请在游戏中打开陆行鸟鞍囊。");
+                    "插件会自动打开陆行鸟鞍囊，窗口就绪后可长按确认。");
             }
 
             if (skippedCount > 0)
@@ -234,6 +223,7 @@ internal sealed class DisposalConfirmModal
             return;
         }
 
+        ImGui.TextWrapped("当前版本尚不支持需要游戏确认的全自动处置。无法核实弹窗归属时将停止任务。");
         this.DrawPreviewTable(isSell);
         ImGui.Spacing();
         ImGui.Separator();
@@ -254,9 +244,29 @@ internal sealed class DisposalConfirmModal
         }
         else
         {
-            canStart = this.plugin.BatchDisposal.CanStart(batchAction, this.scope, out blockedReason);
+            canStart = this.plugin.BatchDisposal.PrepareSource(batchAction, this.scope, this.plugin.BellInteract, out blockedReason);
         }
 
+        if (!canStart)
+        {
+            if (!this.plugin.Knowledge.IsReady || actionableRows.Count == 0) this.plugin.BatchDisposal.EndPreparation();
+            this.approval?.Cancel();
+            this.approval = null;
+        }
+        else
+        {
+            var selected = BuildSlotRequests(actionableRows);
+            if (this.approval is not { IsOpen: true } current || !current.Slots.SequenceEqual(selected))
+            {
+                this.riskRevision++;
+                this.approval = this.plugin.BatchDisposal.Preview(batchAction, this.scope, selected);
+            }
+            if (!this.approval.IsOpen)
+            {
+                canStart = false;
+                blockedReason = "保护条件或清单已变化，请重新核对。";
+            }
+        }
         if (!string.IsNullOrEmpty(blockedReason))
         {
             UiFormat.DrawColoredTextWrapped(UiFormat.ColorWarning, $"暂时无法开始：{blockedReason}");
@@ -287,8 +297,14 @@ internal sealed class DisposalConfirmModal
         ImGui.PushID(this.riskRevision);
         if (UiControls.HoldButton(confirmLabel, new Vector2(UiTheme.Scaled(256f), 0f), holdDuration, holdTooltip: holdHint) && canStart)
         {
-            var slotRequests = BuildSlotRequests(actionableRows);
-            if (this.plugin.BatchDisposal.TryStart(batchAction, this.scope, slotRequests, out var message))
+            var latest = this.getRows?.Invoke() ?? this.rows;
+            if (this.approval is not { IsOpen: true } ticket || !MatchesRiskSnapshot(this.lastRiskSnapshot, latest)
+                || !ticket.Slots.SequenceEqual(BuildSlotRequests(latest.Where(row => row.CanDispose(isSell)).ToArray())))
+            {
+                this.approval?.Cancel();
+                this.startError = "处置清单已变化，请重新核对并长按确认。";
+            }
+            else if (this.plugin.BatchDisposal.TryStartConfirmed(ticket, out var message))
             {
                 var callback = this.onStartedCallback;
                 this.Close();
@@ -423,7 +439,7 @@ internal sealed class DisposalConfirmModal
             if (items.Count == 0)
             {
                 this.plugin.PrintNotice($"已取消勾选 {count} 项高市价物品，清单中已无可处理的物品。");
-                this.isOpen = false;
+                this.Close();
                 ImGui.CloseCurrentPopup();
                 return true;
             }
@@ -541,6 +557,10 @@ internal sealed class DisposalConfirmModal
             if (row.IsProtected)
             {
                 UiFormat.DrawColoredText(UiFormat.ColorGold, "已保护，跳过");
+            }
+            else if (row.HasUnconfirmedCollectable)
+            {
+                UiFormat.DrawColoredText(UiFormat.ColorWarning, "收藏状态不明，请刷新");
             }
             else if (willSkip)
             {
