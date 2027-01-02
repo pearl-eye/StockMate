@@ -129,6 +129,15 @@ internal static unsafe partial class RetainerAddonHelper
         return retainerList->FireCallback(4, values, true);
     }
 
+    internal static (string Speaker, string Body) ReadRetainerTalk(AtkUnitBase* talk)
+    {
+        if (!IsAddonReady(talk) || talk->Id == 0 || talk->NumBlockingAddons != 0
+            || talk->AtkValues == null || talk->AtkValuesCount < 2)
+            return (string.Empty, string.Empty);
+
+        return (ReadAtkString(talk->AtkValues[1]).Trim(), ReadAtkString(talk->AtkValues[0]).Trim());
+    }
+
     /// <summary>
     /// 点击推进雇员对话窗（Talk）。
     /// </summary>

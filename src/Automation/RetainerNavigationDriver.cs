@@ -35,7 +35,10 @@ internal sealed unsafe class RetainerNavigationDriver(
     private DateTime listReadySinceUtc;
     private DateTime returnedToListAtUtc;
     private int restockSelections;
-    private bool restockTalkSent;
+    private const int MaxRestockTalkAttempts = 3;
+    private const double RestockTalkRetrySeconds = 2.5;
+    private (nint Address, ushort Id, string Body)? restockTalk;
+    private int restockTalkAttempts;
     private bool restockCloseSent;
     private int restockListIndex;
     private uint restockListId;
@@ -153,11 +156,11 @@ internal sealed unsafe class RetainerNavigationDriver(
         }
 
         // 列表消失后，上一名雇员的编号可能比菜单多保留一帧。
-        var previousId = this.selectRetainerSent && !this.openInventorySent && !this.restockTalkSent
+        var previousId = this.selectRetainerSent && !this.openInventorySent && !this.restockTalk.HasValue
             && active == this.restockListActiveId && !hasWindow;
         if ((otherRetainer && !listVisible && !previousId)
             || (listVisible && this.openInventorySent)
-            || (active == 0 && (this.openInventorySent || this.restockTalkSent)))
+            || (active == 0 && (this.openInventorySent || this.restockTalk.HasValue)))
         {
             this.WaitForRestockList();
             return NavOpenOutcome.Running;
@@ -190,8 +193,11 @@ internal sealed unsafe class RetainerNavigationDriver(
             return NavOpenOutcome.Running;
         if (talk)
         {
-            if (!menu && !this.restockTalkSent)
-                this.restockTalkSent = this.AdvanceTalk(now);
+            if (!menu)
+            {
+                step = "正在等待雇员问候结束";
+                this.AdvanceRestockTalk(now);
+            }
             return NavOpenOutcome.Running;
         }
 
@@ -331,6 +337,11 @@ internal sealed unsafe class RetainerNavigationDriver(
                 this.LastActionAtUtc = now;
             }
         }
+        else if (RetainerAddonHelper.IsAddonVisible(gameGui, RetainerAddonHelper.TalkAddon))
+        {
+            if (this.closePrimarySent)
+                this.AdvanceRestockTalk(now);
+        }
         else if (RetainerAddonHelper.TryGetReadyAddon(gameGui, RetainerAddonHelper.SelectStringAddon, out var menu))
         {
             conflict = (!this.restockCloseSent && (this.scanMenuId == 0 || this.scanMenuId != menu->Id))
@@ -342,8 +353,6 @@ internal sealed unsafe class RetainerNavigationDriver(
                 this.LastActionAtUtc = now;
             }
         }
-        else if (this.closePrimarySent && !this.restockTalkSent)
-            this.restockTalkSent = this.AdvanceTalk(now);
         return false;
     }
 
@@ -479,7 +488,8 @@ internal sealed unsafe class RetainerNavigationDriver(
     {
         this.scanMenuId = 0;
         this.restockCloseSent = false;
-        this.restockTalkSent = false;
+        this.restockTalk = null;
+        this.restockTalkAttempts = 0;
         this.selectRetainerSent = false;
         this.openInventorySent = false;
         this.closePrimarySent = false;
@@ -515,6 +525,45 @@ internal sealed unsafe class RetainerNavigationDriver(
         }
 
         return available && (entries.Count == 0 || policy != ListSelectionPolicy.ActiveOnly) ? sortOrder : -1;
+    }
+
+    // Talk 刚显示时，第一次操作可能只让正文显示完整。只在本次雇员仍停留原页时重试。
+    private void AdvanceRestockTalk(DateTime now)
+    {
+        if (!RetainerAddonHelper.TryGetReadyAddon(gameGui, RetainerAddonHelper.TalkAddon, out var talk))
+            return;
+        var id = talk->Id;
+        var page = RetainerAddonHelper.ReadRetainerTalk(talk);
+        if (id == 0 || page.Body.Length == 0 || page.Speaker.Length == 0 || page.Speaker != this.targetName)
+            return;
+
+        var attempt = 1;
+        if (this.restockTalk is { } previous)
+        {
+            if (previous.Address != (nint)talk || previous.Id != id)
+                return;
+            if (previous.Body == page.Body)
+            {
+                if (this.restockTalkAttempts >= MaxRestockTalkAttempts
+                    || (now - this.LastActionAtUtc).TotalSeconds < RestockTalkRetrySeconds)
+                    return;
+                attempt = this.restockTalkAttempts + 1;
+            }
+        }
+
+        if (this.RestockBlocked() || RetainerAddonHelper.IsAddonVisible(gameGui, RetainerAddonHelper.RetainerListAddon)
+            || RetainerAddonHelper.IsAddonVisible(gameGui, RetainerAddonHelper.SelectStringAddon)
+            || RetainerAddonHelper.IsAnyRetainerInventoryOpen(gameGui)
+            || !RetainerAddonHelper.TryGetReadyAddon(gameGui, RetainerAddonHelper.TalkAddon, out var current)
+            || current != talk || current->Id != id || RetainerAddonHelper.ReadRetainerTalk(current) != page
+            || this.targetId == 0 || inventory.ActiveRetainerId != this.targetId)
+            return;
+
+        this.restockTalk = ((nint)talk, id, page.Body);
+        this.restockTalkAttempts = attempt;
+        this.LastActionAtUtc = now;
+        var sent = RetainerAddonHelper.ClickTalk(current);
+        log.Debug($"[StockMate] 推进雇员对话，窗口 {id}，本页第 {attempt} 次，已发送 {sent}。");
     }
 
     private bool AdvanceTalk(DateTime now)

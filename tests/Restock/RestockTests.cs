@@ -28,6 +28,10 @@ internal sealed partial class RestockTests
         ListId = 30;
         Entries.Clear();
         Entries.AddRange([new(0, "其他雇员", true), new(1, "壹月夜色", true)]);
+        TalkId = 19;
+        Speaker = Entries[1].Name;
+        Body = "能不能不要随便找我啊。";
+        OnReadTalk = null;
         MainMenu = CallbackResult = true;
         this.service = new(new(), new(), this.condition, this.client, new(), new(), new(),
             this.inventory, () => this.busy, this.bell);
@@ -63,6 +67,13 @@ internal sealed partial class RestockTests
             t => t.ChangedDuringVerification(), t => t.ChangedDuringClose(), t => t.NormalVisit(),
             t => t.StopWaiting(), t => t.OtherTask(), t => t.Logout(), t => t.Zoning(),
             t => t.ListFades(), t => t.RejectedMenu(), t => t.TalkStays(), t => t.LostTarget(),
+            t => t.RetryTalk(false), t => t.RetryTalk(true), t => t.NewTalkPage(), t => t.SlowTalkCompletesExternally(),
+            t => t.TalkDeadline(false), t => t.TalkDeadline(true), t => t.TalkNotReady(),
+            t => t.TalkChanged("retainer"), t => t.TalkChanged("speaker"), t => t.TalkChanged("window"),
+            t => t.TalkChanged("list"), t => t.TalkChanged("menu"), t => t.TalkChanged("prompt"),
+            t => t.TalkChanged("stopped"), t => t.TalkChanged("bell"), t => t.TalkChanged("venture"),
+            t => t.TalkChanged("otherTask"), t => t.TalkChanged("closing"), t => t.TalkChanged("zoning"),
+            t => t.ForeignGreeting(), t => t.GreetingChangesWhileReading(), t => t.ClosedMenuStillVisible(),
             t => t.ReturnGap(), t => t.CloseForeignMenu(), t => t.BellAlreadyOccupied(),
             t => t.BellSessionEnds(), t => t.PreselectedWarehouse(), t => t.PreselectedMenu(),
             t => t.OtherDialogue(), t => t.ListReturnsOverWarehouse(), t => t.VentureMenu(),
