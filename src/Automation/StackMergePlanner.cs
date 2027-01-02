@@ -245,7 +245,7 @@ public static class StackMergePlanner
 
     /// <summary>
     /// 判断指定物品在当前版本范围与白名单保护下是否允许参与「降低品质后合并」。
-    /// 永久保护白名单始终硬拦截；非 AllExpansions 模式下若知识索引未就绪或缺少版本信息也按保守策略排除。
+    /// 永久保护白名单始终硬拦截；知识索引必须就绪。只有全部版本允许处理无配方版本的材料。
     /// </summary>
     public static bool IsEligibleForLowerQuality(
         UsageExpansionBand maxExpansionBand,
@@ -260,9 +260,9 @@ public static class StackMergePlanner
             return false;
         }
 
-        if (!knowledgeReady && scope != LowerQualityExpansionScope.AllExpansions)
+        if (!knowledgeReady || !Enum.IsDefined(maxExpansionBand))
         {
-            blockedReason = "正在加载材料的版本信息，请稍后再按版本选择要降低品质的材料。";
+            blockedReason = "材料版本信息尚未就绪，请稍后重试。";
             return false;
         }
 

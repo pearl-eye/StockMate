@@ -133,6 +133,7 @@ public sealed partial class InventoryScanService
             return false;
         }
 
+        this.verifiedRetainerScans.Remove(retainerKey);
         // 先整批读取全部 7 页，任意一页未就绪都不写入，避免出现半套快照。
         var pageItems = new List<ItemStackSnapshot>[RetainerPageTypes.Length];
         for (var page = 0; page < RetainerPageTypes.Length; page++)
@@ -167,6 +168,7 @@ public sealed partial class InventoryScanService
             return false;
         }
 
+        this.VerifyRetainerScan(retainerKey, allPagesLoaded, retainerListConfirmed, expectedItemCount, pageItems);
         this.lastScannedRetainerId = this.activeRetainerId;
         this.retainerEquipmentPending = equippedCapture is not { IsLoaded: true };
         this.InvalidateLiveContext();

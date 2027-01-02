@@ -445,7 +445,9 @@ internal static unsafe partial class RetainerAddonHelper
     /// <summary>
     /// 确认 SelectYesno 弹窗（先勾上可能出现的确认复选框，再触发 0=确定）。
     /// </summary>
-    public static bool ConfirmSelectYesno(AtkUnitBase* selectYesnoAddon)
+    public static bool ConfirmSelectYesno(AtkUnitBase* selectYesnoAddon) => ConfirmSelectYesno(selectYesnoAddon, null);
+
+    internal static bool ConfirmSelectYesno(AtkUnitBase* selectYesnoAddon, Func<bool>? lastCheck)
     {
         if (!IsAddonReady(selectYesnoAddon))
         {
@@ -461,6 +463,7 @@ internal static unsafe partial class RetainerAddonHelper
             typed->ConfirmCheckBox->SetChecked(true);
         }
 
+        if (lastCheck != null && !lastCheck()) return false;
         var values = stackalloc AtkValue[1];
         values[0] = new AtkValue { Type = AtkValueType.Int, Int = 0 };
         return selectYesnoAddon->FireCallback(1, values, true);
@@ -473,47 +476,6 @@ internal static unsafe partial class RetainerAddonHelper
             && agentRetainer->ShopEventHandler is not null
             && (agentRetainer->ShopEventHandler->WaitingForTransactionToFinish
                 || agentRetainer->ShopEventHandler->StartingSell);
-    }
-
-    /// <summary>
-    /// 严格判断当前 SelectYesno 弹窗是否为“降低品质”确认窗（绝不误点丢弃、退回雇员回购或其他无关弹窗）。
-    /// </summary>
-    public static bool IsLowerQualityYesnoPrompt(AtkUnitBase* selectYesnoAddon)
-    {
-        if (!IsAddonReady(selectYesnoAddon))
-        {
-            return false;
-        }
-
-        var prompt = ReadSelectYesnoPrompt(selectYesnoAddon);
-        if (prompt.Contains("市场", StringComparison.Ordinal)
-            || prompt.Contains("丢弃", StringComparison.Ordinal)
-            || prompt.Contains("扔", StringComparison.Ordinal)
-            || prompt.Contains("出售", StringComparison.Ordinal)
-            || prompt.Contains("售卖", StringComparison.Ordinal)
-            || prompt.Contains("回购", StringComparison.Ordinal)
-            || prompt.Contains("分解", StringComparison.Ordinal))
-        {
-            return false;
-        }
-
-        var agent = AgentInventoryContext.Instance();
-        if (agent is not null
-            && agent->DialogType == 2
-            && agent->BlockingAddonId == selectYesnoAddon->Id
-            && !string.IsNullOrWhiteSpace(prompt))
-        {
-            return true;
-        }
-
-        if (string.IsNullOrWhiteSpace(prompt))
-        {
-            return false;
-        }
-
-        return prompt.Contains("降低品质", StringComparison.Ordinal)
-            || (prompt.Contains("品质", StringComparison.Ordinal)
-                && (prompt.Contains("降低", StringComparison.Ordinal) || prompt.Contains("普通", StringComparison.Ordinal)));
     }
 
     private static string ReadAtkString(AtkValue value)

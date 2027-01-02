@@ -216,43 +216,4 @@ internal static class InventoryTransferPlanner
         Effect = addedSlots == 0 ? OrganizationMoveEffect.StackIntoExisting : OrganizationMoveEffect.UseEmptySlot,
         EstimatedNewTargetSlots = addedSlots,
     };
-
-    // 区分本次登录完整读到的空仓与缺页、旧缓存、损坏的格子。每个参与仓库仅建一次索引。
-    private sealed class StoragePages
-    {
-        internal StoragePages(CharacterInventorySnapshot snapshot, string key, DateTime session)
-        {
-            var scope = key.Length == 0 ? InventoryScope.PlayerBag : ResolveScope(key);
-            var pageCount = InventoryValidityEvaluator.GetExpectedPageCount(scope);
-            var size = scope == InventoryScope.PlayerBag ? InventoryValidityEvaluator.LocalPageSize : GetMaxSlots(scope) / pageCount;
-            var pages = new HashSet<int>();
-            foreach (var page in snapshot.Containers)
-            {
-                if (page.Scope != scope || scope == InventoryScope.Retainer && page.RetainerKey != key)
-                {
-                    continue;
-                }
-
-                if (page.Page < 1 || page.Page > pageCount || !pages.Add(page.Page)
-                    || !InventoryValidityEvaluator.IsPageFresh(page, session))
-                {
-                    return;
-                }
-
-                foreach (var stack in page.Items)
-                {
-                    if (stack.Slot < 0 || stack.Slot >= size || stack.ItemId == 0 || stack.Quantity <= 0
-                        || !this.Slots.TryAdd((page.Page, stack.Slot), stack))
-                    {
-                        return;
-                    }
-                }
-            }
-
-            this.IsCurrent = pages.Count == pageCount && session != default && snapshot.CharacterKey.Length != 0;
-        }
-
-        internal bool IsCurrent { get; }
-        internal Dictionary<(int Page, int Slot), ItemStackSnapshot> Slots { get; } = [];
-    }
 }

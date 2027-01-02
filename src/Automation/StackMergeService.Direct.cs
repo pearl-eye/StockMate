@@ -13,6 +13,8 @@ public sealed partial class StackMergeService
     private uint startZone;
     private bool pendingSaddleBagPhase;
     private bool retriedBellAfterSaddleBag;
+    private bool saddleNeedsSpace;
+    private int movesBeforeSaddle;
     private bool startedBellInteract;
     private bool closingActiveRetainer;
     private bool includePremium;
@@ -27,6 +29,8 @@ public sealed partial class StackMergeService
         this.startedBellInteract = false;
         this.pendingSaddleBagPhase = false;
         this.retriedBellAfterSaddleBag = false;
+        this.saddleNeedsSpace = false;
+        this.movesBeforeSaddle = 0;
         this.closingActiveRetainer = false;
         this.includePremium = false;
         this.useBellFlow = false;
@@ -91,6 +95,12 @@ public sealed partial class StackMergeService
         this.bellLostSinceUtc = default;
         this.liveRetainerMap = this.inventory.GetRetainerTargetsForAutoScan()
             .ToDictionary(static t => t.RetainerKey, StringComparer.Ordinal);
+        if (this.plan != null && this.items.Any(i => i.Guard != null && i.Request.Target.Scope == InventoryScope.Retainer
+                && i.PendingDepositQuantity > 0 && !this.AvailableRetainer(i.Request.Target.RetainerKey)))
+        {
+            this.AbortLower("目标雇员已不可用，物品留在背包中。");
+            return;
+        }
         this.TotalPlannedVisits = this.CompletedVisits + this.BuildTargetRetainerVisits().Count;
         this.BeginNextRetainerRound(now);
     }
@@ -98,6 +108,8 @@ public sealed partial class StackMergeService
     private void BeginSaddleBagPhase(DateTime now)
     {
         this.pendingSaddleBagPhase = false;
+        this.movesBeforeSaddle = this.CompletedMoves;
+        this.saddleNeedsSpace = false;
         this.directItemIndex = 0;
         this.useBellFlow = false;
         this.useSaddleBagFlow = true;
@@ -212,25 +224,6 @@ public sealed partial class StackMergeService
         }
     }
 
-    private sealed class ActiveLowerQualityContext
-    {
-        public required MergeItemState Item { get; init; }
-
-        public required InventoryType BagContainer { get; init; }
-
-        public required int BagSlot { get; init; }
-
-        public required int BagPage { get; init; }
-
-        public required int BeforeQuantity { get; init; }
-
-        public required int BeforeTotalBagNqQuantity { get; init; }
-
-        public required string Description { get; init; }
-
-        public bool YesnoConfirmed { get; set; }
-    }
-
     private void TickDirectExecuteMove(DateTime now)
     {
         if (now < this.nextMoveReadyAtUtc || RetainerAddonHelper.HasPendingInventoryOperations())
@@ -305,7 +298,7 @@ public sealed partial class StackMergeService
 
                         if (hqNeedSpace)
                         {
-                            this.RecordSkipped(item.DisplayLabel, $"背包需要保留 {BagEmptySlotReserve} 格空位，待降低品质的物品仍在{scopeTitle}中");
+                            this.saddleNeedsSpace = true;
                         }
                     }
 
@@ -369,7 +362,8 @@ public sealed partial class StackMergeService
 
                         if (needSpace)
                         {
-                            this.RecordSkipped(item.DisplayLabel, $"背包需要保留 {BagEmptySlotReserve} 格空位，剩余物品仍在{scopeTitle}中");
+                            if (item.Guard != null) this.saddleNeedsSpace = true;
+                            else this.RecordSkipped(item.DisplayLabel, $"背包需要保留 {BagEmptySlotReserve} 格空位，剩余物品仍在{scopeTitle}中");
                         }
                     }
                 }
@@ -381,6 +375,7 @@ public sealed partial class StackMergeService
         // 本地直接操作已完成
         if (!this.useBellFlow)
         {
+            if (this.ContinueGuardedTransit(now)) return;
             if (this.useSaddleBagFlow && this.activeMode == StackMergeMode.FullConsolidate
                 && !this.retriedBellAfterSaddleBag && this.bellInteract is { IsPending: false } && this.isAutoBellEnabled()
                 && this.items.Any(static i => i.RetrievedFromSaddleBag && i.PendingDepositQuantity > 0))
@@ -405,6 +400,25 @@ public sealed partial class StackMergeService
         this.BeginNextRetainerRound(now);
     }
 
+    // 仅对本次确认的跨仓任务分批往返。上一批确实存入物品并释放空格后才继续。
+    private bool ContinueGuardedTransit(DateTime now)
+    {
+        if (this.plan == null || !this.useSaddleBagFlow || this.activeMode != StackMergeMode.FullConsolidate
+            || this.bellInteract is not { IsPending: false } || !this.isAutoBellEnabled()) return false;
+        var deposit = this.items.Any(i => i.Guard != null && i.Request.Target.Scope == InventoryScope.Retainer
+            && i.PendingDepositQuantity > 0 && !i.TargetRetainerFull);
+        var retrieve = this.hitBagSpaceReserve && this.HasPendingSourceRetainers()
+            && this.CompletedMoves > this.movesBeforeSaddle && this.GetLivePlayerBagEmptySlots() > BagEmptySlotReserve;
+        if (!deposit && !retrieve) return false;
+        if (this.CompletedMoves <= this.movesBeforeSaddle)
+            return this.AbortLower("本轮未能完成中转，物品未继续移动。");
+        if (retrieve) this.hitBagSpaceReserve = false;
+        this.pendingSaddleBagPhase = retrieve || this.saddleNeedsSpace;
+        this.retriedBellAfterSaddleBag = true;
+        this.BeginSaddleBagGate(SaddleBagTarget.CloseSaddleBag, now);
+        return true;
+    }
+
     private void TickDirectWaitMoveVerified(DateTime now)
     {
         if (this.activeMove is null)
@@ -427,118 +441,6 @@ public sealed partial class StackMergeService
             this.activeMove = null;
             this.nextMoveReadyAtUtc = now.AddSeconds(MoveCooldownSeconds);
             this.EnterState(ExecState.DirectExecuteMove, now);
-        }
-    }
-
-    private unsafe bool TryLaunchLowerPlayerBagQuality(
-        MergeItemState item,
-        DateTime now,
-        bool isDirectState)
-    {
-        if (!item.Request.LowerQualityToNq || this.isItemProtected(item.Request.ItemId))
-        {
-            return false;
-        }
-
-        // 仅降质背包中未受保护且未满组的 HQ 槽位（满组 HQ 降质不节省格位，保持不动）。
-        var hqSlots = RetainerAddonHelper.FindLiveItemSlots(InventoryScope.PlayerBag, item.Request.ItemId, isHq: true)
-            .Where(s => s.Quantity > 0
-                && s.Quantity < item.Request.StackSize
-                && !item.ProtectedPlayerBagSlots.Contains(((int)s.InventoryType, s.Slot)))
-            .OrderBy(static s => s.Quantity)
-            .ThenByDescending(static s => s.Page)
-            .ThenByDescending(static s => s.Slot)
-            .ToList();
-
-        if (hqSlots.Count == 0)
-        {
-            return false;
-        }
-
-        var target = hqSlots[0];
-        var beforeTotalNq = RetainerAddonHelper.FindLiveItemSlots(InventoryScope.PlayerBag, item.Request.ItemId, isHq: false)
-            .Sum(static s => s.Quantity);
-
-        if (!RetainerAddonHelper.TryLowerPlayerBagItemQuality(this.gameGui, target.InventoryType, target.Slot))
-        {
-            return false;
-        }
-
-        var desc = $"降低 {item.Request.ItemName} 的品质（高品质变为普通品质，背包第 {target.Page} 页，共 {target.Quantity} 个）";
-        this.CurrentStepDescription = $"正在{desc}";
-        this.activeLowerQuality = new ActiveLowerQualityContext
-        {
-            Item = item,
-            BagContainer = target.InventoryType,
-            BagSlot = target.Slot,
-            BagPage = target.Page,
-            BeforeQuantity = target.Quantity,
-            BeforeTotalBagNqQuantity = beforeTotalNq,
-            Description = desc,
-        };
-        this.navigation.LastActionAtUtc = now;
-        this.EnterState(isDirectState ? ExecState.DirectWaitLowerQuality : ExecState.RetainerWaitLowerQuality, now);
-        return true;
-    }
-
-    private unsafe void TickWaitLowerQuality(DateTime now, bool isDirectState)
-    {
-        var resumeState = isDirectState ? ExecState.DirectExecuteMove : ExecState.RetainerExecuteMove;
-        var ctx = this.activeLowerQuality;
-        if (ctx is null)
-        {
-            this.EnterState(resumeState, now);
-            return;
-        }
-
-        // 仅当 SelectYesno 严格为“降低品质”确认窗时自动确认一次。
-        if (!ctx.YesnoConfirmed
-            && RetainerAddonHelper.TryGetReadyAddon(this.gameGui, RetainerAddonHelper.SelectYesnoAddon, out var yesno)
-            && RetainerAddonHelper.IsLowerQualityYesnoPrompt(yesno)
-            && this.navigation.CanFireAction(now))
-        {
-            if (RetainerAddonHelper.ConfirmSelectYesno(yesno))
-            {
-                ctx.YesnoConfirmed = true;
-                this.navigation.LastActionAtUtc = now;
-            }
-
-            return;
-        }
-
-        if (RetainerAddonHelper.TryReadLiveSlotDetailed(
-                ctx.BagContainer,
-                ctx.BagSlot,
-                out var curItemId,
-                out var curIsHq,
-                out var curQty,
-                out _,
-                out _))
-        {
-            var loweredInPlace = curItemId == ctx.Item.Request.ItemId && !curIsHq && curQty > 0;
-            var emptiedIntoNq = (curItemId == 0 || curQty == 0)
-                && RetainerAddonHelper.FindLiveItemSlots(InventoryScope.PlayerBag, ctx.Item.Request.ItemId, isHq: false)
-                    .Sum(static s => s.Quantity) > ctx.BeforeTotalBagNqQuantity;
-
-            if (loweredInPlace || emptiedIntoNq)
-            {
-                this.LoweredStacksCount++;
-                this.freedBagSlotThisPass |= !isDirectState && emptiedIntoNq;
-                this.AppendLog($"已完成操作：{ctx.Description}");
-                this.activeLowerQuality = null;
-                this.nextMoveReadyAtUtc = now.AddSeconds(MoveCooldownSeconds);
-                this.EnterState(resumeState, now);
-                return;
-            }
-        }
-
-        if ((now - this.stateEnteredAtUtc).TotalSeconds >= MoveVerifyTimeoutSeconds)
-        {
-            ctx.Item.TimedOutInCurrentStep = true;
-            this.RecordSkipped(ctx.Item.DisplayLabel, $"降低品质超时，物品仍在背包中（{ctx.Description}）");
-            this.activeLowerQuality = null;
-            this.nextMoveReadyAtUtc = now.AddSeconds(MoveCooldownSeconds);
-            this.EnterState(resumeState, now);
         }
     }
 }

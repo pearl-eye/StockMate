@@ -6,8 +6,6 @@ using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using StockMate.Automation;
 using StockMate.Inventory;
-using StockMate.Knowledge;
-using StockMate.Rules;
 
 namespace StockMate.Windows;
 
@@ -31,33 +29,10 @@ internal sealed partial class FeaturesView
     private readonly Dictionary<(uint ItemId, bool? IsHq), string> targetLocationOverrides = [];
     private bool allowLowerQualityMerge;
     private LowerQualityExpansionScope lowerQualityScope = LowerQualityExpansionScope.LegacyUpTo6x;
-    private bool requestLowerQualityConfirmPopup;
-    private bool lowerQualityConfirmPopupOpen;
-    private bool lowerQualityConfirmAcknowledged;
-    private StackMergeMode pendingMergeMode;
-    private bool pendingOpenTargetAfterRetrieve;
-    private List<StackMergeItemRequest> pendingMergeRequests = [];
-    private List<LowerQualityConfirmPreviewRow> pendingLowerPreviewRows = [];
     private string? auditCharKey;
     private DateTime auditSessionStartedAt;
-    private string pendingConfirmCharKey = string.Empty;
-    private DateTime pendingConfirmSessionStartedAt;
-    private long pendingConfirmSnapshotRev;
-    private long pendingConfirmOverrideRev;
     private string? lastMergeError;
     private int selectedTaskLogCategory;
-
-    private sealed record LowerQualityConfirmPreviewRow(
-        uint ItemId,
-        uint IconId,
-        string DisplayName,
-        UsageExpansionBand MaxExpansionBand,
-        int HqQuantity,
-        int HqSlotCount,
-        int NqQuantity,
-        int NqSlotCount,
-        int TotalSaveableSlots,
-        string TargetDisplayName);
 
     public FeaturesView(Plugin plugin)
     {
@@ -71,6 +46,7 @@ internal sealed partial class FeaturesView
 
         if (!ImGui.BeginTabBar("StockMateFeaturesSubTabs"u8, ImGuiTabBarFlags.None))
         {
+            this.DrawLowerQualityConfirmModal(auditVisible: false);
             return;
         }
 
@@ -89,7 +65,8 @@ internal sealed partial class FeaturesView
         var auditTabLabel = tabSaveable > 0
             ? $"合并物品（可节省 {tabSaveable} 格）###StackAuditTab"
             : "合并物品###StackAuditTab";
-        if (ImGui.BeginTabItem(auditTabLabel))
+        var auditVisible = ImGui.BeginTabItem(auditTabLabel);
+        if (auditVisible)
         {
             ImGui.Spacing();
             this.DrawStackAuditTab(auditReport);
@@ -104,6 +81,7 @@ internal sealed partial class FeaturesView
         }
 
         ImGui.EndTabBar();
+        this.DrawLowerQualityConfirmModal(auditVisible);
     }
 
     private void DrawAutoRetainerScanTab()
@@ -355,6 +333,20 @@ internal sealed partial class FeaturesView
         ImGui.EndTable();
     }
 
+    private static void DrawStackMergeProgress(StackMergeService stackMerge)
+    {
+        if (stackMerge.ConfirmedHqQuantity > 0)
+        {
+            UiFormat.DrawColoredTextWrapped(UiFormat.ColorHq,
+                $"HQ 已降为 NQ：{stackMerge.LoweredQuantity} / {stackMerge.ConfirmedHqQuantity} 件（已处理 {stackMerge.LoweredStacksCount} 组）");
+        }
+
+        ImGui.ProgressBar(
+            stackMerge.Progress,
+            new Vector2(-1f, UiTheme.Scaled(20f)),
+            $"已完成 {stackMerge.CompletedMoves} 次移动，实际腾出 {stackMerge.ActualSlotsSaved} 格");
+    }
+
     private void DrawBatchTaskStatusTab()
     {
         var autoScan = this.plugin.RetainerAutoScan;
@@ -392,10 +384,7 @@ internal sealed partial class FeaturesView
         {
             UiFormat.DrawColoredText(UiFormat.ColorGold, $"当前任务：合并物品（{stackMerge.ModeDisplayName}）");
             ImGui.TextWrapped($"当前步骤：{stackMerge.CurrentStepDescription}");
-            ImGui.ProgressBar(
-                stackMerge.Progress,
-                new Vector2(-1f, UiTheme.Scaled(20f)),
-                $"已完成 {stackMerge.CompletedMoves} 次移动，实际腾出 {stackMerge.ActualSlotsSaved} 格");
+            DrawStackMergeProgress(stackMerge);
 
             if (ImGui.Button("停止合并"u8))
             {
@@ -477,6 +466,11 @@ internal sealed partial class FeaturesView
         if (!orgExec.IsRunning)
         {
             UiFormat.DrawSkippedDetailsPanel("分仓中断时留在背包的物品", orgExec.RemainingTransitDetails, "StockMateOrgRemaining", UiFormat.ColorDanger);
+        }
+
+        if (!stackMerge.IsRunning)
+        {
+            UiFormat.DrawSkippedDetailsPanel("请检查合并后剩余的物品", stackMerge.RemainingDetails, "StockMateMergeRemaining", UiFormat.ColorDanger);
         }
 
         UiFormat.DrawSkippedDetailsPanel("分仓整理的提示和跳过原因", orgExec.SkippedDetails, "StockMateOrgSkippedDetails", UiFormat.ColorGold, 100f);
