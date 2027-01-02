@@ -68,6 +68,7 @@ public sealed class BellInteractService : IDisposable
     public bool IsPending => this.session.IsPending;
     public string StatusMessage => this.session.Message;
     internal bool AutoOpenEnabled => this.isEnabled();
+    internal long RequestNumber { get; private set; }
     internal bool OrganizationInteractionSent { get; private set; }
     internal bool IsCoolingDown => this.session.IsCoolingDown(Environment.TickCount64);
     public bool IsBellEngaged => this.condition[ConditionFlag.OccupiedSummoningBell]
@@ -90,6 +91,7 @@ public sealed class BellInteractService : IDisposable
         this.nextPoll = 0;
         if (this.IsSearching)
         {
+            this.RequestNumber++;
             return true;
         }
 

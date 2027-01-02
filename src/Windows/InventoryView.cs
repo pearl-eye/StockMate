@@ -388,8 +388,8 @@ internal sealed partial class InventoryView
             var tooltip = this.scope == InventoryScope.Retainer
                 ? "确认后将依次切换雇员，永久丢弃所选物品。"
                 : this.scope is InventoryScope.SaddleBag or InventoryScope.PremiumSaddleBag
-                    ? $"请打开陆行鸟鞍囊。确认后将永久丢弃{UiFormat.GetScopeTitle(this.scope)}中的所选物品。"
-                    : "确认后将永久丢弃背包中的所选物品。";
+                    ? $"自动打开陆行鸟鞍囊。确认后将永久丢弃{UiFormat.GetScopeTitle(this.scope)}中的所选物品。"
+                    : "自动打开背包。确认后将永久丢弃背包中的所选物品。";
             ImGui.SetTooltip(tooltip);
         }
 

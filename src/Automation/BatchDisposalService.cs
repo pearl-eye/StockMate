@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Threading;
 using Dalamud.Plugin.Services;
 using FFXIVClientStructs.FFXIV.Client.Game;
 using StockMate.Inventory;
@@ -49,6 +50,7 @@ public sealed partial class BatchDisposalService : IDisposable
     private const double SlotVerifyTimeoutSeconds = 3.5d;
     private const double ContextMenuTimeoutSeconds = 3.0d;
 
+    private readonly TimeProvider clock;
     private readonly IFramework framework;
     private readonly IGameGui gameGui;
     private readonly ICondition condition;
@@ -73,10 +75,8 @@ public sealed partial class BatchDisposalService : IDisposable
     private DateTime stateEnteredAtUtc;
     private DateTime nextSlotReadyAtUtc;
     private DateTime bellLostSinceUtc;
-    private bool confirmYesSent;
-    private int beforeSlotQuantity;
-    private bool activeSlotCleared;
-    private uint activeWarehouseAddonId;
+    public long CompletedQuantity { get; private set; }
+    public int UnconfirmedQuantity { get; private set; }
 
     public BatchDisposalService(
         IFramework framework,
@@ -88,8 +88,16 @@ public sealed partial class BatchDisposalService : IDisposable
         IPluginLog log,
         InventoryScanService inventory,
         Func<bool> isAutoScanRunning,
-        Func<uint, bool>? isItemProtected = null)
+        IGameInventory gameInventory,
+        Func<uint, string> menuLabel,
+        Func<uint, bool>? isItemProtected = null,
+        CancellationToken shutdownToken = default,
+        TimeProvider? clock = null)
     {
+        this.clock = clock ?? TimeProvider.System;
+        this.shutdownToken = shutdownToken;
+        this.gameInventory = gameInventory;
+        this.menuLabel = menuLabel;
         this.framework = framework;
         this.gameGui = gameGui;
         this.condition = condition;
@@ -100,12 +108,23 @@ public sealed partial class BatchDisposalService : IDisposable
         this.inventory = inventory;
         this.navigation = new RetainerNavigationDriver(gameGui, inventory, log, ListSelectionPolicy.ActiveOnly)
         {
-            HandlePopup = this.HandleBuybackPopup,
+            GuardedWarehouseOpen = this.OpenDisposalWarehouse,
+            GuardedWarehouseClose = this.CloseDisposalWarehouse,
+            GuardedTalk = this.AdvanceDisposalTalk,
         };
         this.isAutoScanRunning = isAutoScanRunning;
         this.isItemProtected = isItemProtected ?? (static _ => false);
 
         this.framework.Update += this.OnFrameworkUpdate;
+        try
+        {
+            this.gameInventory.InventoryChanged += this.OnInventoryChanged;
+        }
+        catch
+        {
+            this.framework.Update -= this.OnFrameworkUpdate;
+            throw;
+        }
     }
 
     private enum ExecState
@@ -166,18 +185,23 @@ public sealed partial class BatchDisposalService : IDisposable
 
     public string CurrentStepDescription { get; private set; } = "空闲";
 
-    public string LastSummaryMessage { get; private set; } = "暂无npc商店售卖或丢弃记录。";
+    private const string NoResult = "暂无npc商店售卖或丢弃记录。";
+    public string LastSummaryMessage { get => this.OwnsResult ? field : NoResult; private set; } = NoResult;
 
-    public IReadOnlyList<string> RecentLogs => this.taskLog.RecentLogs;
+    public IReadOnlyList<string> RecentLogs => this.OwnsResult ? this.taskLog.RecentLogs : [];
 
-    public IReadOnlyList<string> SkippedDetails => this.taskLog.SkippedDetails;
+    public IReadOnlyList<string> SkippedDetails => this.OwnsResult ? this.taskLog.SkippedDetails : [];
 
     public string ActionDisplayName => this.activeAction == BatchDisposalAction.SellToNpcForGil
         ? "npc商店售卖"
         : "批量丢弃";
 
-    public unsafe bool CanStart(BatchDisposalAction action, InventoryScope scope, out string reason)
+    public bool CanStart(BatchDisposalAction action, InventoryScope scope, out string reason) =>
+        this.CanPrepare(action, scope, out reason) && this.SourceReady(scope, out reason);
+
+    private bool CanPrepare(BatchDisposalAction action, InventoryScope scope, out string reason)
     {
+        if (this.Unloading) { reason = "插件正在卸载。"; return false; }
         if (!AutomationGuards.CheckCommonStartPreconditions(
                 this.clientState, this.playerState, this.inventory, this.condition,
                 this.IsRunning, this.isAutoScanRunning, out reason))
@@ -185,34 +209,59 @@ public sealed partial class BatchDisposalService : IDisposable
             return false;
         }
 
+        if (!this.ValidCharacter || !Enum.IsDefined(action) || !Enum.IsDefined(scope))
+        {
+            reason = "角色、登录会话或处置方式无效。";
+            return false;
+        }
+        if (this.BlockedByWindow(out reason) || RetainerAddonHelper.HasPendingInventoryOperations())
+        {
+            if (reason.Length == 0) reason = "请等待游戏完成库存操作。";
+            return false;
+        }
         if (action == BatchDisposalAction.SellToNpcForGil && scope != InventoryScope.Retainer)
         {
             reason = "请在【雇员库存】中选择物品进行npc商店售卖。";
             return false;
         }
 
+        if (!this.CanUseSourceUi(scope))
+        {
+            reason = "游戏界面或场景不可用。";
+            return false;
+        }
+        if (scope is InventoryScope.SaddleBag or InventoryScope.PremiumSaddleBag
+            && (LocalInventoryRuntime.IsSaddleBagUnlocked() != true
+                || scope == InventoryScope.PremiumSaddleBag && this.inventory.GetLiveContext(true).PremiumSaddleBagAvailable != true))
+        {
+            reason = "当前无法使用对应的陆行鸟鞍囊。";
+            return false;
+        }
+        reason = string.Empty;
+        return true;
+    }
+
+    private bool SourceReady(InventoryScope scope, out string reason)
+    {
         if (scope == InventoryScope.Retainer)
         {
             if (!this.navigation.IsBellInterfaceAvailable())
             {
-                reason = "请打开传唤铃，停留在雇员列表或雇员界面。";
+                reason = "正在等待传唤铃和雇员列表就绪。";
                 return false;
             }
         }
-        else if (scope is InventoryScope.SaddleBag or InventoryScope.PremiumSaddleBag)
+        else if (!RetainerAddonHelper.TryGetDisposalWindow(this.gameGui, scope, this.sourceRevision, out _))
         {
-            if (!RetainerAddonHelper.IsAnySaddleBagOpen(this.gameGui))
-            {
-                reason = "请打开陆行鸟鞍囊后再丢弃物品。";
-                return false;
-            }
+            reason = scope == InventoryScope.PlayerBag ? "正在等待游戏背包就绪。" : "正在等待陆行鸟鞍囊就绪。";
+            return false;
         }
 
         reason = string.Empty;
         return true;
     }
 
-    public bool TryStart(
+    private bool Start(
         BatchDisposalAction action,
         InventoryScope scope,
         IReadOnlyList<BatchDisposalSlotRequest> requests,
@@ -229,7 +278,6 @@ public sealed partial class BatchDisposalService : IDisposable
             return false;
         }
 
-        this.taskLog.SkippedDetails.Clear();
         this.activeAction = action;
         this.activeScope = scope;
         this.CompletedSlots = 0;
@@ -275,7 +323,7 @@ public sealed partial class BatchDisposalService : IDisposable
             validSlots.Add((req, invType));
         }
 
-        var now = DateTime.UtcNow;
+        var now = this.clock.GetUtcNow().UtcDateTime;
 
         if (scope == InventoryScope.Retainer)
         {
@@ -346,6 +394,11 @@ public sealed partial class BatchDisposalService : IDisposable
             this.inventory.SuspendPassiveRetainerScan = true;
 
             this.BeginGroupNavigation(now);
+            if (!this.IsRunning)
+            {
+                message = this.LastSummaryMessage;
+                return false;
+            }
 
             this.AppendLog(
                 $"开始【{this.ActionDisplayName}】：待处理 {actionableCount} 格（涉及 {this.retainerGroups.Count} 名雇员）"
@@ -401,32 +454,44 @@ public sealed partial class BatchDisposalService : IDisposable
 
     public void Stop(string reason = "已手动停止批量处理物品。")
     {
-        if (!this.IsRunning)
+        if (!this.IsRunning) return;
+        this.stopping = true;
+        this.revoked ??= reason;
+        if (this.operation is { Issued: true })
         {
+            this.CurrentStepDescription = "已请求停止，仅核实最后一笔处置结果……";
             return;
         }
-
-        RetainerAddonHelper.TryCloseAddon(this.gameGui, RetainerAddonHelper.ContextMenuAddon);
-        this.Finish(BatchDisposalStatus.Stopped, reason, printChat: true);
+        if (!this.updating) this.Interrupt(reason);
     }
 
     public void Dispose()
     {
-        this.framework.Update -= this.OnFrameworkUpdate;
+        if (this.disposed) return;
+        this.disposed = true;
+        this.EndPreparation();
+        try { this.framework.Update -= this.OnFrameworkUpdate; }
+        catch (Exception ex) { this.log.Error(ex, "[StockMate] 处置任务取消框架监听失败。"); }
+        try { this.gameInventory.InventoryChanged -= this.OnInventoryChanged; }
+        catch (Exception ex) { this.log.Error(ex, "[StockMate] 处置任务取消库存监听失败。"); }
+        if (this.IsRunning) this.Interrupt("插件正在卸载。");
         this.inventory.SuspendPassiveRetainerScan = false;
     }
 
-    private void OnFrameworkUpdate(IFramework _)
+    private void OnFrameworkUpdate(IFramework sender)
     {
-        if (!this.IsRunning)
-        {
-            return;
-        }
-
-        var now = DateTime.UtcNow;
+        if (this.updating || !this.IsRunning && this.preparation is not { Failure: null, Ready: false }) return;
+        this.updating = true;
+        var now = this.clock.GetUtcNow().UtcDateTime;
 
         try
         {
+            if (!this.IsRunning)
+            {
+                if (this.preparation is { } current && !this.PreparationIsCurrent(current))
+                    this.FailPreparation("窗口准备超时或运行环境已变化。", out _);
+                return;
+            }
             if (this.CheckAbortConditions(now))
             {
                 return;
@@ -439,7 +504,7 @@ public sealed partial class BatchDisposalService : IDisposable
                     break;
 
                 case ExecState.DirectWaitSlotCleared:
-                    this.TickDirectWaitSlotCleared(now);
+                    this.TickWaitSlotCleared(now);
                     break;
 
                 case ExecState.NavigatingToRetainer:
@@ -455,7 +520,7 @@ public sealed partial class BatchDisposalService : IDisposable
                     break;
 
                 case ExecState.RetainerWaitSlotCleared:
-                    this.TickRetainerWaitSlotCleared(now);
+                    this.TickWaitSlotCleared(now);
                     break;
 
                 case ExecState.RetainerSettleAndRefresh:
@@ -470,12 +535,22 @@ public sealed partial class BatchDisposalService : IDisposable
         catch (Exception ex)
         {
             this.log.Error(ex, "[StockMate] 批量处置状态机发生异常。");
-            this.Finish(BatchDisposalStatus.Aborted, "处理物品时出错，任务已停止。请核对库存。", printChat: true);
+            if (!this.IsRunning && this.preparation != null)
+                this.FailPreparation("无法核实窗口准备状态。", out _);
+            else if (this.operation is { Issued: true } && !this.Unloading && this.IsRunning
+                && (now - this.stateEnteredAtUtc).TotalSeconds < SlotVerifyTimeoutSeconds)
+                this.revoked ??= "处置回调或读取发生异常，仅核实已发请求。";
+            else if (this.IsRunning) this.Interrupt("处置时发生异常。");
+        }
+        finally
+        {
+            this.updating = false;
         }
     }
 
     private bool CheckAbortConditions(DateTime now)
     {
+        if (this.Unloading) { this.Interrupt("插件正在卸载。"); return true; }
         var requireBell = this.activeScope == InventoryScope.Retainer;
         if (!AutomationGuards.CheckCommonRuntimeSafety(
                 this.clientState, this.playerState, this.condition, this.gameGui,
@@ -486,78 +561,80 @@ public sealed partial class BatchDisposalService : IDisposable
                 requireBell, true,
                 this.CurrentStepDescription, out var reason, this.inventory.ActiveRetainerId != 0))
         {
-            this.Finish(BatchDisposalStatus.Aborted, reason, printChat: true);
+            this.Interrupt(reason);
             return true;
         }
 
-        // npc商店售卖模式下若弹出市场上架窗口（RetainerSell），立即关闭并中止任务。
-        if (this.activeAction == BatchDisposalAction.SellToNpcForGil
-            && RetainerAddonHelper.IsAddonVisible(this.gameGui, RetainerAddonHelper.RetainerSellAddon))
+        if (this.Unloading || this.authorization is not { } ticket || !this.SameSession(ticket))
         {
-            RetainerAddonHelper.TryCloseAddon(this.gameGui, RetainerAddonHelper.RetainerSellAddon);
-            this.Finish(
-                BatchDisposalStatus.Aborted,
-                "出现市场上架窗口，npc商店售卖已停止。",
-                printChat: true);
+            this.Interrupt("插件正在卸载或角色、登录会话、地图已变化。");
             return true;
         }
-
-        if (this.activeScope is InventoryScope.SaddleBag or InventoryScope.PremiumSaddleBag)
+        this.CheckProtection();
+        if (!this.CanUseSourceUi(this.activeScope)) this.revoked ??= "游戏界面已隐藏或出现其他交互。";
+        if (this.isAutoScanRunning()) this.revoked ??= "其他自动任务已启动。";
+        if (this.BlockedByWindow(out reason))
         {
-            if (!RetainerAddonHelper.IsAnySaddleBagOpen(this.gameGui))
-            {
-                this.Finish(BatchDisposalStatus.Aborted, "陆行鸟鞍囊已关闭，批量丢弃已停止。", printChat: true);
-                return true;
-            }
-        }
-
-        // 非预期确认弹窗阶段若意外出现 SelectYesno，立即安全中止并记录文案，绝不盲点确认。
-        var expectingConfirmPopup = this.state is ExecState.DirectWaitSlotCleared
-            or ExecState.RetainerWaitSlotCleared
-            or ExecState.ClosingRetainer
-            || (this.state == ExecState.NavigatingToRetainer && this.navigation.IsClosingUnrelated);
-        if (!expectingConfirmPopup && RetainerAddonHelper.IsAddonVisible(this.gameGui, RetainerAddonHelper.SelectYesnoAddon))
-        {
-            var prompt = this.TryReadVisibleYesnoPrompt();
-            var detail = string.IsNullOrWhiteSpace(prompt) ? string.Empty : $"（{prompt}）";
-            this.Finish(
-                BatchDisposalStatus.Aborted,
-                $"出现其他确认窗口{detail}，任务已停止。请检查窗口内容。",
-                printChat: true);
+            this.Interrupt(reason);
             return true;
         }
-
+        if (this.state is ExecState.NavigatingToRetainer or ExecState.ClosingRetainer)
+            this.CheckTalk(this.TalkOwner);
+        if (this.Closing && !this.ValidReturn())
+        {
+            this.Interrupt("雇员返回期间窗口或雇员已变化，请自行核对游戏窗口。");
+            return true;
+        }
+        if (this.boundSource != null && !this.SameSource(out _))
+        {
+            this.Interrupt("来源窗口或雇员已变化。");
+            return true;
+        }
+        if (this.state == ExecState.NavigatingToRetainer && this.revoked == null) this.ObserveNavigationStock();
+        if (this.boundSource != null && this.CurrentSlot != null && now < this.nextSlotReadyAtUtc
+            && this.state is ExecState.DirectDiscardSlot or ExecState.RetainerExecuteSlot)
+        {
+            RetainerAddonHelper.TryReadDisposalStock(this.activeScope, out var observed);
+            if (this.ChangedSelection(observed)) this.revoked ??= "冷却期间待处置格位已变化。";
+        }
+        if (this.revoked != null && this.operation is not { Issued: true })
+        {
+            this.Interrupt(this.revoked);
+            return true;
+        }
         return false;
     }
 
     private void CompleteDirectTask()
     {
         this.inventory.RequestImmediateRefresh();
-        var summary = $"【{this.ActionDisplayName}】完成，已处理 {this.CompletedSlots} 格"
-            + (this.SkippedSlots > 0 ? $"，自动跳过 {this.SkippedSlots} 格" : string.Empty)
-            + "。";
-        this.Finish(BatchDisposalStatus.Completed, summary, printChat: true);
+        this.Finish(BatchDisposalStatus.Completed, $"【{this.ActionDisplayName}】完成。", printChat: true);
     }
 
     private void CompleteRetainerTask()
     {
         this.inventory.RequestImmediateRefresh();
         this.inventory.FlushSaveNow();
-        var gilPart = this.activeAction == BatchDisposalAction.SellToNpcForGil
-            ? $"，预计获得 {this.EstimatedGilGained.ToString("N0", CultureInfo.InvariantCulture)} 金币"
-            : string.Empty;
-        var summary = $"【{this.ActionDisplayName}】完成，已处理 {this.CompletedSlots} 格{gilPart}"
-            + (this.SkippedSlots > 0 ? $"，自动跳过 {this.SkippedSlots} 格（可在功能页查看明细）" : string.Empty)
-            + "。";
-        this.Finish(BatchDisposalStatus.Completed, summary, printChat: true);
+        var gil = this.activeAction == BatchDisposalAction.SellToNpcForGil
+            ? $"预计获得 {this.EstimatedGilGained.ToString("N0", CultureInfo.InvariantCulture)} 金币。" : string.Empty;
+        this.Finish(BatchDisposalStatus.Completed, $"【{this.ActionDisplayName}】完成。{gil}", printChat: true);
     }
 
     private void Finish(BatchDisposalStatus status, string summary, bool printChat)
     {
         this.Status = status;
         this.state = ExecState.Idle;
+        this.authorization = null;
+        this.operation = null;
+        this.boundSource = null;
+        this.talkWindow = null;
+        this.returnWindow = null;
+        this.returnOwner = 0;
+        this.directSlots = [];
+        this.retainerGroups = [];
+        this.revoked = null;
         this.inventory.SuspendPassiveRetainerScan = false;
-        if (status != BatchDisposalStatus.Completed && this.CompletedSlots > 0)
+        if (!this.Unloading && status != BatchDisposalStatus.Completed && this.CompletedSlots > 0 && this.OwnsResult)
         {
             this.inventory.RequestImmediateRefresh();
         }
@@ -568,11 +645,12 @@ public sealed partial class BatchDisposalService : IDisposable
             BatchDisposalStatus.Aborted => "已中止",
             _ => "空闲",
         };
+        summary += $" 已核实 {this.CompletedSlots} 格、{this.CompletedQuantity} 件，跳过 {this.SkippedSlots} 格，未处理或待核对 {this.TotalPlannedSlots - this.ProcessedSlots} 格。";
         this.LastSummaryMessage = summary;
         this.AppendLog(summary);
         this.log.Information($"[StockMate] {summary}");
 
-        if (printChat)
+        if (printChat && !this.Unloading && this.OwnsResult)
         {
             this.chatGui.Print($"[StockMate] {summary}");
         }
@@ -582,13 +660,6 @@ public sealed partial class BatchDisposalService : IDisposable
     {
         this.state = nextState;
         this.stateEnteredAtUtc = now;
-    }
-
-    private unsafe string TryReadVisibleYesnoPrompt()
-    {
-        return RetainerAddonHelper.TryGetReadyAddon(this.gameGui, RetainerAddonHelper.SelectYesnoAddon, out var yesNo)
-            ? RetainerAddonHelper.ReadSelectYesnoPrompt(yesNo)
-            : string.Empty;
     }
 
     private void RecordSkipped(string label, string reason) => this.taskLog.RecordSkipped($"{label}：{reason}");

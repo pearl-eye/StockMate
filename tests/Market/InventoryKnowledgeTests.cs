@@ -73,6 +73,18 @@ public sealed class InventoryKnowledgeTests
         Assert.False(row.CanDispose(isSell: false));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void UnknownCollectableFlagCannotAuthorizeDisposal(bool sale)
+    {
+        var row = Row(true);
+        row.HasUnconfirmedCollectable = true;
+        Assert.False(row.CanDispose(sale));
+        row.HasUnconfirmedCollectable = false;
+        Assert.True(row.CanDispose(sale));
+    }
+
     private static InventoryRowViewModel Row(bool ready) => new()
     {
         SelectionKey = "item",

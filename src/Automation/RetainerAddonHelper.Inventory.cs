@@ -651,18 +651,6 @@ internal static unsafe partial class RetainerAddonHelper
         return sorter is not null;
     }
 
-    public static bool TryDiscardLiveSlot(InventoryType inventoryType, int slot)
-    {
-        var inventoryManager = InventoryManager.Instance();
-        if (inventoryManager is null || slot < 0 || slot > ushort.MaxValue)
-        {
-            return false;
-        }
-
-        _ = inventoryManager->DiscardItem(inventoryType, (ushort)slot);
-        return true;
-    }
-
     /// <summary>
     /// 调用游戏原生 AgentInventoryContext.LowerItemQuality 将玩家背包（Inventory1..4）中的指定 HQ 槽位降低为 NQ。
     /// 游戏仅允许对玩家背包内的非收藏品 HQ 槽位降质；若玩家开启了降质确认弹窗，后续由 IsLowerQualityYesnoPrompt 识别并确认。

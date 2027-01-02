@@ -71,7 +71,18 @@ public sealed class Configuration : IPluginConfiguration
 
     public bool AutoSwitchSaddleBagWindow { get; set; } = true;
 
-    public bool AutoProtectSpecialWeapons { get; set; } = true;
+    internal event Action? AutoProtectionChanged;
+
+    public bool AutoProtectSpecialWeapons
+    {
+        get;
+        set
+        {
+            if (field == value) return;
+            field = value;
+            this.AutoProtectionChanged?.Invoke();
+        }
+    } = true;
 
     public bool SpecialWeaponLinearProgress { get; set; } = true;
 

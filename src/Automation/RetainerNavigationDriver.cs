@@ -61,6 +61,11 @@ internal sealed unsafe class RetainerNavigationDriver(
     internal bool IsClosingUnrelated => this.phase == NavOpenPhase.ClosingUnrelated;
     internal bool RestockWarehouseRequested => this.openInventorySent;
     internal Func<DateTime, bool>? HandlePopup { get; init; }
+    internal Func<ulong, bool>? GuardedWarehouseOpen { get; init; }
+    internal Action? GuardedWarehouseClose { get; init; }
+    private bool SingleExitAttempt => this.GuardedWarehouseClose != null;
+    internal bool WarehouseCloseSent { get; private set; }
+    internal Action? GuardedTalk { get; init; }
 
     private void EnterPhase(NavOpenPhase next, DateTime now)
     {
@@ -482,6 +487,7 @@ internal sealed unsafe class RetainerNavigationDriver(
         this.restockTalkSent = false;
         this.selectRetainerSent = false;
         this.openInventorySent = false;
+        this.WarehouseCloseSent = false;
         this.closePrimarySent = false;
         this.closeFallbackSent = false;
         this.closingRetainerListSinceUtc = default;
@@ -526,7 +532,8 @@ internal sealed unsafe class RetainerNavigationDriver(
 
         if (this.CanFireAction(now))
         {
-            RetainerAddonHelper.ClickTalk(talk);
+            if (this.GuardedTalk is { } guarded) guarded();
+            else RetainerAddonHelper.ClickTalk(talk);
             this.LastActionAtUtc = now;
         }
 
@@ -604,6 +611,16 @@ internal sealed unsafe class RetainerNavigationDriver(
             return WarehouseResult.Waiting;
         }
 
+        if (this.GuardedWarehouseOpen is { } open)
+        {
+            if (this.openInventorySent) return WarehouseResult.Waiting;
+            this.openInventorySent = true;
+            this.LastActionAtUtc = now;
+            if (open(id)) return WarehouseResult.Sent;
+            error = $"无法核实雇员“{name}”的道具管理入口或打开结果，请核对游戏菜单。";
+            return WarehouseResult.UnsafeMenu;
+        }
+
         var index = RetainerAddonHelper.FindManageItemsEntryIndex(menu, out var text);
         if (index < 0 || text.Contains("出售", StringComparison.Ordinal) || text.Contains("市场", StringComparison.Ordinal))
         {
@@ -625,7 +642,7 @@ internal sealed unsafe class RetainerNavigationDriver(
     {
         if (RetainerAddonHelper.IsAddonVisible(gameGui, RetainerAddonHelper.ContextMenuAddon))
         {
-            if (this.CanFireAction(now))
+            if (!this.SingleExitAttempt && this.CanFireAction(now))
             {
                 RetainerAddonHelper.TryCloseAddon(gameGui, RetainerAddonHelper.ContextMenuAddon);
                 this.LastActionAtUtc = now;
@@ -636,9 +653,11 @@ internal sealed unsafe class RetainerNavigationDriver(
 
         if (RetainerAddonHelper.IsAnyRetainerInventoryOpen(gameGui))
         {
-            if (this.CanFireAction(now))
+            if (!this.WarehouseCloseSent && this.CanFireAction(now))
             {
-                RetainerAddonHelper.TryCloseRetainerInventory(gameGui);
+                this.WarehouseCloseSent = this.SingleExitAttempt;
+                if (this.GuardedWarehouseClose is { } close) close();
+                else RetainerAddonHelper.TryCloseRetainerInventory(gameGui);
                 this.LastActionAtUtc = now;
             }
 
@@ -654,13 +673,14 @@ internal sealed unsafe class RetainerNavigationDriver(
         {
             if (!this.closePrimarySent && this.CanFireAction(now))
             {
+                this.closePrimarySent = this.SingleExitAttempt;
                 if (RetainerAddonHelper.TryExitRetainerSelectString(selectString, useLastEntryFallback: false) || policy == ListSelectionPolicy.Swap)
                 {
                     this.closePrimarySent = true;
                     this.LastActionAtUtc = now;
                 }
             }
-            else if (this.closePrimarySent
+            else if (!this.SingleExitAttempt && this.closePrimarySent
                 && !this.closeFallbackSent
                 && (now - this.LastActionAtUtc).TotalSeconds >= CloseFallbackTriggerSeconds)
             {
